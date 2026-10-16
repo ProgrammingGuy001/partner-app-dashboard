@@ -125,7 +125,7 @@ class RequisiteService:
             customer_name=odoo.get("customer_name", ""),
             project_name=odoo.get("project_name", ""),
             delivery_address=delivery_address,
-            so_poc=odoo.get("client_order_ref", ""),
+            so_poc=odoo.get("poc") or odoo.get("client_order_ref", ""),
             so_status=so_status,
             repair_reference=data.repair_reference,
             expected_delivery=data.expected_delivery,

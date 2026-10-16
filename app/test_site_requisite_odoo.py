@@ -143,16 +143,27 @@ def test_repair_order_notes_escape_user_text():
 
 
 def test_repair_order_create_payload_has_part_lines():
+    """Runs as Odoo 19: no stock.location.scrap_location, no stock.move.name."""
     created = {}
+    scrap_domain = []
 
     def fake_execute(model, method, args, kwargs=None, context=None):
+        if method == "fields_get":
+            return {"usage": {}, "company_id": {}}  # neither scrap_location nor name
         if model == "sale.order" and method == "search_read":
-            return [{"id": 7, "partner_id": [9, "Customer"]}]
+            return [{
+                "id": 7,
+                "partner_id": [9, "Customer"],
+                "partner_shipping_id": [11, "Site"],
+                "x_studio_poc": "Vijay",
+                "x_studio_project_name": [26965, "Lead"],
+            }]
         if model == "repair.order" and method == "default_get":
             return {"company_id": 1, "picking_type_id": 73, "schedule_date": "2026-07-04 00:00:00"}
         if model == "stock.picking.type" and method == "read":
             return [{"default_location_src_id": [8, "WH/Stock"], "default_location_dest_id": [15, "Production"]}]
         if model == "stock.location" and method == "search_read":
+            scrap_domain.extend(args[0])
             return [{"id": 16}]
         if model == "product.product" and method == "name_search":
             return [[120756, "[MK-0294] Part"]]
@@ -167,6 +178,7 @@ def test_repair_order_create_payload_has_part_lines():
 
     with (
         patch.object(OdooService, "COMPANY_ID", 5),
+        patch.object(OdooService, "_model_fields", {}),
         patch.object(OdooService, "_execute_kw", side_effect=fake_execute),
     ):
         OdooService.create_repair_order_for_requisite(
@@ -174,18 +186,22 @@ def test_repair_order_create_payload_has_part_lines():
             cabinet_position="C1",
             sr_poc="Site Lead",
             repair_reference=None,
-            expected_delivery=None,
-            do_number=None,
+            expected_delivery="2026-10-20",
+            do_number="DO-1",
             items=[
                 SimpleNamespace(
                     product_name="[MK-0294] Part",
                     quantity=1,
-                    issue_description="Need replacement",
+                    issue_description="dent & damage",
+                    responsible_department="sale",
                 )
             ],
         )
 
     move = created["move_ids"][0][2]
+    assert "name" not in move
+    assert ("usage", "=", "inventory") in scrap_domain
+    assert created["parts_location_id"] == 16
     assert move["product_id"] == 120756
     assert move["product_uom_qty"] == 1.0
     assert move["product_uom"] == 1
@@ -195,6 +211,38 @@ def test_repair_order_create_payload_has_part_lines():
     assert move["company_id"] == 5
     assert created["company_id"] == 5
     assert created["x_studio_sr_poc"] == "Site Lead"
+    assert created["x_studio_poc"] == "Vijay"
+    assert created["x_studio_project_name_2"] == 26965
+    assert created["x_studio_delivery_address"] == 11
+    assert created["x_studio_do_number"] == "DO-1"
+    assert created["x_studio_expected_delivery"] == "2026-10-20"
+    assert move["x_studio_cabinet_position"] == "C1"
+    assert move["x_studio_issue_description"] == "Dent & Damage"
+    assert move["x_studio_type"] == "Salesperson"
+
+
+def test_sales_order_details_skip_fields_missing_on_odoo_19():
+    """Odoo 19 removed res.partner.mobile; reading it faults the whole lookup."""
+
+    def fake_execute(model, method, args, kwargs=None, context=None):
+        if model == "sale.order":
+            return [{"id": 7, "name": "S1", "partner_id": [9, "C"], "partner_shipping_id": [9, "C"],
+                     "x_studio_poc": "Vijay", "x_studio_project_name": False, "state": "sale"}]
+        if model == "res.partner" and method == "fields_get":
+            return {"name": {}, "phone": {}, "street": {}, "city": {}}
+        if model == "res.partner" and method == "read":
+            assert "mobile" not in kwargs["fields"], kwargs["fields"]
+            return [{"id": 9, "name": "C", "phone": "99", "street": "Main", "city": "Pune"}]
+        raise AssertionError(f"Unexpected Odoo call: {model}.{method}")
+
+    with (
+        patch.object(OdooService, "_model_fields", {}),
+        patch.object(OdooService, "_execute_kw", side_effect=fake_execute),
+    ):
+        details = OdooService.get_sales_order_details("S1")
+
+    assert details["phone"] == "99"
+    assert details["poc"] == "Vijay"
 
 
 def test_failed_sales_order_lookup_does_not_save_requisite():

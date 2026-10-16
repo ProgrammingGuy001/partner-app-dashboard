@@ -693,18 +693,23 @@ const MarkAttendanceDialog: React.FC<{
     setLocating(true);
     let latitude: number;
     let longitude: number;
-    try {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          timeout: 10000,
-          enableHighAccuracy: true,
-        }),
+    const readPosition = (options: PositionOptions) =>
+      new Promise<GeolocationPosition>((resolve, reject) =>
+        navigator.geolocation.getCurrentPosition(resolve, reject, options),
       );
+    try {
+      // GPS-only fixes time out indoors; fall back to network location unless permission was denied.
+      const position = await readPosition({ timeout: 10000, enableHighAccuracy: true, maximumAge: 60000 })
+        .catch((err: GeolocationPositionError) => {
+          if (err.code === err.PERMISSION_DENIED) throw err;
+          return readPosition({ timeout: 15000, enableHighAccuracy: false, maximumAge: 120000 });
+        });
       latitude = position.coords.latitude;
       longitude = position.coords.longitude;
-    } catch {
-      toast.error('Could not get location. Please allow location access.');
-      setLocating(false);
+    } catch (err) {
+      toast.error((err as GeolocationPositionError)?.code === 1
+        ? 'Location access is blocked for this site. Allow it in browser site settings and try again.'
+        : 'Could not get your location. Turn on device location (GPS) and try again.');
       return;
     } finally {
       setLocating(false);

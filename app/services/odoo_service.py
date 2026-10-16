@@ -246,6 +246,15 @@ class OdooService:
         resolved = company_id or cls.COMPANY_ID
         return {'allowed_company_ids': [resolved], 'company_id': resolved}
 
+    _model_fields: Dict[str, Set[str]] = {}
+
+    @classmethod
+    def _existing_fields(cls, model: str, names: List[str]) -> List[str]:
+        """Drop fields this Odoo version lacks (e.g. res.partner.mobile is gone in 19)."""
+        if model not in cls._model_fields:
+            cls._model_fields[model] = set(cls._execute_kw(model, 'fields_get', [], {'attributes': ['type']}))
+        return [name for name in names if name in cls._model_fields[model]]
+
     @classmethod
     def find_sales_orders(cls, sales_order: str) -> List[Dict[str, Any]]:
         """
@@ -523,14 +532,39 @@ class OdooService:
             f"<tbody>{rows}</tbody></table>"
         )
 
+    # Bucket departments -> stock.move.x_studio_type selection keys.
+    REPAIR_LINE_TYPES = {
+        'design': 'Design',
+        'engineering': 'Engineering',
+        'quality': 'Quality',
+        'sale': 'Salesperson',
+        'fulfillment': 'Fulfillment',
+        'other': 'Other',
+    }
+    # stock.move.x_studio_issue_description selection keys.
+    REPAIR_ISSUE_TYPES = (
+        'Part Missing', 'Dent & Damage', 'Operation Missing', 'Wrong Sticker', 'Wrong Parts',
+        'Scratch', 'Length & Width Issue', 'Gap Observed', 'Sheetmetal Peer Off', 'Warpage',
+        'Others', 'On-Site Damage', 'Transportation Damage', 'Not Dispatch',
+        'Incorrect Sale Order', 'Incorrect Qty',
+    )
+
     @classmethod
-    def _repair_order_part_moves(cls, items: List[Any], values: Dict[str, Any]) -> List[tuple]:
+    def _repair_issue_type(cls, issue: str) -> str:
+        # ponytail: free text from the bucket form; exact match or 'Others'. Make the form a picker if 'Others' dominates.
+        return next((key for key in cls.REPAIR_ISSUE_TYPES if key.lower() == issue.lower()), 'Others')
+
+    @classmethod
+    def _repair_order_part_moves(
+        cls, items: List[Any], values: Dict[str, Any], cabinet_position: str | None = None
+    ) -> List[tuple]:
         for field in ('location_id', 'location_dest_id'):
             if not values.get(field):
                 raise HTTPException(status_code=422, detail=f"Repair order missing {field}")
 
         company_id = values.get('company_id') or cls.COMPANY_ID
         company_context = cls._company_context(company_id)
+        has_move_name = bool(cls._existing_fields('stock.move', ['name']))  # gone in Odoo 19
         moves = []
         for item in items:
             product_name = (getattr(item, 'product_name', '') or '').strip()
@@ -561,7 +595,6 @@ class OdooService:
 
             issue = (getattr(item, 'issue_description', '') or '').strip()
             move = {
-                'name': product_name,
                 'product_id': product_id,
                 'product_uom_qty': float(getattr(item, 'quantity', None) or 1),
                 'product_uom': uom_id,
@@ -570,6 +603,8 @@ class OdooService:
                 'location_dest_id': values['location_dest_id'],
                 'company_id': company_id,
             }
+            if has_move_name:
+                move['name'] = product_name
             if values.get('picking_type_id'):
                 move['picking_type_id'] = values['picking_type_id']
             if values.get('schedule_date'):
@@ -577,6 +612,12 @@ class OdooService:
             if issue:
                 move['description_picking'] = issue
                 move['x_studio_description'] = issue
+                move['x_studio_issue_description'] = cls._repair_issue_type(issue)
+            line_type = cls.REPAIR_LINE_TYPES.get(getattr(item, 'responsible_department', None) or '')
+            if line_type:
+                move['x_studio_type'] = line_type
+            if cabinet_position and cabinet_position.upper() != 'ALL':
+                move['x_studio_cabinet_position'] = cabinet_position
             moves.append((0, 0, move))
 
         if items and not moves:
@@ -611,11 +652,15 @@ class OdooService:
             'sale.order',
             'search_read',
             [[('name', '=', sales_order), cls._company_domain()]],
-            {'fields': ['id', 'partner_id'], 'limit': 1},
+            {
+                'fields': ['id', 'partner_id', 'partner_shipping_id', 'x_studio_poc', 'x_studio_project_name'],
+                'limit': 1,
+            },
             context=company_context,
         )
         if not orders:
             raise HTTPException(status_code=404, detail=f"Sales order '{sales_order}' not found in Odoo")
+        order = orders[0]
 
         defaults = cls._execute_kw(
             'repair.order',
@@ -628,16 +673,28 @@ class OdooService:
         )
         values = {key: value for key, value in defaults.items() if value}
         values['company_id'] = cls.COMPANY_ID
-        values[cls.REPAIR_ORDER_SALE_FIELD] = orders[0]['id']
+        values[cls.REPAIR_ORDER_SALE_FIELD] = order['id']
         if sr_poc:
             values['x_studio_sr_poc'] = sr_poc
+        if do_number:
+            values['x_studio_do_number'] = do_number
+        if order.get('x_studio_poc'):
+            values['x_studio_poc'] = order['x_studio_poc']
+        # The repair form shows x_studio_project_name_2; hand-made repair orders fill that one.
+        project_id = cls.safe_extract_id(order.get('x_studio_project_name'))
+        if project_id:
+            values['x_studio_project_name_2'] = project_id
+        delivery_partner_id = cls.safe_extract_id(order.get('partner_shipping_id'))
+        if delivery_partner_id:
+            values['x_studio_delivery_address'] = delivery_partner_id
 
-        partner_id = cls.safe_extract_id(orders[0].get('partner_id'))
+        partner_id = cls.safe_extract_id(order.get('partner_id'))
         if partner_id:
             values['partner_id'] = partner_id
 
         if expected_delivery:
             values['schedule_date'] = f"{expected_delivery} 00:00:00"
+            values['x_studio_expected_delivery'] = str(expected_delivery)
 
         picking_type_id = cls.safe_extract_id(values.get('picking_type_id')) or values.get('picking_type_id')
         if picking_type_id:
@@ -661,7 +718,15 @@ class OdooService:
             scrap_locations = cls._execute_kw(
                 'stock.location',
                 'search_read',
-                [[('scrap_location', '=', True), ('company_id', 'in', [cls.COMPANY_ID, False])]],
+                [[
+                    # Odoo 19 dropped the scrap_location flag; scrap is an 'inventory' location named Scrap.
+                    *(
+                        [('scrap_location', '=', True)]
+                        if cls._existing_fields('stock.location', ['scrap_location'])
+                        else [('usage', '=', 'inventory'), ('name', 'ilike', 'scrap')]
+                    ),
+                    ('company_id', 'in', [cls.COMPANY_ID, False]),
+                ]],
                 {'fields': ['id'], 'limit': 1},
                 context=company_context,
             )
@@ -678,7 +743,7 @@ class OdooService:
             items=items,
             sync_key=sync_key,
         )
-        values['move_ids'] = cls._repair_order_part_moves(items, values)
+        values['move_ids'] = cls._repair_order_part_moves(items, values, cabinet_position)
 
         repair_id = cls._execute_kw('repair.order', 'create', [values], context=company_context)
         repair = cls._execute_kw(
@@ -922,7 +987,7 @@ class OdooService:
             {
                 'fields': [
                     'name', 'partner_id', 'partner_shipping_id',
-                    'client_order_ref', 'x_studio_project_name',
+                    'client_order_ref', 'x_studio_project_name', 'x_studio_poc',
                     'amount_total', 'state',
                 ],
                 'limit': 1,
@@ -945,6 +1010,7 @@ class OdooService:
         result = {
             'sales_order': order.get('name'),
             'client_order_ref': order.get('client_order_ref') or '',
+            'poc': order.get('x_studio_poc') or '',
             'amount_total': order.get('amount_total', 0),
             'order_state': order.get('state', ''),
             'customer_name': '',
@@ -968,11 +1034,11 @@ class OdooService:
         # address/phone fields are empty (the data lives on the parent / commercial
         # partner). So read BOTH shipping and billing contacts and fall back field by
         # field, then gap-fill from the commercial/parent partner if still empty.
-        partner_fields = [
+        partner_fields = cls._existing_fields('res.partner', [
             'name', 'phone', 'mobile', 'email',
             'street', 'street2', 'city', 'zip',
             'state_id', 'country_id', 'parent_id', 'commercial_partner_id',
-        ]
+        ])
 
         partner_ids = [pid for pid in dict.fromkeys([shipping_partner_id, billing_partner_id]) if pid]
         if partner_ids:
