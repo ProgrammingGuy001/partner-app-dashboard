@@ -75,7 +75,7 @@ const SiteRequisiteBucket: React.FC = () => {
                     </h2>
                     {salesOrder && cabinetPosition && (
                         <p className="mt-2 inline-block max-w-full truncate rounded-full border bg-secondary/50 px-3 py-1 text-sm font-medium text-muted-foreground">
-                            SO: <span className="text-foreground">{salesOrder}</span> | Cabinet: <span className="text-foreground">{cabinetPosition}</span>
+                            SO: <span className="font-mono text-foreground tabular-nums">{salesOrder}</span> | Cabinet: <span className="text-foreground">{cabinetPosition}</span>
                         </p>
                     )}
                 </div>
@@ -106,7 +106,7 @@ const SiteRequisiteBucket: React.FC = () => {
                                     <TableRow>
                                         <TableHead className="w-[50px]">#</TableHead>
                                         <TableHead className="min-w-[200px]">Product Name</TableHead>
-                                        <TableHead className="w-[120px]">Quantity</TableHead>
+                                        <TableHead className="w-[120px] text-right">Quantity</TableHead>
                                         <TableHead className="w-[180px]">Component Status</TableHead>
                                         <TableHead className="w-[140px]">Department</TableHead>
                                         <TableHead className="min-w-[200px]">Issue Description</TableHead>
@@ -119,9 +119,9 @@ const SiteRequisiteBucket: React.FC = () => {
                                             key={item.product_name}
                                             className={editingItem === item.product_name ? 'bg-primary/5' : ''}
                                         >
-                                            <TableCell className="text-muted-foreground">{index + 1}</TableCell>
+                                            <TableCell className="font-mono text-muted-foreground tabular-nums">{index + 1}</TableCell>
                                             <TableCell className="font-medium">{item.product_name}</TableCell>
-                                            <TableCell>
+                                            <TableCell className="text-right">
                                                 {editingItem === item.product_name ? (
                                                     <Input
                                                         type="number"
@@ -129,17 +129,17 @@ const SiteRequisiteBucket: React.FC = () => {
                                                         step="0.01"
                                                         value={editForm.quantity}
                                                         onChange={(e) => setEditForm({ ...editForm, quantity: parseFloat(e.target.value) || 0 })}
-                                                        className="w-20 h-8"
+                                                        className="ml-auto w-20 h-8 text-right font-mono tabular-nums"
                                                     />
                                                 ) : (
-                                                    <span className="font-medium">{item.quantity || 1}</span>
+                                                    <span className="font-mono font-medium tabular-nums">{item.quantity || 1}</span>
                                                 )}
                                             </TableCell>
                                             <TableCell>
                                                 <select
                                                     value={item.component_status || ''}
                                                     onChange={(e) => updateItem(item.product_name, { component_status: e.target.value || undefined })}
-                                                    className="flex h-9 w-full appearance-none rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                                                     aria-label={`Component status for ${item.product_name}`}
                                                 >
                                                     <option value="">Select status</option>
@@ -156,7 +156,7 @@ const SiteRequisiteBucket: React.FC = () => {
                                                         <select
                                                             value={editForm.responsible_department || ''}
                                                             onChange={(e) => setEditForm({ ...editForm, responsible_department: e.target.value })}
-                                                            className="flex h-8 w-full appearance-none rounded-md border border-input bg-background px-2 pr-7 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                                            className="h-9 w-full appearance-none rounded-md border border-input bg-card px-3 pr-7 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                                                         >
                                                             {DEPARTMENTS.map((d) => (
                                                                 <option key={d.value} value={d.value}>{d.label}</option>
@@ -235,7 +235,7 @@ const SiteRequisiteBucket: React.FC = () => {
 
                         <div className="border-t bg-secondary/30 px-4 py-4 sm:px-6">
                             <div className="text-sm text-muted-foreground font-medium">
-                                Total Items: <span className="font-bold text-foreground ml-1">{bucket.length}</span>
+                                Total Items: <span className="ml-1 font-mono font-bold text-foreground tabular-nums">{bucket.length}</span>
                             </div>
                         </div>
                     </Card>
@@ -353,7 +353,7 @@ const BucketMobileCard: React.FC<{
                         className="mt-1 h-9"
                     />
                 ) : (
-                    <p className="mt-1 font-medium">{item.quantity || 1}</p>
+                    <p className="mt-1 font-mono font-medium tabular-nums">{item.quantity || 1}</p>
                 )}
             </div>
 
@@ -362,7 +362,7 @@ const BucketMobileCard: React.FC<{
                 <select
                     value={item.component_status || ''}
                     onChange={(e) => onUpdate({ component_status: e.target.value || undefined })}
-                    className="mt-1 flex h-9 w-full appearance-none rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="mt-1 h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                     aria-label={`Component status for ${item.product_name}`}
                 >
                     <option value="">Select status</option>
@@ -381,7 +381,7 @@ const BucketMobileCard: React.FC<{
                         <select
                             value={editForm.responsible_department || ''}
                             onChange={(e) => setEditForm({ ...editForm, responsible_department: e.target.value })}
-                            className="flex h-9 w-full appearance-none rounded-md border border-input bg-background px-3 pr-8 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            className="h-9 w-full appearance-none rounded-md border border-input bg-card px-3 pr-8 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                         >
                             {DEPARTMENTS.map((d) => (
                                 <option key={d.value} value={d.value}>{d.label}</option>

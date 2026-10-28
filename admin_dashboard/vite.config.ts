@@ -10,6 +10,19 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Framework code changes rarely; separate chunks stay cached across app deploys.
+        // Matched by path because React's CJS internals (react-dom/cjs, scheduler) escape name-based entries.
+        manualChunks(id) {
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react';
+          if (/node_modules\/(react-router|react-router-dom)\//.test(id)) return 'router';
+          if (/node_modules\/@tanstack\/(react-query|query-core)\//.test(id)) return 'query';
+        },
+      },
+    },
+  },
   server: {
     headers: {
       'X-Frame-Options': 'DENY',

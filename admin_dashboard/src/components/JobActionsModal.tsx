@@ -589,7 +589,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
 
   return (
     <Dialog open={true} onOpenChange={onClose}>
-      <DialogContent className="flex max-h-[calc(100svh-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="shrink-0 border-b p-4 sm:p-6">
           <DialogTitle className="flex justify-between items-center">
             <span>Job Management</span>
@@ -641,7 +641,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               )}
 
               {isGrnJob && (
-                <div className="rounded-lg border p-3 text-sm">
+                <div className="rounded-lg border bg-muted/30 p-4 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="flex items-center gap-1.5 font-medium">
                       <Package size={14} /> Site GRN
@@ -744,7 +744,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               {!otpSent && (
                 <div className="space-y-3 pt-2">
                   {job.status === 'in_progress' && (
-                    <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
+                    <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
                       <div>
                         <h4 className="text-sm font-semibold">Required completion documents</h4>
                         <p className="text-xs text-muted-foreground">Uploads: PDF, JPG, PNG, DOC, DOCX or Project Report XLSX · maximum 10 MB each</p>
@@ -1043,7 +1043,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                   )}
 
                                   {/* Site note — the IP's note field, fillable by the supervisor on site */}
-                                  <div className="rounded-md border border-dashed bg-muted/20 p-3 space-y-2">
+                                  <div className="rounded-lg border bg-muted/30 p-4 space-y-2">
                                     <label
                                       htmlFor={`site-note-${item.id}`}
                                       className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
@@ -1077,7 +1077,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                   </div>
 
                                   {/* Document Upload Section */}
-                                  <div className="rounded-md border border-dashed bg-muted/20 p-3 space-y-2">
+                                  <div className="rounded-lg border border-dashed bg-muted/30 p-4 space-y-2">
                                     <label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                                       Upload Document
                                     </label>
@@ -1123,7 +1123,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                   </div>
 
                                   {hasSubmission && (
-                                    <div className="space-y-3 rounded-md border border-dashed bg-muted/20 p-3">
+                                    <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
                                       <div className="space-y-1">
                                         <label
                                           htmlFor={`admin-comment-${item.id}`}
@@ -1342,7 +1342,7 @@ const BillingSection: React.FC<{
         </Alert>
       ) : !billingData ? null : req === null ? (
         /* No request yet — show request button */
-        <div className="rounded-lg border border-dashed border-border bg-muted p-5 text-center">
+        <div className="rounded-lg border bg-muted/30 p-4 text-center">
           <Receipt size={28} className="mx-auto mb-2 text-muted-foreground" />
           <p className="text-sm font-medium text-muted-foreground mb-1">No invoice requested yet</p>
           <p className="text-xs text-muted-foreground mb-4">
@@ -1437,7 +1437,7 @@ const BillingSection: React.FC<{
       ) : (
         /* Approved — show full invoice */
         <div className="space-y-3">
-          <div className="rounded-lg border border-success/30 bg-success/10 px-4 py-2.5 flex items-center gap-2">
+          <div className="rounded-lg border border-success/30 bg-success/10 p-4 flex items-center gap-2">
             <CheckCircle size={16} className="text-success shrink-0" />
             <div className="text-xs text-success">
               <span className="font-semibold">Approved</span>
@@ -1455,7 +1455,7 @@ const BillingSection: React.FC<{
       )}
 
       {req && (req.completion_percentage != null || req.notes) && (
-        <div className="mt-3 rounded-lg border bg-muted/30 p-3 text-sm">
+        <div className="mt-3 rounded-lg border bg-muted/30 p-4 text-sm">
           {req.completion_percentage != null && <p><span className="text-muted-foreground">Completion:</span> {req.completion_percentage}%</p>}
           {req.notes && <p className="mt-1 whitespace-pre-wrap"><span className="text-muted-foreground">Notes:</span> {req.notes}</p>}
         </div>
@@ -1497,7 +1497,7 @@ const BillingSection: React.FC<{
       )}
 
       {(billingData?.invoice_requests || []).some(invoice => invoice.status === 'approved' && invoice.id !== req?.id) && (
-        <div className="mt-4 rounded-lg border p-4">
+        <div className="mt-4 rounded-lg border bg-muted/30 p-4">
           <p className="mb-3 text-sm font-semibold">Previous approved invoices</p>
           <div className="flex flex-wrap gap-2">
             {(billingData?.invoice_requests || [])
@@ -1560,7 +1560,7 @@ const BillingInvoice: React.FC<{
   };
 
   return (
-    <div className="border rounded-lg overflow-hidden text-sm bg-white print:shadow-none" id="billing-invoice">
+    <div className="border rounded-lg overflow-hidden text-sm bg-card print:shadow-none" id="billing-invoice">
       {/* Header */}
       <div className="flex flex-col gap-3 border-b bg-muted px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="text-xs text-muted-foreground space-y-0.5">
@@ -1617,34 +1617,34 @@ const BillingInvoice: React.FC<{
       <table className="w-full min-w-[520px] text-xs">
         <thead>
           <tr className="bg-muted text-muted-foreground">
-            <th className="border-r px-2 py-2 text-left w-8">Sr.</th>
-            <th className="border-r px-2 py-2 text-left">Description</th>
-            <th className="border-r px-2 py-2 text-center w-16">UOM</th>
-            <th className="border-r px-2 py-2 text-center w-14">Qty</th>
-            <th className="border-r px-2 py-2 text-center w-16">Rate (₹)</th>
-            <th className="px-2 py-2 text-right w-20">Total (₹)</th>
+            <th className="border-r p-2 text-left w-8">Sr.</th>
+            <th className="border-r p-2 text-left">Description</th>
+            <th className="border-r p-2 text-center w-16">UOM</th>
+            <th className="border-r p-2 text-center w-14">Qty</th>
+            <th className="border-r p-2 text-center w-16">Rate (₹)</th>
+            <th className="p-2 text-right w-20">Total (₹)</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td className="border-r px-2 py-2 text-center">1</td>
-            <td className="border-r px-2 py-2">
+            <td className="border-r p-2 text-center">1</td>
+            <td className="border-r p-2">
               {billingData.job_type
                 ? billingData.job_type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
                 : 'B2B/B2C Installation'}
             </td>
-            <td className="border-r px-2 py-2 text-center">{qty ? 'Sq. Ft.' : 'NO.'}</td>
-            <td className="border-r px-2 py-2 text-center">{qty || '—'}</td>
-            <td className="border-r px-2 py-2 text-center">{rate ? `₹${rate.toLocaleString('en-IN')}` : '—'}</td>
-            <td className="px-2 py-2 text-right font-medium">
+            <td className="border-r p-2 text-center">{qty ? 'Sq. Ft.' : 'NO.'}</td>
+            <td className="border-r p-2 text-center">{qty || '—'}</td>
+            <td className="border-r p-2 text-center">{rate ? `₹${rate.toLocaleString('en-IN')}` : '—'}</td>
+            <td className="p-2 text-right font-medium">
               {totalAmount ? `₹${totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '—'}
             </td>
           </tr>
         </tbody>
         <tfoot>
           <tr className="bg-muted font-semibold">
-            <td colSpan={5} className="border-r border-t px-2 py-2 text-right text-muted-foreground">Total Amount</td>
-            <td className="border-t px-2 py-2 text-right">
+            <td colSpan={5} className="border-r border-t p-2 text-right text-muted-foreground">Total Amount</td>
+            <td className="border-t p-2 text-right">
               {totalAmount ? `₹${totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '—'}
             </td>
           </tr>
@@ -1675,13 +1675,14 @@ const BillingInvoice: React.FC<{
 
       {/* Print button */}
       <div className="flex justify-end border-t bg-muted px-4 py-3">
-        <button
+        <Button
+          size="sm"
           onClick={onDownload}
           disabled={downloading}
-          className="w-full rounded bg-info px-3 py-2 text-xs text-white hover:bg-info/90 sm:w-auto sm:py-1.5"
+          className="w-full bg-info hover:bg-info/90 sm:w-auto"
         >
           {downloading ? 'Downloading...' : 'Download Bill XLSX'}
-        </button>
+        </Button>
       </div>
     </div>
   );

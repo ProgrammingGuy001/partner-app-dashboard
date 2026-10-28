@@ -201,35 +201,35 @@ const SiteRequisiteSubmit: React.FC = () => {
                                         </div>
                                     ) : soDetails ? (
                                         <div className="mt-4 grid grid-cols-1 gap-4 text-sm md:grid-cols-2">
-                                            <div className="flex items-start gap-3 rounded-lg border bg-background px-4 py-3">
+                                            <div className="flex items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3">
                                                 <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-primary/70" />
                                                 <div>
                                                     <p className="text-xs uppercase tracking-wide text-muted-foreground">Customer</p>
                                                     <p className="font-medium text-foreground">{soDetails.customer_name || 'N/A'}</p>
                                                 </div>
                                             </div>
-                                            <div className="flex items-start gap-3 rounded-lg border bg-background px-4 py-3">
+                                            <div className="flex items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3">
                                                 <FolderOpen className="mt-0.5 h-4 w-4 shrink-0 text-primary/70" />
                                                 <div>
                                                     <p className="text-xs uppercase tracking-wide text-muted-foreground">Project</p>
                                                     <p className="font-medium text-foreground">{soDetails.project_name || 'N/A'}</p>
                                                 </div>
                                             </div>
-                                            <div className="flex items-start gap-3 rounded-lg border bg-background px-4 py-3">
+                                            <div className="flex items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3">
                                                 <UserCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary/70" />
                                                 <div>
                                                     <p className="text-xs uppercase tracking-wide text-muted-foreground">SO POC</p>
                                                     <p className="font-medium text-foreground">{soDetails.client_order_ref || 'N/A'}</p>
                                                 </div>
                                             </div>
-                                            <div className="flex items-start gap-3 rounded-lg border bg-background px-4 py-3">
+                                            <div className="flex items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3">
                                                 <BadgeCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary/70" />
                                                 <div>
                                                     <p className="text-xs uppercase tracking-wide text-muted-foreground">Order Status</p>
                                                     <p className="font-medium text-foreground">{formatOrderState(soDetails.order_state) || 'N/A'}</p>
                                                 </div>
                                             </div>
-                                            <div className="flex items-start gap-3 rounded-lg border bg-background px-4 py-3 md:col-span-2">
+                                            <div className="flex items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3 md:col-span-2">
                                                 <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary/70" />
                                                 <div>
                                                     <p className="text-xs uppercase tracking-wide text-muted-foreground">Delivery Address</p>
@@ -318,11 +318,11 @@ const SiteRequisiteSubmit: React.FC = () => {
                             <div className="space-y-3 mb-6 bg-secondary/30 p-4 rounded-md border">
                                 <div className="flex items-center justify-between gap-3 text-sm">
                                     <span className="text-muted-foreground">Total Items</span>
-                                    <span className="font-semibold text-lg">{bucket.length}</span>
+                                    <span className="font-mono text-lg font-semibold tabular-nums">{bucket.length}</span>
                                 </div>
                                 <div className="flex justify-between items-center text-sm pt-2 border-t">
                                     <span className="text-muted-foreground">Sales Order</span>
-                                    <span className="min-w-0 truncate font-medium">{salesOrder || 'N/A'}</span>
+                                    <span className="min-w-0 truncate font-mono font-medium tabular-nums">{salesOrder || 'N/A'}</span>
                                 </div>
                                 <div className="flex justify-between items-center text-sm pt-2 border-t">
                                     <span className="text-muted-foreground">Cabinet</span>
@@ -342,12 +342,12 @@ const SiteRequisiteSubmit: React.FC = () => {
                                                 <span className="font-medium break-words leading-tight">
                                                     {index + 1}. {item.product_name}
                                                 </span>
-                                                <div className="bg-background border px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0">
+                                                <div className="bg-background border px-1.5 py-0.5 rounded font-mono text-xs font-bold tabular-nums shrink-0">
                                                     x{item.quantity}
                                                 </div>
                                             </div>
                                             {item.component_status && (
-                                                <div className="text-[11px] text-muted-foreground">
+                                                <div className="text-xs text-muted-foreground">
                                                     Status: <span className="text-foreground">{item.component_status}</span>
                                                 </div>
                                             )}

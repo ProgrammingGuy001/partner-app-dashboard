@@ -5,6 +5,7 @@ import { authAPI, checklistAPI, type Checklist, type ChecklistItem } from '@/api
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PageHeader } from '@/components/PageHeader';
 import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/lib/apiError';
@@ -85,7 +86,7 @@ const Checklists: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-5 sm:gap-6">
-      <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Checklists</h1>
+      <PageHeader title="Checklists" />
       {canEdit && (
         <Card>
           <CardHeader><CardTitle>Create global template</CardTitle></CardHeader>

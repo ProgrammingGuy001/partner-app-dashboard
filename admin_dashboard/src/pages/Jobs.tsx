@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { lazy, Suspense, useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { authAPI, jobAPI, type InvoiceRequest, type Job, type IPUser, type JobApprovalRequest } from '@/api/services';
@@ -13,10 +13,13 @@ import {
   useRejectJobCreation,
 } from '@/hooks/useJobs';
 import { useIPUsers } from '@/hooks/useIPUsers';
-import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Search, Filter, RefreshCw, History, User, MoreVertical, Pencil, XCircle, FileSpreadsheet, ShieldCheck } from 'lucide-react';
-import JobFormModal from '@/components/JobFormModal';
-import JobActionsModal from '@/components/JobActionsModal';
+import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, History, User, MoreVertical, Pencil, XCircle, FileSpreadsheet, ShieldCheck } from 'lucide-react';
+// Modals load on first open, so the jobs list does not ship the form (and its map) up front.
+const JobFormModal = lazy(() => import('@/components/JobFormModal'));
+const JobActionsModal = lazy(() => import('@/components/JobActionsModal'));
 import { StatusBadge, type Status } from '@/components/StatusBadge';
+import { PageHeader } from '@/components/PageHeader';
+import { jobStatusMeta } from '@/lib/jobStatus';
 import {
   Table,
   TableBody,
@@ -69,17 +72,22 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { getApiErrorMessage } from '@/lib/apiError';
 
-const JOB_STATUS_META: Record<string, { status: Status; label: string }> = {
-  completed: { status: 'success', label: 'Completed' },
-  in_progress: { status: 'info', label: 'In Progress' },
-  paused: { status: 'neutral', label: 'Paused' },
-  pending_approval: { status: 'warning', label: 'Pending Approval' },
-  creation_rejected: { status: 'danger', label: 'Rejected' },
-  created: { status: 'neutral', label: 'Created' },
+const getJobStatusMeta = (status?: string): { status: Status; label: string } => {
+  const { label, tone } = jobStatusMeta(status ?? 'created');
+  return { status: tone, label };
 };
 
-const getJobStatusMeta = (status?: string) =>
-  JOB_STATUS_META[status ?? 'created'] ?? JOB_STATUS_META.created;
+const STATUS_FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'created', label: 'Created' },
+  { value: 'in_progress', label: 'In progress' },
+  { value: 'paused', label: 'Paused' },
+  { value: 'completed', label: 'Completed' },
+];
+
+// The API serialises Decimal rates as strings ("150.00"), so coerce before formatting.
+const formatRate = (rate?: number | string | null) =>
+  rate == null || rate === '' ? '—' : `₹${Number(rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 const JOBS_PAGE_SIZE = 25;
 
@@ -261,28 +269,27 @@ const Jobs: React.FC = () => {
   const isLoading = jobsLoading || workersLoading;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6 lg:gap-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">Jobs Management</h1>
-          <p className="text-sm text-muted-foreground sm:text-base">Manage all jobs and assignments</p>
-        </div>
-        <div className="flex w-full gap-2 sm:w-auto">
-          <Button
-            variant="outline"
-            size="icon"
-            className="shrink-0"
-            onClick={() => refetchJobs()}
-            disabled={isLoading}
-            aria-label="Refresh jobs"
-          >
-            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-          </Button>
-          <Button onClick={() => setShowCreateModal(true)} className="flex-1 sm:flex-none">
-            <Plus className="mr-2 h-4 w-4" /> Create Job
-          </Button>
-        </div>
-      </header>
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-6 lg:gap-7">
+      <PageHeader
+        title="Jobs"
+        description="Create, assign and track every job"
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => refetchJobs()}
+              disabled={isLoading}
+              aria-label="Refresh jobs"
+            >
+              <RefreshCw className={`size-4 ${isLoading ? 'animate-spin' : ''}`} />
+            </Button>
+            <Button onClick={() => setShowCreateModal(true)}>
+              <Plus className="size-4" /> New job
+            </Button>
+          </>
+        }
+      />
 
       {isSuperadmin && (
         <section id="job-approvals">
@@ -322,34 +329,21 @@ const Jobs: React.FC = () => {
           <CardDescription>Open a job directly to start work, review checklists, and see daily reports.</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="mb-5 flex flex-col gap-3 md:flex-row md:gap-4 lg:mb-6">
+          <div className="mb-5 flex flex-col gap-3 lg:mb-6">
+          <div className="flex flex-col gap-3 md:flex-row md:gap-3">
             <div className="relative flex-1">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
                 type="search"
-                placeholder="Search jobs..."
+                placeholder="Search by customer, job number or city"
                 className="pl-8"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 aria-label="Search jobs"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:w-auto">
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="w-full sm:w-[160px]" aria-label="Filter by status">
-                  <Filter className="mr-2 h-4 w-4" />
-                  <SelectValue placeholder="Status" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Status</SelectItem>
-                  <SelectItem value="created">Created</SelectItem>
-                  <SelectItem value="in_progress">In Progress</SelectItem>
-                  <SelectItem value="paused">Paused</SelectItem>
-                  <SelectItem value="completed">Completed</SelectItem>
-                </SelectContent>
-              </Select>
               <Select value={typeFilter} onValueChange={setTypeFilter}>
-                <SelectTrigger className="w-full sm:w-[160px]" aria-label="Filter by type">
+                <SelectTrigger className="w-full md:w-44" aria-label="Filter by type">
                   <SelectValue placeholder="Job Type" />
                 </SelectTrigger>
                 <SelectContent>
@@ -363,6 +357,20 @@ const Jobs: React.FC = () => {
                   <SelectItem value="b2c">B2C</SelectItem>
                 </SelectContent>
               </Select>
+            </div>
+            <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-2">
+              {STATUS_FILTERS.map((filter) => (
+                <Button
+                  key={filter.value}
+                  size="sm"
+                  variant={statusFilter === filter.value ? 'default' : 'outline'}
+                  aria-pressed={statusFilter === filter.value}
+                  className="rounded-full"
+                  onClick={() => setStatusFilter(filter.value)}
+                >
+                  {filter.label}
+                </Button>
+              ))}
             </div>
           </div>
 
@@ -403,15 +411,15 @@ const Jobs: React.FC = () => {
               />
             ) : (
               <Table>
-                <TableHeader>
+                <TableHeader className="bg-muted/60">
                   <TableRow>
-                    <TableHead>Job Name</TableHead>
+                    <TableHead>Job</TableHead>
                     <TableHead>Customer</TableHead>
                     <TableHead>Location</TableHead>
-                    <TableHead>Assigned Personnel</TableHead>
+                    <TableHead>Assigned personnel</TableHead>
                     <TableHead>Supervisor</TableHead>
                     <TableHead>Type</TableHead>
-                    {isSuperadmin && <TableHead>Rate</TableHead>}
+                    {isSuperadmin && <TableHead className="text-right">Rate</TableHead>}
                     <TableHead>Status</TableHead>
                     <TableHead className="w-[150px] text-right">Next action</TableHead>
                   </TableRow>
@@ -457,7 +465,7 @@ const Jobs: React.FC = () => {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDelete}
-              className="bg-destructive text-white hover:bg-destructive/90"
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Delete
             </AlertDialogAction>
@@ -465,7 +473,7 @@ const Jobs: React.FC = () => {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Modals */}
+      <Suspense fallback={null}>
       {showCreateModal && (
         <JobFormModal
           onClose={() => setShowCreateModal(false)}
@@ -492,6 +500,7 @@ const Jobs: React.FC = () => {
           isSuperadmin={isSuperadmin}
         />
       )}
+      </Suspense>
     </div>
   );
 };
@@ -503,9 +512,9 @@ const PendingInvoiceSection: React.FC<{
   error: string;
   onReview: (request: InvoiceRequest) => void;
 }> = ({ requests, isLoading, error, onReview }) => (
-  <Card className="border-warning/30 bg-warning/10">
+  <Card className="shadow-none">
     <CardHeader>
-      <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5" /> Pending invoice requests</CardTitle>
+      <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="size-4 text-warning" /> Pending invoice requests</CardTitle>
       <CardDescription>Requests are already scoped by the backend to jobs you can manage.</CardDescription>
     </CardHeader>
     <CardContent>
@@ -514,7 +523,7 @@ const PendingInvoiceSection: React.FC<{
       ) : error ? (
         <p className="rounded-lg border border-destructive/30 bg-background p-4 text-sm text-destructive">{error}</p>
       ) : requests.length === 0 ? (
-        <p className="rounded-lg border border-dashed bg-background/60 p-6 text-center text-sm text-muted-foreground">No invoice requests are waiting for approval.</p>
+        <p className="text-sm text-muted-foreground">No invoice requests are waiting for approval.</p>
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
           {requests.map((request) => (
@@ -524,7 +533,7 @@ const PendingInvoiceSection: React.FC<{
                   <h3 className="truncate text-sm font-semibold">{request.job_name || `Job #${request.job_id}`}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">Requested {new Date(request.requested_at).toLocaleDateString('en-IN')}</p>
                 </div>
-                <StatusBadge status="warning">PENDING</StatusBadge>
+                <StatusBadge status="warning">Pending</StatusBadge>
               </div>
               {request.completion_percentage != null && <p className="mt-3 text-sm">Completion: {request.completion_percentage}%</p>}
               {request.notes && <p className="mt-2 whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">{request.notes}</p>}
@@ -544,11 +553,11 @@ const StartFinishApprovalSection: React.FC<{
   onReject: (requestId: number) => void;
   isMutating: boolean;
 }> = ({ requests, isLoading, onApprove, onReject, isMutating }) => (
-  <Card className="border-warning/30 bg-warning/10">
+  <Card className="shadow-none">
     <CardHeader>
-      <CardTitle className="flex items-center gap-2 text-warning">
-        <ShieldCheck className="h-5 w-5" />
-        Start / Complete Without Customer OTP
+      <CardTitle className="flex items-center gap-2">
+        <ShieldCheck className="size-4 text-warning" />
+        Start or complete without customer OTP
       </CardTitle>
       <CardDescription>
         Supervisors raise these when the customer can't verify by OTP. Approving performs the start or completion.
@@ -558,9 +567,7 @@ const StartFinishApprovalSection: React.FC<{
       {isLoading ? (
         <TableSkeleton />
       ) : requests.length === 0 ? (
-        <div className="rounded-lg border border-dashed bg-background/60 p-6 text-center text-sm text-muted-foreground">
-          No start or completion requests are waiting for approval.
-        </div>
+        <p className="text-sm text-muted-foreground">No start or completion requests are waiting for approval.</p>
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
           {requests.map((request) => (
@@ -573,7 +580,7 @@ const StartFinishApprovalSection: React.FC<{
                   </p>
                 </div>
                 <StatusBadge status="warning" className="w-fit">
-                  {request.action === 'start' ? 'START' : 'COMPLETE'}
+                  {request.action === 'start' ? 'Start' : 'Complete'}
                 </StatusBadge>
               </div>
 
@@ -605,11 +612,11 @@ const PendingApprovalSection: React.FC<{
   onReject: (id: number) => void;
   isMutating: boolean;
 }> = ({ jobs, workers, isLoading, getWorkerName, onEdit, onApprove, onReject, isMutating }) => (
-  <Card className="border-info/30 bg-info/10">
+  <Card className="shadow-none">
     <CardHeader>
-      <CardTitle className="flex items-center gap-2 text-info">
-        <CheckCircle2 className="h-5 w-5" />
-        Pending Superadmin Approval
+      <CardTitle className="flex items-center gap-2">
+        <CheckCircle2 className="size-4 text-info" />
+        Pending superadmin approval
       </CardTitle>
       <CardDescription>
         Jobs submitted by admins stay here until approved. Approved jobs move into the normal created-job list.
@@ -619,9 +626,7 @@ const PendingApprovalSection: React.FC<{
       {isLoading ? (
         <TableSkeleton />
       ) : jobs.length === 0 ? (
-        <div className="rounded-lg border border-dashed bg-background/60 p-6 text-center text-sm text-muted-foreground">
-          No jobs are waiting for approval.
-        </div>
+        <p className="text-sm text-muted-foreground">No jobs are waiting for approval.</p>
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">
           {jobs.map((job) => {
@@ -637,7 +642,7 @@ const PendingApprovalSection: React.FC<{
                     </p>
                   </div>
                   <StatusBadge status="warning" className="w-fit">
-                    PENDING
+                    Pending
                   </StatusBadge>
                 </div>
 
@@ -648,7 +653,7 @@ const PendingApprovalSection: React.FC<{
                   </div>
                   <div>
                     <p className="text-muted-foreground">Rate</p>
-                    <p className="mt-0.5 font-medium">₹{job.rate ?? '-'}</p>
+                    <p className="mt-0.5 font-mono font-medium tabular-nums">{formatRate(job.rate)}</p>
                   </div>
                   <div>
                     <p className="text-muted-foreground">Start</p>
@@ -670,7 +675,7 @@ const PendingApprovalSection: React.FC<{
                       </Avatar>
                       <div className="min-w-0">
                         <p className="truncate text-xs font-medium">{workerName}</p>
-                        <p className="text-[11px] text-muted-foreground">{worker?.is_assigned ? 'Assigned' : 'Available'}</p>
+                        <p className="text-xs text-muted-foreground">{worker?.is_assigned ? 'Assigned' : 'Available'}</p>
                       </div>
                     </div>
                   ) : (
@@ -802,7 +807,7 @@ const JobMobileCard: React.FC<{
         {isSuperadmin && (
           <div>
             <p className="text-muted-foreground">Rate</p>
-            <p className="mt-0.5 font-medium">₹{job.rate ?? '-'}</p>
+            <p className="mt-0.5 font-mono font-medium tabular-nums">{formatRate(job.rate)}</p>
           </div>
         )}
         <div>
@@ -821,7 +826,7 @@ const JobMobileCard: React.FC<{
             </Avatar>
             <div className="min-w-0">
               <p className="truncate text-xs font-medium">{workerName}</p>
-              <p className="text-[11px] text-muted-foreground">{worker?.is_assigned ? 'Assigned' : 'Unassigned'}</p>
+              <p className="text-xs text-muted-foreground">{worker?.is_assigned ? 'Assigned' : 'Unassigned'}</p>
             </div>
           </div>
         ) : (
@@ -831,7 +836,7 @@ const JobMobileCard: React.FC<{
           </div>
         )}
         <StatusBadge status={statusMeta.status} className="shrink-0">
-          {statusMeta.label.toUpperCase()}
+          {statusMeta.label}
         </StatusBadge>
       </div>
       <Button asChild className="mt-4 w-full" variant={job.status === 'created' || job.status === 'paused' ? 'default' : 'outline'}>
@@ -865,7 +870,10 @@ const JobRow: React.FC<{
     <TableRow>
       <TableCell className="font-medium">
         <div className="flex items-center gap-2">
-          <Link to={`/dashboard/jobs/${job.id}`} className="hover:underline">{job.name}</Link>
+          <div className="flex flex-col">
+            <Link to={`/dashboard/jobs/${job.id}`} className="hover:underline">{job.name}</Link>
+            <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">#{job.id}</span>
+          </div>
           {isPastStartDate && (
             <TooltipProvider>
               <Tooltip>
@@ -906,10 +914,10 @@ const JobRow: React.FC<{
       </TableCell>
       <TableCell className="text-sm text-muted-foreground">{job.assigned_admin_name || '-'}</TableCell>
       <TableCell className="capitalize">{job.type?.replace('_', ' ')}</TableCell>
-      {isSuperadmin && <TableCell>₹{job.rate ?? '-'}</TableCell>}
+      {isSuperadmin && <TableCell className="text-right font-mono tabular-nums">{formatRate(job.rate)}</TableCell>}
       <TableCell>
         <StatusBadge status={statusMeta.status}>
-          {statusMeta.label.toUpperCase()}
+          {statusMeta.label}
         </StatusBadge>
       </TableCell>
       <TableCell className="text-right">

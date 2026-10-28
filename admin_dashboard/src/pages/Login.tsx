@@ -39,20 +39,20 @@ const Login: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-svh overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(155,124,115,0.18),transparent_30%),linear-gradient(160deg,#f8f3ee_0%,#fbfaf8_55%,#efe6dd_100%)] dark:bg-[radial-gradient(circle_at_top_left,rgba(184,137,127,0.18),transparent_28%),linear-gradient(160deg,#140b0b_0%,#1c0f0f_52%,#241313_100%)]">
-      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.14)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.1)_1px,transparent_1px)] bg-[size:120px_120px] opacity-25 dark:opacity-10" />
-      <div className="absolute right-4 top-4 z-10 rounded-full border border-border/60 bg-background/85 p-1 shadow-sm backdrop-blur sm:right-6 sm:top-6">
+    <div className="relative min-h-svh bg-background">
+      <div className="absolute right-4 top-4 z-10 rounded-full border bg-card p-1 sm:right-6 sm:top-6">
         <ThemeToggle />
       </div>
 
       <div className="relative mx-auto flex min-h-svh max-w-6xl items-center justify-center px-4 py-10 sm:px-6 lg:px-8">
         <div className="w-full max-w-lg space-y-8">
           <div className="space-y-5 text-center">
+            {/* The lockup has dark lettering, so it sits on a light plate in both themes. */}
             <a
               href="https://www.modula.in/"
-              className="mx-auto inline-flex items-center rounded-full bg-white/90 px-5 py-3 shadow-lg shadow-black/10 dark:bg-white/95"
+              className="mx-auto inline-flex items-center rounded-xl border bg-card px-6 py-4 dark:bg-foreground"
             >
-              <img src="/logo.png" alt="Modula" className="h-8 w-auto object-contain" />
+              <img src="/logo.png" alt="Modula, a JSW Enterprise" className="h-auto w-48" />
             </a>
           </div>
 

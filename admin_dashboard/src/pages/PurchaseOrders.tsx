@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { PageHeader } from '@/components/PageHeader';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { getApiErrorMessage, sanitizeErrorText } from '@/lib/apiError';
 
@@ -105,10 +106,10 @@ export default function PurchaseOrders() {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header>
-        <h1 className="text-2xl font-bold sm:text-3xl">Installation Service RFQs</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Admins submit RFQ and vendor-bill requests; each Odoo write requires superadmin approval.</p>
-      </header>
+      <PageHeader
+        title="Installation service RFQs"
+        description="Admins submit RFQ and vendor-bill requests; each Odoo write requires superadmin approval."
+      />
 
       <Card>
         <CardHeader><CardTitle>Create RFQ request</CardTitle></CardHeader>
@@ -184,7 +185,7 @@ export default function PurchaseOrders() {
               <Input id="unit-price" type="number" min="0.01" step="0.01" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} required />
             </div>
             <div className="flex items-end justify-between gap-3">
-              <p className="text-sm text-muted-foreground">Total: ₹{((Number(quantity) || 0) * (Number(unitPrice) || 0)).toFixed(2)}</p>
+              <p className="text-sm text-muted-foreground">Total: <span className="font-mono tabular-nums">₹{((Number(quantity) || 0) * (Number(unitPrice) || 0)).toFixed(2)}</span></p>
               <Button type="submit" disabled={createRequest.isPending}>
                 {createRequest.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShoppingCart className="mr-2 h-4 w-4" />}
                 Send for approval
@@ -206,12 +207,12 @@ export default function PurchaseOrders() {
                   <p className="font-semibold">{request.product_name}</p>
                   <Badge variant={request.status === 'approved' ? 'default' : 'secondary'}>{request.status}</Badge>
                 </div>
-                <p className="text-sm text-muted-foreground">PO: {request.po_number || '-'} · SO: {request.sales_order || '-'} · POC: {request.poc_name || '-'}</p>
-                <p className="text-sm text-muted-foreground">{request.vendor_name} · {request.quantity} ft² × ₹{request.unit_price} = ₹{(request.quantity * request.unit_price).toFixed(2)}</p>
+                <p className="text-sm text-muted-foreground">PO: <span className="font-mono tabular-nums">{request.po_number || '-'}</span> · SO: <span className="font-mono tabular-nums">{request.sales_order || '-'}</span> · POC: {request.poc_name || '-'}</p>
+                <p className="text-sm text-muted-foreground">{request.vendor_name} · <span className="font-mono tabular-nums">{request.quantity}</span> ft² × <span className="font-mono tabular-nums">₹{request.unit_price}</span> = <span className="font-mono tabular-nums">₹{(request.quantity * request.unit_price).toFixed(2)}</span></p>
                 <p className="text-xs text-muted-foreground">Requested by {request.requested_by_email || 'admin'} on {new Date(request.requested_at).toLocaleString()}</p>
                 {request.odoo_purchase_order_name && (
                   <p className="mt-1 text-sm text-success">
-                    Odoo RFQ: {request.odoo_purchase_order_name}
+                    Odoo RFQ: <span className="font-mono tabular-nums">{request.odoo_purchase_order_name}</span>
                     {request.odoo_purchase_order_state ? ` · ${request.odoo_purchase_order_state}` : ''}
                     {request.odoo_invoice_status ? ` · ${request.odoo_invoice_status.replaceAll('_', ' ')}` : ''}
                   </p>
@@ -224,7 +225,7 @@ export default function PurchaseOrders() {
                 )}
                 {request.odoo_vendor_bill_name && (
                   <p className="mt-1 text-sm text-success">
-                    Odoo vendor bill: {request.odoo_vendor_bill_name}
+                    Odoo vendor bill: <span className="font-mono tabular-nums">{request.odoo_vendor_bill_name}</span>
                     {request.odoo_vendor_bill_state ? ` · ${request.odoo_vendor_bill_state}` : ''}
                   </p>
                 )}

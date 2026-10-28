@@ -1,18 +1,20 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  IconDashboard,
-  IconListDetails,
-  IconUsers,
-  IconBox,
-  IconClipboardList,
-  IconCalendarCheck,
-  IconCalendarWeek,
-  IconPackage,
-  IconShoppingCart,
-  IconFileSpreadsheet,
-  IconShieldLock,
-} from "@tabler/icons-react";
+  Briefcase,
+  CalendarCheck,
+  CalendarRange,
+  ClipboardCheck,
+  ClipboardList,
+  FileSpreadsheet,
+  History,
+  LayoutDashboard,
+  Link2,
+  Package,
+  ShieldCheck,
+  ShoppingCart,
+  Users,
+} from "lucide-react";
 
 import { NavMain } from "@/components/nav-main";
 import { NavUser } from "@/components/nav-user";
@@ -22,9 +24,6 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
 } from "@/components/ui/sidebar";
 
 const navGroups = [
@@ -34,7 +33,7 @@ const navGroups = [
       {
         title: "Dashboard",
         url: "/dashboard",
-        icon: IconDashboard,
+        icon: LayoutDashboard,
       },
     ],
   },
@@ -44,17 +43,17 @@ const navGroups = [
       {
         title: "Jobs",
         url: "/dashboard/jobs",
-        icon: IconListDetails,
+        icon: Briefcase,
       },
       {
         title: "Checklists",
         url: "/dashboard/checklists",
-        icon: IconClipboardList,
+        icon: ClipboardList,
       },
       {
         title: "Documents",
         url: "/dashboard/document-automation",
-        icon: IconFileSpreadsheet,
+        icon: FileSpreadsheet,
       },
     ],
   },
@@ -64,22 +63,22 @@ const navGroups = [
       {
         title: "IP Personnel",
         url: "/dashboard/workers",
-        icon: IconUsers,
+        icon: Users,
       },
       {
         title: "Mappings",
         url: "/dashboard/mappings",
-        icon: IconListDetails,
+        icon: Link2,
       },
       {
         title: "Attendance",
         url: "/dashboard/attendance",
-        icon: IconCalendarCheck,
+        icon: CalendarCheck,
       },
       {
         title: "Roster",
         url: "/dashboard/roster",
-        icon: IconCalendarWeek,
+        icon: CalendarRange,
       },
     ],
   },
@@ -89,22 +88,22 @@ const navGroups = [
       {
         title: "Site GRN",
         url: "/dashboard/site-grn",
-        icon: IconPackage,
+        icon: Package,
       },
       {
         title: "Site Requisite History",
         url: "/dashboard/bom",
-        icon: IconBox,
+        icon: History,
       },
       {
         title: "Site Requisite",
         url: "/dashboard/site-requisite",
-        icon: IconClipboardList,
+        icon: ClipboardCheck,
       },
       {
         title: "Purchase Orders",
         url: "/dashboard/purchase-orders",
-        icon: IconShoppingCart,
+        icon: ShoppingCart,
       },
     ],
   },
@@ -134,7 +133,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         {
           label: "Administration",
           items: [
-            { title: "Dev", url: "/dashboard/dev", icon: IconShieldLock },
+            { title: "Dev", url: "/dashboard/dev", icon: ShieldCheck },
           ],
         },
       ]
@@ -142,34 +141,26 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
 
   return (
     <Sidebar collapsible="offcanvas" {...props}>
-      <SidebarHeader className=" bg-gradient-to-b from-sidebar to-sidebar/80 pb-4">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              className="data-[slot=sidebar-menu-button]:!p-0 hover:bg-transparent"
-            >
-              <a
-                href="https://www.modula.in/"
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Visit Modula website"
-                className="flex items-center justify-left overflow-visible"
-              >
-                <img
-                  src="/logo.png"
-                  alt="Modula logo"
-                  className="h-10 object-contain transition-transform duration-200 hover:scale-105"
-                />
-              </a>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarHeader className="p-3">
+        {/* The lockup has dark lettering, so it sits on a light plate in both themes. */}
+        <a
+          href="https://www.modula.in/"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Visit Modula website"
+          className="flex h-12 items-center rounded-lg border bg-card px-3 dark:bg-foreground"
+        >
+          <img
+            src="/logo.png"
+            alt="Modula, a JSW Enterprise"
+            className="h-7 w-auto"
+          />
+        </a>
       </SidebarHeader>
-      <SidebarContent className="px-2 py-4">
+      <SidebarContent className="px-2 py-2">
         <NavMain groups={groups} />
       </SidebarContent>
-      <SidebarFooter className="border-t border-sidebar-border/50 bg-gradient-to-t from-sidebar to-sidebar/80 pt-3">
+      <SidebarFooter className="border-t border-sidebar-border pt-3">
         <NavUser user={user} />
       </SidebarFooter>
     </Sidebar>

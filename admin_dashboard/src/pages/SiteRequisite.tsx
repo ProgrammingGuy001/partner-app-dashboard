@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { PageHeader } from '@/components/PageHeader';
 import { getApiErrorMessage } from '@/lib/apiError';
 
 const SiteRequisite: React.FC = () => {
@@ -115,29 +116,29 @@ const SiteRequisite: React.FC = () => {
     };
 
     return (
-        <div className="mx-auto w-full max-w-5xl animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <div className="mb-5 flex flex-col gap-4 sm:mb-6 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">Site Requisite</h1>
-                    <p className="mt-1 text-sm text-muted-foreground sm:text-base">Search BOM and build requisite requests</p>
-                </div>
-                <Button
-                    type="button"
-                    onClick={() => navigate('/dashboard/site-requisite/review')}
-                    disabled={state.bucket.length === 0}
-                    className="relative h-10 w-full px-5 sm:w-auto"
-                >
-                    <ShoppingCart className="w-4 h-4 mr-2" />
-                    Review &amp; Continue
-                    {state.bucket.length > 0 && (
-                        <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-[10px]">
-                            {state.bucket.length}
-                        </Badge>
-                    )}
-                </Button>
-            </div>
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 sm:gap-6">
+            <PageHeader
+                title="Site requisite"
+                description="Search BOM and build requisite requests"
+                actions={
+                    <Button
+                        type="button"
+                        onClick={() => navigate('/dashboard/site-requisite/review')}
+                        disabled={state.bucket.length === 0}
+                        className="relative h-10 px-5"
+                    >
+                        <ShoppingCart className="size-4 mr-2" />
+                        Review &amp; Continue
+                        {state.bucket.length > 0 && (
+                            <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-xs">
+                                {state.bucket.length}
+                            </Badge>
+                        )}
+                    </Button>
+                }
+            />
 
-            <Card className="mb-6">
+            <Card>
                 <CardContent className="pt-6">
                     <form onSubmit={handleFetchBOM} className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-end">
                         <div className="flex-1 w-full space-y-2">
@@ -175,7 +176,7 @@ const SiteRequisite: React.FC = () => {
             </Card>
 
             {soDetails && (
-                <Card className="mb-5">
+                <Card>
                     <CardHeader className="bg-muted/30 border-b py-3 px-5">
                         <CardTitle className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                             Sales Order Details

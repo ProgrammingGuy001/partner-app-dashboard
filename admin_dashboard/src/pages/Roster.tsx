@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { closestCenter, DndContext, DragOverlay, type DragEndEvent, useDraggable, useDroppable } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Download, GripVertical, Trash2, Users } from "lucide-react";
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Clock3, Download, GripVertical, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { authAPI, rosterAPI, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge, type Status } from "@/components/StatusBadge";
+import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -105,7 +106,7 @@ function RosterSlot({
       ref={setNodeRef}
       className={`min-h-24 rounded-md border p-2 transition-[border-color,background-color] ease-out ${isOver ? "border-primary bg-primary/10" : entry ? "bg-background" : disabled ? "border-transparent bg-muted/30" : "border-dashed bg-background/60"}`}
     >
-      <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+      <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
         <span className="font-medium uppercase tracking-wide">Slot {slot.slot_number}</span>
         <span>{entry ? `${entry.slot_start}–${entry.slot_end}` : `${slot.start_time}–${slot.end_time}`}</span>
       </div>
@@ -113,12 +114,12 @@ function RosterSlot({
         <div className="space-y-2 border-l-2 border-primary pl-2">
           <div>
             <p className="line-clamp-2 font-medium">{entry.ip.name}</p>
-            <p className={`mt-0.5 flex items-center gap-1 text-[10px] ${isOver ? "font-semibold text-primary" : "text-muted-foreground"}`}>
+            <p className={`mt-0.5 flex items-center gap-1 text-xs ${isOver ? "font-semibold text-primary" : "text-muted-foreground"}`}>
               <ArrowLeftRight className="size-3" /> {isOver ? "Release to swap" : entry.is_job_default ? "Preassigned from job · drop to swap this day" : "Dated assignment · drop to swap"}
             </p>
           </div>
           <div className="flex items-center justify-between gap-1">
-            <StatusBadge status={ROSTER_STATUS_TONE[entry.status] || "neutral"} className="text-[10px]">{ROSTER_STATUS_LABEL[entry.status] || entry.status.replaceAll("_", " ")}</StatusBadge>
+            <StatusBadge status={ROSTER_STATUS_TONE[entry.status] || "neutral"} className="text-xs">{ROSTER_STATUS_LABEL[entry.status] || entry.status.replaceAll("_", " ")}</StatusBadge>
             <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove ${entry.ip.name}`} onClick={() => onRemove(entry.id)} disabled={removing}><Trash2 className="size-3.5" /></Button>
           </div>
         </div>
@@ -280,25 +281,22 @@ export default function Roster() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <div className="mb-2 flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <CalendarDays className="size-5" />
-          </div>
-          <h1 className="text-2xl font-semibold tracking-tight">Job roster</h1>
-          <p className="mt-1 text-sm text-muted-foreground">A dated view of job assignments. IPs come from the selected supervisor's mapping.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Exporting…" : "Export XLSX"}</Button>
-          <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
-          <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
-          <Button variant="outline" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Job roster"
+        description="A dated view of job assignments. IPs come from the selected supervisor's mapping."
+        actions={
+          <>
+            <Button variant="outline" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Exporting…" : "Export XLSX"}</Button>
+            <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
+            <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
+            <Button variant="outline" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
+          </>
+        }
+      />
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <span className="text-muted-foreground">{formatDay(weekStart)} – {formatDay(weekEnd)}</span>
-        {jobFilter && <><span>Job #{jobFilter}</span><Button variant="outline" size="sm" onClick={() => setSearchParams((params) => { params.delete("job"); return params; })}>Show all jobs</Button></>}
+        {jobFilter && <><span className="font-mono tabular-nums">Job #{jobFilter}</span><Button variant="outline" size="sm" onClick={() => setSearchParams((params) => { params.delete("job"); return params; })}>Show all jobs</Button></>}
       </div>
       {isError && <div role="alert" className="flex items-center gap-3 rounded-lg border p-4"><p>The roster could not be loaded.</p><Button variant="outline" onClick={() => refetch()}>Retry</Button></div>}
 
@@ -351,19 +349,19 @@ export default function Roster() {
                 <caption className="sr-only">Jobs by day with two slots; drag IP personnel from the side panel to assign them</caption>
                 <thead>
                   <tr className="border-b bg-muted/40">
-                    <th className="sticky left-0 z-10 w-60 bg-muted px-4 py-3 text-left font-medium">Job</th>
-                    {days.map((day) => <th key={day} className={`w-52 border-l px-3 py-3 text-left font-medium ${day === today ? "text-primary" : ""}`}>{formatDay(day)}</th>)}
+                    <th className="sticky left-0 z-10 w-60 bg-muted px-4 py-3 text-left font-medium text-muted-foreground">Job</th>
+                    {days.map((day) => <th key={day} className={`w-52 border-l px-3 py-3 text-left font-medium ${day === today ? "text-primary" : "text-muted-foreground"}`}>{formatDay(day)}</th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {rosterJobs.map((job) => (
                     <tr key={job.id} className="border-b align-top last:border-0">
-                      <td className="sticky left-0 z-10 bg-background px-4 py-4">
+                      <td className="sticky left-0 z-10 bg-card px-4 py-4">
                         <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 font-medium text-primary underline-offset-4 hover:underline">{job.name}</Link>
                         <p className="mt-1 text-xs text-muted-foreground">{job.type || "Unspecified type"}</p>
                         <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{job.assigned_ip_name ? `IP: ${job.assigned_ip_name}` : "IP not assigned"}</p>
                         <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{job.supervisor_name ? `Supervisor: ${job.supervisor_name}` : "Supervisor not assigned"}</p>
-                        <Badge variant="outline" className="mt-3 text-[10px]">{job.status.replaceAll("_", " ")}</Badge>
+                        <Badge variant="outline" className="mt-3 text-xs">{job.status.replaceAll("_", " ")}</Badge>
                       </td>
                       {days.map((day) => (
                         <td key={day} className={`border-l p-2 ${day === today ? "bg-primary/[0.025]" : ""}`}>

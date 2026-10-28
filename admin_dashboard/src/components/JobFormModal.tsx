@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { lazy, Suspense, useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   type Job,
@@ -46,9 +46,11 @@ import {
   CheckCircle2,
   AlertTriangle,
 } from "lucide-react";
-import LocationPicker, {
-  type ResolvedAddress,
-} from "@/components/LocationPicker";
+import type { ResolvedAddress } from "@/components/LocationPicker";
+import { Skeleton } from "@/components/ui/skeleton";
+
+// Leaflet is most of this form's weight; load it beside the form instead of before it.
+const LocationPicker = lazy(() => import("@/components/LocationPicker"));
 import { getApiErrorMessage } from "@/lib/apiError";
 
 const DRAWING_REQUIRED_TYPES = new Set(["site_validation", "installation"]);
@@ -624,7 +626,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
 
   return (
     <Dialog open={true} onOpenChange={onClose}>
-      <DialogContent className="flex max-h-[calc(100svh-1rem)] flex-col overflow-hidden p-0 sm:max-w-3xl">
+      <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
         <DialogHeader className="shrink-0 border-b p-4 sm:p-6">
           <DialogTitle>{job ? "Edit Job" : "Create New Job"}</DialogTitle>
           <DialogDescription>
@@ -1182,6 +1184,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>
 
               <div className="space-y-2 md:col-span-2">
+                <Suspense fallback={<Skeleton className="h-72 w-full" />}>
                 <LocationPicker
                   value={{
                     latitude: latitude ?? null,
@@ -1199,6 +1202,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   }}
                   onAddress={fillEmptyAddress}
                 />
+                </Suspense>
               </div>
 
               <div className="space-y-2">

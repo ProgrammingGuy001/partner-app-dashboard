@@ -1,11 +1,5 @@
 import { useState } from "react"
-import {
-  IconDotsVertical,
-  IconKey,
-  IconLogout,
-  IconUserCircle,
-} from "@tabler/icons-react"
-import { Loader2 } from "lucide-react"
+import { CircleUser, EllipsisVertical, KeyRound, Loader2, LogOut } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -100,8 +94,8 @@ export function NavUser({
               size="lg"
               className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
-              <Avatar className="h-9 w-9 rounded-lg ring-2 ring-sidebar-border/30 shadow-sm transition-transform group-hover:scale-105">
-                <AvatarFallback className="rounded-lg bg-gradient-to-br from-primary/80 to-primary text-primary-foreground font-medium">
+              <Avatar className="size-8 rounded-full">
+                <AvatarFallback className="rounded-full bg-secondary text-xs font-semibold text-secondary-foreground">
                   {user.is_superadmin ? 'SA' : 'AD'}
                 </AvatarFallback>
               </Avatar>
@@ -114,7 +108,7 @@ export function NavUser({
                   {user.email}
                 </span>
               </div>
-              <IconDotsVertical className="ml-auto size-4" />
+              <EllipsisVertical className="ml-auto size-4" />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
@@ -140,7 +134,7 @@ export function NavUser({
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
               <Link to="/dashboard/profile">
-                <IconUserCircle />
+                <CircleUser />
                 Profile
               </Link>
             </DropdownMenuItem>
@@ -148,14 +142,14 @@ export function NavUser({
             {(user.is_superadmin || user.is_dev) && (
               <>
                 <DropdownMenuItem onClick={() => setResetOpen(true)}>
-                  <IconKey />
+                  <KeyRound />
                   Reset admin password
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
               </>
             )}
             <DropdownMenuItem onClick={handleLogout}>
-              <IconLogout />
+              <LogOut />
               Log out
             </DropdownMenuItem>
           </DropdownMenuContent>

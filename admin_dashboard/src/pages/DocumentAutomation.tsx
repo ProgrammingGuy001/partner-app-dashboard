@@ -20,6 +20,7 @@ import {
 } from "@/api/services";
 import { useJob, useJobs } from "@/hooks/useJobs";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/PageHeader";
 import {
   Card,
   CardContent,
@@ -204,16 +205,11 @@ export default function DocumentAutomation() {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">
-          Document Automation
-        </h1>
-        <p className="text-sm text-muted-foreground sm:text-base">
-          Review and edit document values before generating files in the
-          supplied formats.
-        </p>
-        {jobId && <Button asChild variant="link" className="px-0"><Link to={`/dashboard/jobs/${jobId}`}>Back to job</Link></Button>}
-      </header>
+      <PageHeader
+        title="Document automation"
+        description="Review and edit document values before generating files in the supplied formats."
+        actions={jobId && <Button asChild variant="link" className="px-0"><Link to={`/dashboard/jobs/${jobId}`}>Back to job</Link></Button>}
+      />
 
       <Tabs
         defaultValue={searchParams.get("tab") === "monthly" ? "monthly" : "ncr"}
@@ -236,7 +232,7 @@ export default function DocumentAutomation() {
               <CardContent className="grid gap-4 md:grid-cols-2">
                 <Field label="Job" wide>
                   <select
-                    className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                     value={jobId}
                     onChange={(event) => {
                       setJobId(event.target.value);
@@ -499,7 +495,7 @@ export default function DocumentAutomation() {
                 {!attachProjectReport && (
                   <Field label="Project details">
                     <select
-                      className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                       value={monthly.data_source}
                       onChange={(event) => setMonthly((current) => ({
                         ...current,
@@ -557,7 +553,7 @@ export default function DocumentAutomation() {
                       }
                     >
                       <select
-                        className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+                        className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                         value={project.job_id || ""}
                         onChange={(event) =>
                           setMonthlyProject(

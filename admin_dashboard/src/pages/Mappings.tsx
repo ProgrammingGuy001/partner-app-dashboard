@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ChevronDown, Link2, Users } from "lucide-react";
+import { CheckCircle2, ChevronDown, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { adminAPI, authAPI, checklistAPI, devAPI, jobRateAPI } from "@/api/services";
 import CityOpsMapping from "@/components/CityOpsMapping";
+import { PageHeader } from "@/components/PageHeader";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -137,15 +138,10 @@ export default function Mappings() {
 
   return (
     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-6">
-      <header>
-        <div className="mb-3 flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <Link2 className="size-5" />
-        </div>
-        <h1 className="text-2xl font-semibold tracking-tight">Mappings</h1>
-        <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-          Keep job ownership, available IPs, and required checklists explicit.
-        </p>
-      </header>
+      <PageHeader
+        title="Mappings"
+        description="Keep job ownership, available IPs, and required checklists explicit."
+      />
 
       {user?.is_dev && <Card>
         <CardHeader>
@@ -229,7 +225,7 @@ export default function Mappings() {
         <CardContent>
           <div className="rounded-lg border">
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-muted/60">
                 <TableRow>
                   <TableHead>Job type</TableHead>
                   <TableHead>Checklist mapping</TableHead>

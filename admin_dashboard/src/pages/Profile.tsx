@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { PageHeader } from '@/components/PageHeader';
 import { Loader2, UserCircle2 } from 'lucide-react';
 
 const Profile: React.FC = () => {
@@ -16,13 +17,11 @@ const Profile: React.FC = () => {
   });
 
   return (
-    <div className="mx-auto flex w-full max-w-xl flex-col gap-5 sm:gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">Profile</h1>
-        <p className="mt-1 text-sm text-muted-foreground sm:text-base">
-          Your name is shown wherever you're assigned to a job as its supervisor.
-        </p>
-      </header>
+    <div className="mx-auto flex w-full max-w-xl flex-col gap-5 sm:gap-6">
+      <PageHeader
+        title="Profile"
+        description="Your name is shown wherever you're assigned to a job as its supervisor."
+      />
 
       <Card>
         <CardHeader>

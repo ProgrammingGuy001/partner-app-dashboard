@@ -37,27 +37,22 @@ export function NavMain({
     <>
       {groups.map((group) => (
         <SidebarGroup key={group.label}>
-          <SidebarGroupLabel className="text-xs font-semibold uppercase tracking-wider text-sidebar-foreground/60 px-3 mb-2">
+          <SidebarGroupLabel className="px-2.5 text-xs font-medium text-muted-foreground">
             {group.label}
           </SidebarGroupLabel>
           <SidebarGroupContent className="flex flex-col gap-1">
-            <SidebarMenu className="gap-1.5">
+            <SidebarMenu className="gap-0.5">
               {group.items.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton
                     asChild
                     tooltip={item.title}
                     isActive={isActive(item.url)}
-                    className="h-10 px-3 rounded-lg transition-all duration-200 hover:translate-x-0.5"
+                    className="h-9 rounded-lg px-2.5 hover:bg-sidebar-accent/50 data-[active=true]:hover:bg-sidebar-accent [&>svg]:text-muted-foreground data-[active=true]:[&>svg]:text-sidebar-accent-foreground"
                   >
-                    <Link to={item.url} className="flex items-center gap-3">
-                      {item.icon && (
-                        <item.icon
-                          className="h-5 w-5 flex-shrink-0 transition-colors duration-200"
-                          strokeWidth={isActive(item.url) ? 2.5 : 2}
-                        />
-                      )}
-                      <span className="font-medium">{item.title}</span>
+                    <Link to={item.url} className="flex items-center gap-2.5">
+                      {item.icon && <item.icon />}
+                      <span>{item.title}</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

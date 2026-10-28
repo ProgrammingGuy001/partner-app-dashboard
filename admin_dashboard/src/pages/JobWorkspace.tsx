@@ -16,7 +16,8 @@ import {
 
 import { attendanceAPI, authAPI } from "@/api/services";
 import JobActionsModal from "@/components/JobActionsModal";
-import { StatusBadge, type Status } from "@/components/StatusBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+import { jobStatusMeta } from "@/lib/jobStatus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,15 +26,6 @@ import { useJobChecklists } from "@/hooks/useChecklists";
 import { useJob } from "@/hooks/useJobs";
 
 const JobFormModal = lazy(() => import("@/components/JobFormModal"));
-
-const STATUS_TONE: Record<string, Status> = {
-  completed: "success",
-  in_progress: "info",
-  paused: "warning",
-  pending_approval: "warning",
-  creation_rejected: "danger",
-  created: "neutral",
-};
 
 export default function JobWorkspace() {
   const [editing, setEditing] = useState(false);
@@ -97,12 +89,12 @@ export default function JobWorkspace() {
       </Button>
 
       <section className="grid overflow-hidden rounded-xl border bg-card lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="border-l-4 border-l-primary p-5 sm:p-7">
+        <div className="p-5 sm:p-7">
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={STATUS_TONE[job.status] || "neutral"}>{job.status.replaceAll("_", " ")}</StatusBadge>
-            <Badge variant="outline">Job #{job.id}</Badge>
+            <StatusBadge status={jobStatusMeta(job.status).tone}>{jobStatusMeta(job.status).label}</StatusBadge>
+            <Badge variant="outline" className="font-mono tabular-nums">#{job.id}</Badge>
           </div>
-          <h1 className="mt-4 text-2xl font-semibold tracking-tight sm:text-3xl">{job.name || "Untitled job"}</h1>
+          <h1 className="mt-4 text-3xl font-semibold tracking-tight sm:text-4xl">{job.name || "Untitled job"}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{job.type?.replaceAll("_", " ") || "Job type pending"}</p>
           <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
             <span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{job.city || "Location pending"}</span>

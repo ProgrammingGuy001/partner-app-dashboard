@@ -8,6 +8,7 @@ import {
   useMarkAdminAttendance,
 } from '@/hooks/useAttendance';
 import { StatusBadge, type Status } from '@/components/StatusBadge';
+import { PageHeader } from '@/components/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -31,18 +32,18 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import {
-  IconCalendarCheck,
-  IconAlertCircle,
-  IconCamera,
-  IconCameraRotate,
-  IconDownload,
-  IconMapPin,
-  IconRefresh,
-  IconSearch,
-  IconTrash,
-  IconUser,
-  IconX,
-} from '@tabler/icons-react';
+  CalendarCheck,
+  Camera,
+  CircleAlert,
+  Download,
+  MapPin,
+  RefreshCw,
+  Search,
+  SwitchCamera,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import type {
   AdminAttendanceRecord,
   DailyAttendance,
@@ -136,7 +137,7 @@ function DeleteAttendanceButton({
         onClick={() => setOpen(true)}
         aria-label={`Delete attendance for ${label}`}
       >
-        <IconTrash className="h-4 w-4" />
+        <Trash2 className="h-4 w-4" />
       </Button>
       <Dialog open={open} onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
@@ -227,7 +228,7 @@ function AttendanceTable({
       </div>
       <div className="hidden overflow-x-auto md:block">
         <Table>
-          <TableHeader>
+          <TableHeader className="bg-muted/60">
             <TableRow>
               <TableHead className="w-10">#</TableHead>
               {showAdmin && <TableHead>Admin</TableHead>}
@@ -241,12 +242,12 @@ function AttendanceTable({
           <TableBody>
             {records.map((r, idx) => (
               <TableRow key={r.id}>
-                <TableCell className="text-muted-foreground text-sm">{idx + 1}</TableCell>
+                <TableCell className="font-mono text-sm text-muted-foreground tabular-nums">{idx + 1}</TableCell>
                 {showAdmin && (
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <div className="h-7 w-7 rounded-full bg-primary/10 flex items-center justify-center">
-                        <IconUser className="h-3.5 w-3.5 text-primary" />
+                        <User className="h-3.5 w-3.5 text-primary" />
                       </div>
                       <span className="text-sm font-medium">{r.admin_email}</span>
                     </div>
@@ -259,7 +260,7 @@ function AttendanceTable({
                 <TableCell className="text-sm text-muted-foreground">
                   {r.manual_location || formatCoordinates(r) ? (
                     <div className="flex items-start gap-1.5 text-foreground">
-                      <IconMapPin className="h-3.5 w-3.5 text-muted-foreground mt-0.5" />
+                      <MapPin className="h-3.5 w-3.5 text-muted-foreground mt-0.5" />
                       <div>
                         {r.manual_location && <div>{r.manual_location}</div>}
                         {formatCoordinates(r) && (
@@ -328,7 +329,7 @@ function AdminAttendanceCard({
           <p className="text-xs text-muted-foreground">{formatDate(record.marked_at)}</p>
         </div>
         <div className="flex items-center gap-1">
-          <Badge variant="outline">#{index + 1}</Badge>
+          <Badge variant="outline" className="font-mono tabular-nums">#{index + 1}</Badge>
           {canDelete && (
             <DeleteAttendanceButton subjectType="admin" recordId={record.id} label={record.admin_email} />
           )}
@@ -338,14 +339,14 @@ function AdminAttendanceCard({
       {showAdmin && (
         <div className="mt-3 flex items-center gap-2">
           <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/10">
-            <IconUser className="h-3.5 w-3.5 text-primary" />
+            <User className="h-3.5 w-3.5 text-primary" />
           </div>
           <span className="min-w-0 truncate text-sm font-medium">{record.admin_email}</span>
         </div>
       )}
 
       <div className="mt-3 flex items-start gap-2 text-sm">
-        <IconMapPin className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+        <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0">
           {record.manual_location ? <p className="break-words">{record.manual_location}</p> : null}
           {formatCoordinates(record) ? <CoordinateLink record={record} /> : null}
@@ -404,7 +405,7 @@ function IPAttendanceTable({
     </div>
     <div className="hidden overflow-x-auto md:block">
     <Table>
-      <TableHeader>
+      <TableHeader className="bg-muted/60">
         <TableRow>
           <TableHead className="w-10">#</TableHead>
           <TableHead>IP</TableHead>
@@ -419,11 +420,11 @@ function IPAttendanceTable({
       <TableBody>
         {records.map((r, idx) => (
           <TableRow key={r.id}>
-            <TableCell className="text-muted-foreground text-sm">{idx + 1}</TableCell>
+            <TableCell className="font-mono text-sm text-muted-foreground tabular-nums">{idx + 1}</TableCell>
             <TableCell>
               <div className="flex items-center gap-2">
                 <div className="h-7 w-7 rounded-full bg-primary/10 flex items-center justify-center">
-                  <IconUser className="h-3.5 w-3.5 text-primary" />
+                  <User className="h-3.5 w-3.5 text-primary" />
                 </div>
                 <div className="flex flex-col">
                   <span className="text-sm font-medium">{phoneToName?.get(r.phone) || r.phone}</span>
@@ -432,7 +433,7 @@ function IPAttendanceTable({
               </div>
             </TableCell>
             <TableCell className="text-sm text-muted-foreground">
-              {r.job_name || (r.job_id ? `Job #${r.job_id}` : 'Independent')}
+              {r.job_name || (r.job_id ? <span className="font-mono tabular-nums">Job #{r.job_id}</span> : 'Independent')}
             </TableCell>
             <TableCell>
               <Badge variant="outline">{r.attendance_type === 'check_out' ? 'Check Out' : 'Check In'}</Badge>
@@ -444,7 +445,7 @@ function IPAttendanceTable({
             <TableCell className="text-sm text-muted-foreground">
               {r.manual_location || formatCoordinates(r) ? (
                 <div className="flex items-start gap-1.5 text-foreground">
-                  <IconMapPin className="h-3.5 w-3.5 text-muted-foreground mt-0.5" />
+                  <MapPin className="h-3.5 w-3.5 text-muted-foreground mt-0.5" />
                   <div>
                     {r.manual_location && <div>{r.manual_location}</div>}
                     {formatCoordinates(r) && (
@@ -526,11 +527,11 @@ function IPAttendanceCard({
           <p className="truncate text-sm font-semibold">{displayName}</p>
           {phoneToName?.get(record.phone) && <p className="text-xs text-muted-foreground">{record.phone}</p>}
           <p className="mt-1 text-xs text-muted-foreground">
-            {record.job_name || (record.job_id ? `Job #${record.job_id}` : 'Independent')}
+            {record.job_name || (record.job_id ? <span className="font-mono tabular-nums">Job #{record.job_id}</span> : 'Independent')}
           </p>
         </div>
         <div className="flex items-center gap-1">
-          <Badge variant="outline">#{index + 1}</Badge>
+          <Badge variant="outline" className="font-mono tabular-nums">#{index + 1}</Badge>
           {canDelete && (
             <DeleteAttendanceButton subjectType="ip" recordId={record.id} label={displayName} />
           )}
@@ -544,7 +545,7 @@ function IPAttendanceCard({
       </div>
 
       <div className="mt-3 flex items-start gap-2 text-sm">
-        <IconMapPin className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+        <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0">
           {record.manual_location ? <p className="break-words">{record.manual_location}</p> : null}
           {formatCoordinates(record) ? <CoordinateLink record={record} /> : null}
@@ -759,11 +760,11 @@ const MarkAttendanceDialog: React.FC<{
                     onClick={removePhoto}
                     aria-label="Remove photo"
                   >
-                    <IconX className="h-4 w-4" />
+                    <X className="h-4 w-4" />
                   </Button>
                 </div>
                 <Button type="button" variant="outline" size="sm" onClick={openCamera}>
-                  <IconCamera className="h-4 w-4 mr-2" />
+                  <Camera className="h-4 w-4 mr-2" />
                   Retake from camera
                 </Button>
               </div>
@@ -775,7 +776,7 @@ const MarkAttendanceDialog: React.FC<{
                 onClick={openCamera}
                 disabled={openingCamera}
               >
-                <IconCamera className="h-5 w-5 mr-2" />
+                <Camera className="h-5 w-5 mr-2" />
                 {openingCamera ? 'Opening camera...' : 'Open camera'}
               </Button>
             )}
@@ -787,19 +788,19 @@ const MarkAttendanceDialog: React.FC<{
                     autoPlay
                     playsInline
                     muted
-                    className="h-48 sm:h-64 w-full rounded-lg border bg-black object-cover"
+                    className="h-48 sm:h-64 w-full rounded-lg border bg-muted object-cover"
                   />
                   <Button
                     type="button"
                     size="icon"
                     variant="secondary"
-                    className="absolute top-2 right-2 h-8 w-8 bg-black/60 hover:bg-black/80 text-white border-0"
+                    className="absolute top-2 right-2 h-8 w-8 bg-foreground/60 hover:bg-foreground/80 text-background border-0"
                     onClick={flipCamera}
                     disabled={openingCamera}
                     title={facingMode === 'environment' ? 'Switch to front camera' : 'Switch to back camera'}
                     aria-label={facingMode === 'environment' ? 'Switch to front camera' : 'Switch to back camera'}
                   >
-                    <IconCameraRotate className="h-4 w-4" />
+                    <SwitchCamera className="h-4 w-4" />
                   </Button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -866,7 +867,7 @@ const ExportAttendanceButton: React.FC<{ filters?: { date_from?: string; date_to
 
   return (
     <Button variant="outline" size="sm" onClick={download} disabled={exporting}>
-      <IconDownload className="h-4 w-4 mr-2" />
+      <Download className="h-4 w-4 mr-2" />
       {exporting ? 'Exporting…' : 'Export XLSX'}
     </Button>
   );
@@ -998,7 +999,7 @@ const SundayRequestsPanel: React.FC<{ canReview: boolean }> = ({ canReview }) =>
                   <div className="min-w-0">
                     <p className="text-sm font-medium">
                       {name}
-                      <Badge variant="outline" className="ml-2 text-[10px] uppercase">{req.requester_type}</Badge>
+                      <Badge variant="outline" className="ml-2 text-xs uppercase">{req.requester_type}</Badge>
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       Requested Sunday {new Date(req.request_date).toLocaleDateString()}
@@ -1106,31 +1107,31 @@ const AdminView: React.FC = () => {
   );
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Attendance</h1>
-          <p className="text-muted-foreground text-sm mt-1">Mark and view attendance records</p>
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:flex">
-          <Button variant="outline" size="sm" onClick={refreshAll}>
-            <IconRefresh className="h-4 w-4 mr-2" />
-            Refresh
-          </Button>
-          <ExportAttendanceButton />
-          <Button onClick={() => setShowMarkDialog(true)}>
-            <IconCalendarCheck className="h-4 w-4 mr-2" />
-            Mark Attendance
-          </Button>
-        </div>
-      </div>
+    <div className="flex flex-col gap-5 sm:gap-6">
+      <PageHeader
+        title="Attendance"
+        description="Mark and view attendance records"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={refreshAll}>
+              <RefreshCw className="size-4 mr-2" />
+              Refresh
+            </Button>
+            <ExportAttendanceButton />
+            <Button onClick={() => setShowMarkDialog(true)}>
+              <CalendarCheck className="size-4 mr-2" />
+              Mark Attendance
+            </Button>
+          </>
+        }
+      />
 
       {/* Today status */}
       <Card className={markedToday ? 'border-success/30 bg-success/10' : 'border-warning/30 bg-warning/10'}>
         <CardContent className="pt-4 pb-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <div className={`h-10 w-10 rounded-full flex items-center justify-center ${markedToday ? 'bg-success/20' : 'bg-warning/20'}`}>
-              <IconCalendarCheck className={`h-5 w-5 ${markedToday ? 'text-success' : 'text-warning'}`} />
+              <CalendarCheck className={`h-5 w-5 ${markedToday ? 'text-success' : 'text-warning'}`} />
             </div>
             <div>
               <div className="font-semibold text-sm">
@@ -1201,7 +1202,7 @@ const AdminView: React.FC = () => {
           <CardContent className="p-0">
             {missingReports.length > 0 && (
               <Alert variant="destructive" className="m-4 w-auto">
-                <IconAlertCircle className="h-4 w-4" />
+                <CircleAlert className="h-4 w-4" />
                 <AlertDescription>
                   <strong>{missingReports.length} daily report{missingReports.length === 1 ? '' : 's'} missing:</strong>{' '}
                   {missingReports.map((item) => `${item.job_name || `Job ${item.job_id}`} · ${item.phone} · ${item.attendance_date}`).join('; ')}
@@ -1296,20 +1297,20 @@ const SuperAdminView: React.FC<{ canDelete: boolean }> = ({ canDelete }) => {
   const hasFilters = Object.values(appliedFilters).some(Boolean);
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Attendance</h1>
-          <p className="text-muted-foreground text-sm mt-1">Admin and IP attendance records</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={refreshAll}>
-            <IconRefresh className="h-4 w-4 mr-2" />
-            Refresh
-          </Button>
-          <ExportAttendanceButton filters={appliedFilters} />
-        </div>
-      </div>
+    <div className="flex flex-col gap-5 sm:gap-6">
+      <PageHeader
+        title="Attendance"
+        description="Admin and IP attendance records"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={refreshAll}>
+              <RefreshCw className="size-4 mr-2" />
+              Refresh
+            </Button>
+            <ExportAttendanceButton filters={appliedFilters} />
+          </>
+        }
+      />
 
       {/* Filters */}
       <Card>
@@ -1332,7 +1333,7 @@ const SuperAdminView: React.FC<{ canDelete: boolean }> = ({ canDelete }) => {
               <Input id="attendance-time-to" type="time" value={timeTo} onChange={e => setTimeTo(e.target.value)} />
             </div>
             <Button onClick={applyFilters} size="sm" className="w-full lg:w-auto">
-              <IconSearch className="h-4 w-4 mr-2" />
+              <Search className="h-4 w-4 mr-2" />
               Filter
             </Button>
             {hasFilters && (

@@ -82,7 +82,7 @@ const AddToBucketModal: React.FC<Props> = ({ item, onSave, onClose }) => {
                             <select
                                 value={formData.responsible_department}
                                 onChange={(e) => setFormData({ ...formData, responsible_department: e.target.value })}
-                                className="flex h-10 w-full appearance-none rounded-md border border-input bg-background px-3 pr-8 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="h-9 w-full appearance-none rounded-md border border-input bg-card px-3 pr-8 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                             >
                                 {DEPARTMENTS.map((d) => (
                                     <option key={d.value} value={d.value}>{d.label}</option>
@@ -100,7 +100,7 @@ const AddToBucketModal: React.FC<Props> = ({ item, onSave, onClose }) => {
                                 id="component-status"
                                 value={formData.component_status}
                                 onChange={(e) => setFormData({ ...formData, component_status: e.target.value })}
-                                className="flex h-10 w-full appearance-none rounded-md border border-input bg-background px-3 pr-8 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="h-9 w-full appearance-none rounded-md border border-input bg-card px-3 pr-8 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                                 required
                             >
                                 <option value="">Select status</option>

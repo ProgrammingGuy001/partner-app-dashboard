@@ -60,12 +60,12 @@ export function LoginForm({
       className={cn("flex flex-col gap-6", className)}
       noValidate
     >
-      <Card className="gap-0 overflow-hidden rounded-[1.75rem] border-border/70 bg-card/92 py-0 shadow-[0_24px_80px_-42px_rgba(58,26,26,0.4)] backdrop-blur">
+      <Card className="gap-0 overflow-hidden rounded-xl py-0">
         <CardHeader className="space-y-4 border-b border-border/70 px-5 py-6 text-left sm:px-8 sm:py-8">
 
           <div className="space-y-2">
             <CardTitle className="text-2xl font-semibold tracking-tight sm:text-3xl">Welcome back</CardTitle>
-            <CardDescription className="max-w-sm text-[15px] leading-6">
+            <CardDescription className="max-w-sm text-sm leading-6">
               Sign in to manage jobs, workers, analytics, and site requisites from one place.
             </CardDescription>
           </div>

@@ -26,6 +26,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { PageHeader } from '@/components/PageHeader';
 import { CalendarPlus, Loader2, MapPin, ShieldAlert, UserPlus, Users } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/apiError';
 import { useJobs } from '@/hooks/useJobs';
@@ -67,12 +68,10 @@ const Dev: React.FC = () => {
 
   return (
     <div className="flex w-full flex-col gap-5 sm:gap-6">
-      <header>
-        <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">Dev</h1>
-        <p className="mt-1 text-sm text-muted-foreground sm:text-base">
-          Manage accounts and IP profiles, and record attendance somebody could not mark themselves.
-        </p>
-      </header>
+      <PageHeader
+        title="Dev"
+        description="Manage accounts and IP profiles, and record attendance somebody could not mark themselves."
+      />
 
       <CreateAccountCard />
       <AccountsCard currentUserId={currentUser.id} />
@@ -211,7 +210,7 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
         ) : (
           <div className="overflow-x-auto">
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-muted/60">
                 <TableRow>
                   <TableHead>Email</TableHead>
                   <TableHead>Name</TableHead>
@@ -449,7 +448,7 @@ const IPProfilesCard: React.FC = () => {
         ) : ipUsers?.length ? (
           <div className="overflow-x-auto">
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-muted/60">
                 <TableRow>
                   <TableHead>Phone</TableHead>
                   <TableHead>Name</TableHead>
@@ -868,7 +867,7 @@ const AuditLogCard: React.FC = () => {
         ) : entries?.length ? (
           <div className="overflow-x-auto">
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-muted/60">
                 <TableRow>
                   <TableHead>When</TableHead>
                   <TableHead>Actor</TableHead>

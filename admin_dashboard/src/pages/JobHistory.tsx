@@ -14,16 +14,9 @@ import {
 } from "@/components/ui/table"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { StatusBadge, type Status } from "@/components/StatusBadge"
-
-const HISTORY_STATUS_META: Record<string, { status: Status; label: string }> = {
-   in_progress: { status: 'info', label: 'In Progress' },
-   paused: { status: 'warning', label: 'Paused' },
-   completed: { status: 'success', label: 'Completed' },
-};
-
-const getStatusMeta = (status?: string) =>
-   HISTORY_STATUS_META[status ?? ''] ?? { status: 'neutral' as Status, label: status?.replace('_', ' ') || 'Unknown' };
+import { StatusBadge } from "@/components/StatusBadge"
+import { PageHeader } from "@/components/PageHeader"
+import { jobStatusMeta } from "@/lib/jobStatus"
 
 const JobHistory: React.FC = () => {
    const { jobId } = useParams<{ jobId: string }>();
@@ -31,23 +24,21 @@ const JobHistory: React.FC = () => {
    const { data: history = [], isLoading, refetch } = useJobHistory(jobIdNum);
 
    return (
-      <div className="flex flex-col gap-5 sm:gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-               <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Job History</h1>
-               <p className="text-sm text-muted-foreground sm:text-base">View the status change history for a job</p>
-            </div>
-            <div className="grid grid-cols-[1fr_auto] gap-2 sm:flex">
-               <Link to="/dashboard/jobs">
-                  <Button variant="outline" className="w-full gap-2 sm:w-auto">
-                     <ArrowLeft size={16} /> Back to Jobs
+      <div className="flex flex-col gap-5 sm:gap-6">
+         <PageHeader
+            title="Job history"
+            description="Every status change recorded for this job"
+            actions={
+               <>
+                  <Button asChild variant="outline" className="gap-2">
+                     <Link to="/dashboard/jobs"><ArrowLeft className="size-4" /> Back to jobs</Link>
                   </Button>
-               </Link>
-               <Button variant="outline" size="icon" onClick={() => refetch()} disabled={isLoading}>
-                  <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-               </Button>
-            </div>
-         </div>
+                  <Button variant="outline" size="icon" aria-label="Refresh history" onClick={() => refetch()} disabled={isLoading}>
+                     <RefreshCw className={`size-4 ${isLoading ? 'animate-spin' : ''}`} />
+                  </Button>
+               </>
+            }
+         />
 
          <Card>
             <CardHeader>
@@ -99,8 +90,8 @@ const JobHistory: React.FC = () => {
                            return (
                               <TableRow key={log.id}>
                                  <TableCell>
-                                    <StatusBadge status={getStatusMeta(log.status).status}>
-                                       {getStatusMeta(log.status).label.toUpperCase()}
+                                    <StatusBadge status={jobStatusMeta(log.status).tone}>
+                                       {jobStatusMeta(log.status).label}
                                     </StatusBadge>
                                  </TableCell>
                                  <TableCell>{log.notes}</TableCell>
@@ -148,8 +139,8 @@ const HistoryMobileCard: React.FC<{
    return (
       <article className="p-4">
          <div className="flex items-start justify-between gap-3">
-            <StatusBadge status={getStatusMeta(log.status).status}>
-               {getStatusMeta(log.status).label.toUpperCase()}
+            <StatusBadge status={jobStatusMeta(log.status).tone}>
+               {jobStatusMeta(log.status).label}
             </StatusBadge>
             <span className="text-xs text-muted-foreground">#{index + 1}</span>
          </div>

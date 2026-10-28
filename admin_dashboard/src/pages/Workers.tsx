@@ -9,6 +9,7 @@ import {
   CreditCard, Building2, Award, Briefcase, RefreshCw, Eye, AlertCircle
 } from 'lucide-react';
 import { StatCard } from '@/components/StatCard';
+import { PageHeader } from '@/components/PageHeader';
 import {
   Table,
   TableBody,
@@ -148,16 +149,16 @@ const Workers: React.FC = () => {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6 lg:gap-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">Personnel</h1>
-          <p className="mt-1 text-sm text-muted-foreground sm:text-base">Manage personnel, verifications, and assignments</p>
-        </div>
-        <Button variant="outline" size="icon" onClick={() => refetch()} disabled={isLoading} className="self-start sm:self-auto">
-          <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-        </Button>
-      </header>
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6 lg:gap-8">
+      <PageHeader
+        title="Personnel"
+        description="Manage personnel, verifications, and assignments"
+        actions={
+          <Button variant="outline" size="icon" onClick={() => refetch()} disabled={isLoading} aria-label="Refresh personnel">
+            <RefreshCw className={`size-4 ${isLoading ? 'animate-spin' : ''}`} />
+          </Button>
+        }
+      />
 
       {/* Stats Cards */}
       <div className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
@@ -246,7 +247,7 @@ const Workers: React.FC = () => {
 
             <div className="hidden rounded-md border md:block md:overflow-x-auto">
               <Table>
-                <TableHeader>
+                <TableHeader className="bg-muted/60">
                   <TableRow>
                     <TableHead>Personnel</TableHead>
                     <TableHead>Contact</TableHead>
@@ -361,7 +362,7 @@ const WorkerMobileCard: React.FC<{
             <Badge variant={worker.is_internal ? "default" : "secondary"} className="mt-1">
               {worker.is_internal ? 'Internal' : 'External'}
             </Badge>
-            <p className="mt-1 text-xs text-muted-foreground">ID: {worker.id}</p>
+            <p className="mt-1 text-xs text-muted-foreground">ID: <span className="font-mono tabular-nums">{worker.id}</span></p>
           </div>
         </div>
         <Badge variant={worker.is_assigned ? "secondary" : "outline"} className="shrink-0">
@@ -383,7 +384,7 @@ const WorkerMobileCard: React.FC<{
       <div className="mt-4 space-y-1">
         <div className="flex justify-between text-xs text-muted-foreground">
           <span>Verification progress</span>
-          <span>{score}/4</span>
+          <span className="font-mono tabular-nums">{score}/4</span>
         </div>
         <Progress value={(score / 4) * 100} className="h-2" />
       </div>
@@ -436,7 +437,7 @@ const WorkerRow: React.FC<{
                 {worker.is_internal ? 'Internal' : 'External'}
               </Badge>
             </div>
-            <p className="text-xs text-muted-foreground mt-1">ID: {worker.id}</p>
+            <p className="text-xs text-muted-foreground mt-1">ID: <span className="font-mono tabular-nums">{worker.id}</span></p>
           </div>
         </div>
       </TableCell>
@@ -461,7 +462,7 @@ const WorkerRow: React.FC<{
         <div className="w-full max-w-[120px] space-y-1">
           <div className="flex justify-between text-xs text-muted-foreground">
             <span>Progress</span>
-            <span>{score}/4</span>
+            <span className="font-mono tabular-nums">{score}/4</span>
           </div>
           <Progress value={(score / 4) * 100} className="h-2" />
         </div>

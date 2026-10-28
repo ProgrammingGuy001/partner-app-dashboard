@@ -349,7 +349,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
           )}
         </div>
         {results.length > 0 && (
-          <ul className="absolute z-[1000] mt-1 w-full rounded-md border bg-white shadow-md max-h-56 overflow-auto">
+          <ul className="absolute z-[1000] mt-1 w-full rounded-md border bg-popover text-popover-foreground shadow-md max-h-56 overflow-auto">
             {results.map((f, i) => (
               <li key={i}>
                 <button
@@ -392,7 +392,8 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
               <Circle
                 center={[latitude as number, longitude as number]}
                 radius={radius}
-                pathOptions={{ color: '#2563eb', fillColor: '#3b82f6', fillOpacity: 0.15 }}
+                // CSS classes beat Leaflet's stroke/fill attributes, so the circle follows the theme tokens.
+                pathOptions={{ className: 'stroke-info fill-info', fillOpacity: 0.15 }}
               />
             </>
           )}

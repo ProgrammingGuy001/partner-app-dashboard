@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { bomAPI, type SODetail } from '@/api/bom';
 import { StatusBadge, type Status } from '@/components/StatusBadge';
+import { PageHeader } from '@/components/PageHeader';
 import {
     Table,
     TableBody,
@@ -130,23 +131,22 @@ const BOMHistory: React.FC = () => {
         item.odoo_repair_order_name || item.repair_reference || item.sales_order;
 
     return (
-        <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6 lg:gap-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-                <div>
-                    <h1 className="text-2xl font-bold tracking-tight text-primary sm:text-3xl">BOM Requisites</h1>
-                    <p className="text-sm text-muted-foreground sm:text-base">Manage site requisitions and material requests</p>
-                </div>
-                <Button
-                    variant="outline"
-                    size="icon"
-                    className="self-start sm:self-auto"
-                    onClick={() => refreshStatesMutation.mutate()}
-                    disabled={isLoading || refreshStatesMutation.isPending}
-                    aria-label="Refresh Odoo repair order states"
-                >
-                    <RefreshCw className={`h-4 w-4 ${refreshStatesMutation.isPending ? 'animate-spin' : ''}`} />
-                </Button>
-            </header>
+        <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6 lg:gap-8">
+            <PageHeader
+                title="BOM requisites"
+                description="Manage site requisitions and material requests"
+                actions={
+                    <Button
+                        variant="outline"
+                        size="icon"
+                        onClick={() => refreshStatesMutation.mutate()}
+                        disabled={isLoading || refreshStatesMutation.isPending}
+                        aria-label="Refresh Odoo repair order states"
+                    >
+                        <RefreshCw className={`size-4 ${refreshStatesMutation.isPending ? 'animate-spin' : ''}`} />
+                    </Button>
+                }
+            />
 
             <Card>
                 <CardHeader>
@@ -184,13 +184,13 @@ const BOMHistory: React.FC = () => {
 
                     <div className="hidden rounded-md border md:block md:overflow-x-auto">
                         <Table>
-                            <TableHeader>
+                            <TableHeader className="bg-muted/60">
                                 <TableRow>
                                     <TableHead>Repair Order</TableHead>
                                     <TableHead>Partner POC</TableHead>
                                     <TableHead>Date</TableHead>
                                     <TableHead>Cabinet Position</TableHead>
-                                    <TableHead>Items</TableHead>
+                                    <TableHead className="text-right">Items</TableHead>
                                     <TableHead>Odoo State</TableHead>
                                     <TableHead className="text-right">Actions</TableHead>
                                 </TableRow>
@@ -213,7 +213,7 @@ const BOMHistory: React.FC = () => {
                                 ) : (
                                     history?.map((item) => (
                                         <TableRow key={item.id}>
-                                            <TableCell className="font-medium">
+                                            <TableCell className="font-mono font-medium tabular-nums">
                                                 <div>{getRepairOrderName(item)}</div>
                                                 {getRepairOrderName(item) !== item.sales_order && (
                                                     <div className="text-xs font-normal text-muted-foreground">SO: {item.sales_order}</div>
@@ -222,8 +222,8 @@ const BOMHistory: React.FC = () => {
                                             <TableCell>{item.sr_poc || '-'}</TableCell>
                                             <TableCell>{new Date(item.created_date).toLocaleDateString()}</TableCell>
                                             <TableCell>{item.cabinet_position || '-'}</TableCell>
-                                            <TableCell>
-                                                <Badge variant="outline" className="gap-1">
+                                            <TableCell className="text-right">
+                                                <Badge variant="outline" className="gap-1 font-mono tabular-nums">
                                                     <Box className="h-3 w-3" />
                                                     {item.site_requisites.length}
                                                 </Badge>
@@ -331,7 +331,7 @@ const BOMHistory: React.FC = () => {
                                 </div>
                                 <div>
                                     <span className="text-muted-foreground">Repair Order:</span>
-                                    <p className="font-medium">{getRepairOrderName(selectedSO) || 'N/A'}</p>
+                                    <p className="font-mono font-medium tabular-nums">{getRepairOrderName(selectedSO) || 'N/A'}</p>
                                 </div>
                                 <div>
                                     <span className="text-muted-foreground">Expected Delivery:</span>
@@ -339,7 +339,7 @@ const BOMHistory: React.FC = () => {
                                 </div>
                                 <div>
                                     <span className="text-muted-foreground">DO Number:</span>
-                                    <p className="font-medium">{selectedSO.do_number || 'N/A'}</p>
+                                    <p className="font-mono font-medium tabular-nums">{selectedSO.do_number || 'N/A'}</p>
                                 </div>
                                 <div className="md:col-span-2 xl:col-span-3">
                                     <span className="text-muted-foreground">Delivery Address:</span>
@@ -371,7 +371,7 @@ const BOMHistory: React.FC = () => {
                                         <article key={req.id} className="p-4">
                                             <div className="flex items-start justify-between gap-3">
                                                 <h4 className="min-w-0 break-words text-sm font-semibold">{req.product_name}</h4>
-                                                <Badge variant="outline" className="shrink-0">Qty {req.quantity}</Badge>
+                                                <Badge variant="outline" className="shrink-0">Qty <span className="font-mono tabular-nums">{req.quantity}</span></Badge>
                                             </div>
                                             <div className="mt-3 grid grid-cols-1 gap-2 text-sm">
                                                 <div>
@@ -398,10 +398,10 @@ const BOMHistory: React.FC = () => {
 
                             <div className="hidden rounded-md border md:block md:overflow-x-auto">
                                 <Table>
-                                    <TableHeader>
+                                    <TableHeader className="bg-muted/60">
                                         <TableRow>
                                             <TableHead>Product</TableHead>
-                                            <TableHead>Qty</TableHead>
+                                            <TableHead className="text-right">Qty</TableHead>
                                             <TableHead>Component Status</TableHead>
                                             <TableHead>Department</TableHead>
                                             <TableHead>Issue</TableHead>
@@ -411,7 +411,7 @@ const BOMHistory: React.FC = () => {
                                         {selectedSO.site_requisites.map((req) => (
                                             <TableRow key={req.id}>
                                                 <TableCell className="font-medium">{req.product_name}</TableCell>
-                                                <TableCell>{req.quantity}</TableCell>
+                                                <TableCell className="text-right font-mono tabular-nums">{req.quantity}</TableCell>
                                                 <TableCell>{req.component_status || '-'}</TableCell>
                                                 <TableCell>
                                                     {req.responsible_department ? (
@@ -484,9 +484,9 @@ const BOMMobileCard: React.FC<{
     <article className="p-4">
         <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-                <h3 className="truncate text-sm font-semibold">{item.odoo_repair_order_name || item.repair_reference || item.sales_order}</h3>
+                <h3 className="truncate font-mono text-sm font-semibold tabular-nums">{item.odoo_repair_order_name || item.repair_reference || item.sales_order}</h3>
                 {(item.odoo_repair_order_name || item.repair_reference) && (
-                    <p className="mt-0.5 truncate text-xs text-muted-foreground">SO: {item.sales_order}</p>
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">SO: <span className="font-mono tabular-nums">{item.sales_order}</span></p>
                 )}
                 <p className="mt-1 text-xs text-muted-foreground">
                     {new Date(item.created_date).toLocaleDateString()} · {item.sr_poc || 'No POC'}
@@ -504,7 +504,7 @@ const BOMMobileCard: React.FC<{
             </div>
             <div>
                 <p className="text-muted-foreground">Items</p>
-                <p className="mt-0.5 font-medium">{item.site_requisites.length}</p>
+                <p className="mt-0.5 font-mono font-medium tabular-nums">{item.site_requisites.length}</p>
             </div>
         </div>
 

@@ -7,6 +7,7 @@ import {
 import { toast } from 'sonner';
 import { grnAPI, type GRN } from '@/api/services';
 import CreateGRNModal from '@/components/CreateGRNModal';
+import { PageHeader } from '@/components/PageHeader';
 import { StatusBadge as BaseStatusBadge } from '@/components/StatusBadge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -87,9 +88,9 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
       >
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-semibold text-sm">{grn.source_document}</span>
+            <span className="font-mono font-semibold text-sm tabular-nums">{grn.source_document}</span>
             {grn.odoo_picking_name && grn.odoo_picking_name !== grn.source_document && (
-              <span className="text-xs text-muted-foreground">{grn.odoo_picking_name}</span>
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">{grn.odoo_picking_name}</span>
             )}
             <StatusBadge status={grn.status} hasMissing={grn.has_missing} />
           </div>
@@ -270,22 +271,16 @@ const SiteGRN: React.FC = () => {
   const missingCount = grns.filter(g => g.has_missing).length;
 
   return (
-    <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3">
-          <Package className="h-7 w-7 text-primary" />
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">Site GRN</h1>
-            <p className="text-sm text-muted-foreground">Goods Receipt Notes for delivery orders</p>
-          </div>
-        </div>
-        <div className="flex gap-2">
+    <div className="space-y-6">
+      <PageHeader
+        title="Site GRN"
+        description="Goods Receipt Notes for delivery orders"
+        actions={
           <Button onClick={() => setCreateOpen(true)} className="gap-2">
-            <Plus className="h-4 w-4" /> New GRN
+            <Plus className="size-4" /> New GRN
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -298,7 +293,7 @@ const SiteGRN: React.FC = () => {
           <Card key={s.label}>
             <CardContent className="p-4">
               <p className="text-xs text-muted-foreground">{s.label}</p>
-              <p className={`text-2xl font-bold ${s.color}`}>{s.value}</p>
+              <p className={`font-mono text-2xl font-bold tabular-nums ${s.color}`}>{s.value}</p>
             </CardContent>
           </Card>
         ))}
