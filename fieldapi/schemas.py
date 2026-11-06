@@ -89,3 +89,14 @@ class DuplicateMatch(BaseModel):
     assigned_admin_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class IPListItem(BaseModel):
+    id: int
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    phone_number: str
+    is_internal: bool
+    is_id_verified: bool
+
+    model_config = ConfigDict(from_attributes=True)
