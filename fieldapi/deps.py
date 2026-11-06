@@ -33,12 +33,13 @@ class Principal:
 
 
 def _raw_token(request: Request) -> str | None:
+    # Cookie-only by design: no Authorization header fallback.
     # Admin cookie first: a supervisor who also tests as an IP on one browser is the
     # rarer case, and login clears the other pair anyway.
     for name in (settings.ADMIN_AUTH_COOKIE_NAME, settings.IP_AUTH_COOKIE_NAME):
         if token := request.cookies.get(name):
             return token
-    return request.headers.get("Authorization")
+    return None
 
 
 def current_principal(request: Request, db: Session = Depends(get_db)) -> Principal:

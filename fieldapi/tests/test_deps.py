@@ -16,6 +16,15 @@ def test_me_requires_auth(client):
     assert client.get("/field/auth/me").status_code == 401
 
 
+def test_bare_authorization_header_is_not_accepted(client, db):
+    from app.core.security import create_access_token
+
+    sup = make_supervisor(db)
+    token = create_access_token({"sub": sup.email})
+    r = client.get("/field/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 401
+
+
 def test_me_maps_roles(client, db):
     sup = make_supervisor(db)
     boss = make_manager(db)
