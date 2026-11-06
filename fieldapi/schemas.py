@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
@@ -38,3 +39,24 @@ class PhoneLogin(BaseModel):
 
 class OtpVerify(PhoneLogin):
     otp: str = Field(min_length=4, max_length=8)
+
+
+class ActiveDaysPayload(BaseModel):
+    work_date: date
+    job_ids: list[int]
+
+
+class ActiveDayJob(BaseModel):
+    job_id: int
+    customer_name: Optional[str] = None
+    city: Optional[str] = None
+    type: Optional[str] = None
+    status: str
+    has_location: bool
+    active: bool
+
+
+class ActiveDaysResponse(BaseModel):
+    work_date: date
+    done: bool
+    jobs: list[ActiveDayJob]
