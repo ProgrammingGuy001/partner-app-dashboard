@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 
 class MeResponse(BaseModel):
@@ -19,3 +19,22 @@ class MeResponse(BaseModel):
             name = " ".join(x for x in (u.first_name, u.last_name) if x) or u.phone_number
             return cls(kind="ip", id=u.id, name=name, phone_number=u.phone_number, is_internal=u.is_internal)
         return cls(kind=p.kind, id=u.id, name=u.name or u.email, email=u.email, supervisor_ids=p.supervisor_ids)
+
+
+class EmailLogin(BaseModel):
+    email: str
+    password: str
+
+
+class PhoneLogin(BaseModel):
+    phone_number: str
+
+    @model_validator(mode="after")
+    def _normalize(self):
+        from app.schemas.ip import normalize_phone_number
+        self.phone_number = normalize_phone_number(self.phone_number)
+        return self
+
+
+class OtpVerify(PhoneLogin):
+    otp: str = Field(min_length=4, max_length=8)
