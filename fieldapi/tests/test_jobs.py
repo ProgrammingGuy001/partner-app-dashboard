@@ -105,3 +105,94 @@ def test_lookup_lead_suggests_type_from_stage(client, db):
     with patch("fieldapi.routers.jobs.OdooService.lookup_crm_lead", return_value=lead):
         r = client.get("/field/jobs/lookup-lead/5").json()
     assert r["suggested_type"] == "installation"
+
+
+def _own_job(db, sup, **kw):
+    c = Customer(name="Own", phone_number="919333333333")
+    db.add(c)
+    db.flush()
+    j = Job(customer_id=c.id, admin_assigned=sup.id, status="created", **kw)
+    db.add(j)
+    db.commit()
+    return j
+
+
+def test_junk_customer_phone_does_not_500(client, db):
+    sup = make_supervisor(db)
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json={**BASE, "customer_phone": "12345"})
+    assert r.status_code == 201, r.text
+
+
+def test_put_updates_location_and_hides_other_supervisors_job(client, db):
+    sup, other = make_supervisor(db), make_supervisor(db, "o@example.com")
+    mine, theirs = _own_job(db, sup), _own_job(db, other)
+    as_user(client, admin_cookie(sup.email))
+    r = client.put(f"/field/jobs/{mine.id}", json={"latitude": 12.5, "longitude": 77.5})
+    assert r.status_code == 200, r.text
+    assert r.json()["latitude"] == 12.5 and r.json()["longitude"] == 77.5
+    assert client.put(f"/field/jobs/{theirs.id}", json={"latitude": 1, "longitude": 1}).status_code == 404
+
+
+def test_start_pause_finish_transitions(client, db):
+    from app.model.job import Checklist, JobChecklist
+    from app.model.media_document import MediaDocument
+
+    sup = make_supervisor(db)
+    w = make_ip(db, supervisor=sup)
+    j = _own_job(db, sup, job_type="measurement", assigned_ip_id=w.id)
+    cl = Checklist(name="c")
+    db.add(cl)
+    db.flush()
+    db.add(JobChecklist(job_id=j.id, checklist_id=cl.id))
+    link = "https://files.example.com/report.pdf"
+    db.add(MediaDocument(owner_type="job_completion", owner_id=j.id, status="measurement_report", doc_link=link))
+    db.commit()
+    as_user(client, admin_cookie(sup.email))
+    r = client.post(f"/field/jobs/{j.id}/start")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "in_progress"
+    r = client.post(f"/field/jobs/{j.id}/pause")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "paused"
+    assert client.post(f"/field/jobs/{j.id}/start").json()["status"] == "in_progress"
+    r = client.post(f"/field/jobs/{j.id}/finish", json={"site_report_document_link": link})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "completed"
+
+
+def test_manager_supervisor_filter_and_city_ops_scope(client, db):
+    from app.model.user import CityOpsSupervisor
+
+    a, b = make_supervisor(db, "a@example.com"), make_supervisor(db, "b@example.com")
+    ja, _jb = _own_job(db, a), _own_job(db, b)
+    boss = make_manager(db)
+    as_user(client, admin_cookie(boss.email))
+    ids = [x["id"] for x in client.get(f"/field/jobs?supervisor_id={a.id}").json()]
+    assert ids == [ja.id]
+    ops = make_supervisor(db, "ops@example.com", is_city_ops=True)
+    db.add(CityOpsSupervisor(city_ops_id=ops.id, supervisor_id=a.id))
+    db.commit()
+    as_user(client, admin_cookie(ops.email))
+    assert client.get(f"/field/jobs?supervisor_id={a.id}").status_code == 200
+    assert client.get(f"/field/jobs?supervisor_id={b.id}").status_code == 403
+
+
+def test_duplicate_crm_lead_returns_409(client, db):
+    sup = make_supervisor(db)
+    _own_job(db, sup, crm_lead_id=77)
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json={**BASE, "customer_phone": "9444444444", "crm_lead_id": 77})
+    assert r.status_code == 409
+    assert len(r.json()["matches"]) == 1
+
+
+def test_external_ip_with_internal_number_returns_409(client, db):
+    sup = make_supervisor(db)
+    make_ip(db, "919555555555", is_internal=True)
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json={**BASE, "external_ip": {"name": "Sam Lee", "phone_number": "9555555555"}})
+    assert r.status_code == 409, r.text

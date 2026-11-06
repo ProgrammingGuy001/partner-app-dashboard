@@ -91,7 +91,10 @@ def get_job(job_id: int, p: Principal = Depends(require_staff), db: Session = De
 @router.post("", response_model=FieldJobResponse, status_code=201)
 def create(body: FieldJobCreate, p: Principal = Depends(require_staff), db: Session = Depends(get_db)):
     is_manager = p.kind == "manager"
-    phone = normalize_phone_number(body.customer_phone) if body.customer_phone else None
+    try:
+        phone = normalize_phone_number(body.customer_phone) if body.customer_phone else None
+    except ValueError:
+        phone = None  # crud tolerates junk numbers; just skip the phone-based duplicate check
     matches = find_duplicate_jobs(db, body.crm_lead_id, phone)
     if matches and not body.force:
         return JSONResponse(
