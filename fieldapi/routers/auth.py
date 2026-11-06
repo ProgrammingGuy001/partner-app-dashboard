@@ -1,6 +1,7 @@
 """Login for every role. Cookies and JWTs are the ones the old API issues, so a
 session made here is valid there and vice versa."""
 
+import logging
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -23,11 +24,13 @@ from app.crud.user import get_user_by_email
 from app.database import get_db
 from app.model.ip import ip as IP
 from app.services.otp_service import OTPService
+from app.utils.admin_scope import is_manager, supervisor_ids
 from app.utils.rate_limiter import limiter
 from fieldapi.deps import Principal, current_principal
 from fieldapi.schemas import EmailLogin, MeResponse, OtpVerify, PhoneLogin
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 ADMIN_PAIR = (settings.ADMIN_AUTH_COOKIE_NAME, settings.ADMIN_REFRESH_COOKIE_NAME)
 IP_PAIR = (settings.IP_AUTH_COOKIE_NAME, settings.IP_REFRESH_COOKIE_NAME)
@@ -44,6 +47,14 @@ def _issue(response: Response, db: Session, subject: str, pair: tuple[str, str],
         clear_cookie(response, key=key)
 
 
+def _principal_for_admin(db: Session, user) -> Principal:
+    return Principal(
+        kind="manager" if is_manager(user) else "supervisor",
+        user=user,
+        supervisor_ids=supervisor_ids(db, user),
+    )
+
+
 @router.post("/login", response_model=MeResponse)
 @limiter.limit("5/minute")
 def login(request: Request, response: Response, body: EmailLogin, db: Session = Depends(get_db)):
@@ -56,21 +67,18 @@ def login(request: Request, response: Response, body: EmailLogin, db: Session = 
     return MeResponse.from_principal(_principal_for_admin(db, user))
 
 
-def _principal_for_admin(db: Session, user) -> Principal:
-    from app.utils.admin_scope import is_manager, supervisor_ids
-    return Principal(kind="manager" if is_manager(user) else "supervisor", user=user, supervisor_ids=supervisor_ids(db, user))
-
-
 @router.post("/otp")
 @limiter.limit("5/minute")
 def send_otp(request: Request, body: PhoneLogin, db: Session = Depends(get_db)):
-    # Same reply whether or not the number exists: no account enumeration.
+    # Identical reply whether or not the number is registered, and whether or not
+    # the SMS went out: no account enumeration. Failures are logged, not reported.
     user = db.query(IP).filter(IP.phone_number == body.phone_number).first()
     if user:
-        first = user.first_name.split()[0] if user.first_name else "User"
+        parts = (user.first_name or "").split()
+        first = parts[0] if parts else "User"
         if not OTPService.send_otp(db, body.phone_number, first).get("success"):
-            raise HTTPException(status_code=500, detail="Failed to send OTP. Please try again.")
-    return {"message": "If this number is registered, an OTP has been sent.", "phone_number": body.phone_number}
+            logger.error("OTP SMS delivery failed for ip_id=%s", user.id)
+    return {"message": "If this number is registered, an OTP has been sent."}
 
 
 @router.post("/verify-otp", response_model=MeResponse)
@@ -96,7 +104,6 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         subject = (payload or {}).get("sub")
         if not subject or not consume_refresh_token(db, token):
             raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
-        db.commit()
         _issue(response, db, subject, pair, other)
         return {"message": "Session refreshed"}
     raise HTTPException(status_code=401, detail="No refresh token provided")

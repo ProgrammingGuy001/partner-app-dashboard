@@ -12,6 +12,7 @@ from app.core.security import create_access_token
 from app.database import Base, get_db
 from app.model.ip import IPAdminAssignment, ip as IP
 from app.model.user import User
+from app.utils.rate_limiter import limiter
 from fieldapi.main import create_app
 
 
@@ -54,6 +55,7 @@ def client(engine):
             s.close()
 
     app.dependency_overrides[get_db] = _override
+    limiter.reset()  # slowapi keeps counters in process memory; don't bleed across tests
     with TestClient(app, headers={"Origin": ORIGIN}) as c:
         yield c
 
