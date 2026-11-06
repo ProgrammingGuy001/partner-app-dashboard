@@ -5,7 +5,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 export function LoadingList({ rows = 4 }: { rows?: number }) {
   return (
-    <div className="space-y-3" aria-busy="true" aria-label="Loading">
+    <div className="space-y-3" aria-busy="true" role="status">
+      <span className="sr-only">Loading</span>
       {Array.from({ length: rows }).map((_, i) => (
         <Skeleton key={i} className="h-20 w-full rounded-lg" />
       ))}

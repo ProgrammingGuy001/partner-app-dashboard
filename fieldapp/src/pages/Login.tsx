@@ -6,7 +6,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
 import { authAPI } from '@/api/auth'
-import { ME_KEY } from '@/hooks/useMe'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,7 +15,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ThemeToggle } from '@/components/theme-toggle'
 
 const emailSchema = z.object({ email: z.string().email('Enter a valid email'), password: z.string().min(1, 'Password is required') })
-const phoneSchema = z.object({ phone_number: z.string().regex(/^(\+?91)?[6-9]\d{9}$/, 'Enter a 10-digit mobile number') })
+const phoneSchema = z.object({
+  phone_number: z.string().transform((v) => v.replace(/[\s\-()]/g, '')).pipe(z.string().regex(/^(\+?91)?[6-9]\d{9}$/, 'Enter a 10-digit mobile number')),
+})
 const otpSchema = z.object({ otp: z.string().regex(/^\d{4,8}$/, 'Enter the OTP') })
 
 export default function Login() {
@@ -27,7 +28,7 @@ export default function Login() {
   const [phone, setPhone] = useState<string | null>(null)
   const dest = (location.state as { from?: string } | null)?.from ?? '/'
 
-  const done = async () => { qc.clear(); await qc.invalidateQueries({ queryKey: ME_KEY }); navigate(dest, { replace: true }) }
+  const done = async () => { qc.clear(); navigate(dest, { replace: true }) }
   const run = async (fn: () => Promise<unknown>, fallback: string) => {
     setBusy(true)
     try { await fn() } catch (e) { toast.error(getApiErrorMessage(e, fallback)) } finally { setBusy(false) }
@@ -90,7 +91,7 @@ export default function Login() {
                       <p className="text-xs text-destructive">{otpForm.formState.errors.otp?.message}</p>
                     </div>
                     <Button type="submit" className="h-11 w-full" disabled={busy}>{busy ? 'Verifying…' : 'Verify'}</Button>
-                    <Button type="button" variant="ghost" className="w-full" onClick={() => setPhone(null)}>Use a different number</Button>
+                    <Button type="button" variant="ghost" className="w-full" onClick={() => { otpForm.reset(); setPhone(null) }}>Use a different number</Button>
                   </form>
                 )}
               </TabsContent>
