@@ -19,3 +19,15 @@ def test_manager_filters_by_supervisor(client, db):
     assert len(client.get("/field/ips").json()) == 2
     r = client.get(f"/field/ips?supervisor_id={sup.id}").json()
     assert [x["id"] for x in r] == [mine.id]
+
+
+def test_city_ops_supervisor_filter_outside_mapping_is_403(client, db):
+    from app.model.user import CityOpsSupervisor
+
+    mapped, outside = make_supervisor(db), make_supervisor(db, "x@example.com")
+    ops = make_supervisor(db, "ops@example.com", is_city_ops=True)
+    db.add(CityOpsSupervisor(city_ops_id=ops.id, supervisor_id=mapped.id))
+    db.commit()
+    as_user(client, admin_cookie(ops.email))
+    assert client.get(f"/field/ips?supervisor_id={mapped.id}").status_code == 200
+    assert client.get(f"/field/ips?supervisor_id={outside.id}").status_code == 403
