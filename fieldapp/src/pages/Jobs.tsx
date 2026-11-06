@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useDebounced } from '@/hooks/useDebounced'
 import { Plus, Search } from 'lucide-react'
 import { jobsAPI, jobTypeLabel } from '@/api/jobs'
 import type { Me } from '@/api/types'
@@ -21,13 +22,14 @@ export default function Jobs() {
   const me = useOutletContext<Me>()
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<string>('')
-  const params = { search: search || undefined, status: status || undefined }
-  const q = useQuery({ queryKey: ['jobs', params], queryFn: () => jobsAPI.list(params) })
+  const debouncedSearch = useDebounced(search.trim())
+  const params = { search: debouncedSearch || undefined, status: status || undefined }
+  const q = useQuery({ queryKey: ['jobs', params], queryFn: () => jobsAPI.list(params), placeholderData: keepPreviousData })
 
   return (
     <div className="space-y-4">
       {me.kind === 'supervisor' && <DailyGate />}
-      <PageHeader title="Jobs" description="Sites you supervise" actions={<Button asChild><Link to="/jobs/new"><Plus className="size-4" /> New job</Link></Button>} />
+      <PageHeader title="Jobs" description={me.kind === 'manager' ? 'All supervised sites' : 'Sites you supervise'} actions={<Button asChild><Link to="/jobs/new"><Plus className="size-4" /> New job</Link></Button>} />
       <div className="flex flex-col gap-2 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -41,9 +43,15 @@ export default function Jobs() {
         </Select>
       </div>
 
-      {q.isLoading && <LoadingList />}
+      {q.isPending && !q.data && <LoadingList />}
       {q.isError && <ErrorState message={getApiErrorMessage(q.error, 'Could not load jobs.')} onRetry={() => void q.refetch()} retrying={q.isFetching} />}
-      {q.data && q.data.length === 0 && <EmptyState title="No jobs match" hint={search || status ? 'Try clearing the filters.' : 'Create your first job.'} />}
+      {q.data && q.data.length === 0 && (
+        <EmptyState
+          title="No jobs match"
+          hint={search || status ? 'Try clearing the filters.' : 'Create your first job.'}
+          action={!search && !status ? <Button asChild><Link to="/jobs/new"><Plus className="size-4" /> New job</Link></Button> : undefined}
+        />
+      )}
       {q.data && q.data.length > 0 && (
         <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {q.data.map((j) => {

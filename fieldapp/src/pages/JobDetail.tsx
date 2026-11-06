@@ -6,11 +6,12 @@ import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { jobsAPI, jobTypeLabel } from '@/api/jobs'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
-import { ErrorState, LoadingList } from '@/components/QueryState'
+import { ErrorState, LoadingList, PartialBanner } from '@/components/QueryState'
 import LocationPicker, { type LocationValue } from '@/components/LocationPicker'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { jobStatusMeta } from '@/lib/jobStatus'
 
@@ -24,7 +25,7 @@ export default function JobDetail() {
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ['job', id] }), qc.invalidateQueries({ queryKey: ['jobs'] }), qc.invalidateQueries({ queryKey: ['active-days'] })])
   const act = useMutation({
     mutationFn: (what: 'start' | 'pause' | 'finish') => jobsAPI[what](id),
-    onSuccess: () => { toast.success('Updated'); void refresh() },
+    onSuccess: (_d, what) => { toast.success({ start: 'Job started', pause: 'Job paused', finish: 'Job completed' }[what]); void refresh() },
     onError: (e) => toast.error(getApiErrorMessage(e, 'Could not update the job.')),
   })
   const save = useMutation({
@@ -34,7 +35,7 @@ export default function JobDetail() {
   })
 
   if (q.isLoading) return <LoadingList rows={3} />
-  if (q.isError || !q.data) return <ErrorState message={getApiErrorMessage(q.error, 'Could not load this job.')} onRetry={() => void q.refetch()} retrying={q.isFetching} />
+  if (!q.data) return <ErrorState message={getApiErrorMessage(q.error, 'Could not load this job.')} onRetry={() => void q.refetch()} retrying={q.isFetching} />
   const j = q.data
   const meta = jobStatusMeta(j.status)
   const hasPin = j.latitude != null && j.longitude != null
@@ -42,6 +43,7 @@ export default function JobDetail() {
   return (
     <div className="space-y-4">
       <Button asChild variant="ghost" size="sm" className="-ml-2"><Link to="/jobs"><ArrowLeft className="size-4" /> Jobs</Link></Button>
+      {q.isError && <PartialBanner what="Latest job details" onRetry={() => void q.refetch()} />}
       <PageHeader
         title={j.customer_name ?? `Job #${j.id}`}
         description={<span className="inline-flex flex-wrap items-center gap-2"><StatusBadge status={meta.tone}>{meta.label}</StatusBadge> {jobTypeLabel(j.type)} · <span className="font-mono tabular-nums">{j.man_days} man-days</span>{j.active_today && <StatusBadge status="success">Active today</StatusBadge>}</span>}
@@ -49,7 +51,21 @@ export default function JobDetail() {
           <>
             {(j.status === 'created' || j.status === 'paused') && <Button onClick={() => act.mutate('start')} disabled={act.isPending}>Start</Button>}
             {j.status === 'in_progress' && <Button variant="outline" onClick={() => act.mutate('pause')} disabled={act.isPending}>Pause</Button>}
-            {j.status === 'in_progress' && <Button variant="outline" onClick={() => act.mutate('finish')} disabled={act.isPending}>Finish</Button>}
+            {j.status === 'in_progress' && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild><Button variant="outline" disabled={act.isPending}>Finish</Button></AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Finish this job?</AlertDialogTitle>
+                    <AlertDialogDescription>This marks the job completed. Missing closure documents are recorded as warnings.</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => act.mutate('finish')}>Finish job</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
           </>
         }
       />
@@ -81,7 +97,7 @@ export default function JobDetail() {
 
       <Dialog open={editing} onOpenChange={setEditing}>
         <DialogContent className="max-h-[94dvh] w-[calc(100%-1rem)] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader><DialogTitle>Site location</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Site location</DialogTitle><DialogDescription>Drop the pin or paste a Google Maps link. Attendance is fenced to this point.</DialogDescription></DialogHeader>
           <LocationPicker value={loc} onChange={setLoc} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
