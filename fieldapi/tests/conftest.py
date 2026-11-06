@@ -58,6 +58,12 @@ def client(engine):
         yield c
 
 
+def as_user(client: TestClient, cookies: dict[str, str]) -> None:
+    """Set the client's cookie jar for the next request (avoids per-request cookies=)."""
+    client.cookies.clear()
+    client.cookies.update(cookies)
+
+
 def admin_cookie(email: str) -> dict[str, str]:
     return {settings.ADMIN_AUTH_COOKIE_NAME: f"Bearer {create_access_token({'sub': email})}"}
 
