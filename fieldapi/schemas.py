@@ -1,7 +1,9 @@
 from datetime import date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.schemas.job import JobCreate, JobResponse
 
 
 class MeResponse(BaseModel):
@@ -60,3 +62,30 @@ class ActiveDaysResponse(BaseModel):
     work_date: date
     done: bool
     jobs: list[ActiveDayJob]
+
+
+class FieldJobCreate(JobCreate):
+    force: bool = False
+
+    @model_validator(mode="after")
+    def _location_required(self):
+        if self.latitude is None or self.longitude is None:
+            raise ValueError("Set the site location (latitude and longitude) before creating the job")
+        return self
+
+
+class FieldJobResponse(JobResponse):
+    active_today: bool = False
+    man_days: int = 0
+    supervisor_id: Optional[int] = None
+
+
+class DuplicateMatch(BaseModel):
+    id: int
+    customer_name: Optional[str] = None
+    status: str
+    type: Optional[str] = None
+    crm_lead_id: Optional[int] = None
+    assigned_admin_name: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)

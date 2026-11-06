@@ -9,7 +9,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.config import settings
 from app.utils.rate_limiter import limiter, rate_limit_exceeded_handler
-from fieldapi.routers import active_days, auth
+from fieldapi.routers import active_days, auth, jobs
 
 
 def _request_origin(request: Request) -> str | None:
@@ -59,6 +59,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router, prefix="/field/auth", tags=["auth"])
     app.include_router(active_days.router, prefix="/field/active-days", tags=["active-days"])
+    app.include_router(jobs.router, prefix="/field/jobs", tags=["jobs"])
     return app
 
 

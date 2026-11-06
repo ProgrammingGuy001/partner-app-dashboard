@@ -73,12 +73,13 @@ class OdooService:
     @classmethod
     def lookup_crm_lead(cls, lead_id: int) -> dict:
         rows = cls._execute_kw("crm.lead", "read", [[lead_id]], {"fields": [
-            "id", "name", "contact_name", "phone", "street", "street2", "city", "state_id", "zip",
+            "id", "name", "contact_name", "phone", "street", "street2", "city", "state_id", "zip", "stage_id",
         ]})
         if not rows:
             raise HTTPException(status_code=404, detail="CRM lead not found")
         lead = rows[0]
         state = lead.get("state_id")
+        stage = lead.get("stage_id")
         return {
             "crm_lead_id": lead["id"],
             "customer_name": lead.get("contact_name") or lead.get("name") or "",
@@ -88,6 +89,7 @@ class OdooService:
             "city": lead.get("city") or "",
             "state": state[1] if isinstance(state, (list, tuple)) else "",
             "pincode": int(lead["zip"]) if str(lead.get("zip", "")).isdigit() else None,
+            "stage_id": stage[0] if isinstance(stage, (list, tuple)) else None,
         }
 
     @classmethod
