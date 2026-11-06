@@ -3,12 +3,14 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.model.field import JobActiveDay
 from app.model.job import Job
+from app.utils.attendance_policy import now_ist
 from fieldapi.deps import Principal, require_staff, scoped_supervisor_ids
 from fieldapi.schemas import ActiveDayJob, ActiveDaysPayload, ActiveDaysResponse
 
@@ -34,7 +36,14 @@ def _response(db: Session, supervisor_ids: list[int] | None, work_date: date) ->
     jobs = _open_jobs(db, supervisor_ids)
     stmt = select(JobActiveDay).where(JobActiveDay.work_date == work_date)
     if supervisor_ids is not None:
-        stmt = stmt.where(JobActiveDay.supervisor_id.in_(supervisor_ids))
+        # A row counts for this scope if its supervisor is in scope or its job is still
+        # one of this scope's open jobs (the job may have been reassigned to the scope).
+        stmt = stmt.where(
+            or_(
+                JobActiveDay.supervisor_id.in_(supervisor_ids),
+                JobActiveDay.job_id.in_([j.id for j in jobs]),
+            )
+        )
     active = {row.job_id for row in db.scalars(stmt)}
     return ActiveDaysResponse(
         work_date=work_date,
@@ -56,7 +65,7 @@ def _response(db: Session, supervisor_ids: list[int] | None, work_date: date) ->
 
 @router.get("", response_model=ActiveDaysResponse)
 def get_active_days(
-    date_: date = Query(default_factory=date.today, alias="date"),
+    date_: date = Query(default_factory=lambda: now_ist().date(), alias="date"),
     supervisor_id: int | None = None,
     p: Principal = Depends(require_staff),
     db: Session = Depends(get_db),
@@ -76,10 +85,25 @@ def set_active_days(body: ActiveDaysPayload, p: Principal = Depends(require_staf
     if missing:
         raise HTTPException(status_code=422, detail=f"Set a location for: {', '.join(j.customer.name if j.customer else str(j.id) for j in missing)}")
 
-    existing = {r.job_id: r for r in db.scalars(select(JobActiveDay).where(JobActiveDay.supervisor_id == p.id, JobActiveDay.work_date == body.work_date))}
+    # Rows for this day on the caller's open jobs, whoever created them: a reassigned job
+    # may already carry another supervisor's row, and the unique (job_id, work_date) key
+    # allows only one.
+    existing = {
+        r.job_id: r
+        for r in db.scalars(
+            select(JobActiveDay).where(JobActiveDay.job_id.in_(list(jobs.keys())), JobActiveDay.work_date == body.work_date)
+        )
+    }
     for job_id in wanted - existing.keys():
         db.add(JobActiveDay(job_id=job_id, work_date=body.work_date, supervisor_id=p.id))
-    for job_id in existing.keys() - wanted:
-        db.delete(existing[job_id])
-    db.commit()
+    # Only open jobs are unticked here; a job that closed during the day keeps its man-day.
+    for job_id, row in existing.items():
+        if job_id not in wanted:
+            db.delete(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent save inserted the same (job, date) row first.
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Active days changed while saving; reload and try again")
     return _response(db, [p.id], body.work_date)
