@@ -5,13 +5,15 @@ import { toast } from 'sonner'
 import { activeDaysAPI } from '@/api/activeDays'
 import { jobTypeLabel } from '@/api/jobs'
 import type { ActiveDays } from '@/api/types'
-import { blockedJobs, shouldPrompt, todayISO } from '@/lib/dailyGate'
+import { blockedJobs, initialSelection, shouldPrompt, todayISO } from '@/lib/dailyGate'
 import { getApiErrorMessage } from '@/lib/apiError'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { StatusBadge } from '@/components/StatusBadge'
+import { PartialBanner } from '@/components/QueryState'
 
+// Set only by a successful save; "Later" closes the dialog without suppressing it.
 const DISMISS_KEY = 'fieldapp.dailyGate.dismissed'
 const readDismissed = () => { try { return localStorage.getItem(DISMISS_KEY) } catch { return null } }
 const writeDismissed = (d: string) => { try { localStorage.setItem(DISMISS_KEY, d) } catch { /* private mode */ } }
@@ -20,15 +22,17 @@ const writeDismissed = (d: string) => { try { localStorage.setItem(DISMISS_KEY, 
 export function DailyGate({ force = false }: { force?: boolean }) {
   const today = todayISO()
   const q = useQuery({ queryKey: ['active-days', today], queryFn: () => activeDaysAPI.get(today) })
-  if (!q.data) return null
+  // A failed load must be visible: the page below still works, only the gate is missing.
+  const banner = q.isError ? <PartialBanner what="Today's active sites" onRetry={() => void q.refetch()} /> : null
+  if (!q.data) return banner
   // Mounted once data arrives, so initial open/selection state is derived without an effect.
-  return <GateDialog key={q.data.work_date} data={q.data} today={today} force={force} />
+  return <>{banner}<GateDialog key={q.data.work_date} data={q.data} today={today} force={force} /></>
 }
 
 function GateDialog({ data, today, force }: { data: ActiveDays; today: string; force: boolean }) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(() => force || shouldPrompt(data, readDismissed(), today))
-  const [selected, setSelected] = useState<number[]>(() => data.jobs.filter((j) => j.active).map((j) => j.job_id))
+  const [selected, setSelected] = useState<number[]>(() => initialSelection(data.jobs))
 
   const save = useMutation({
     mutationFn: () => activeDaysAPI.set({ work_date: today, job_ids: selected }),
@@ -46,7 +50,7 @@ function GateDialog({ data, today, force }: { data: ActiveDays; today: string; f
   const toggle = (id: number, on: boolean) => setSelected((s) => (on ? [...new Set([...s, id])] : s.filter((x) => x !== id)))
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) { writeDismissed(today); setOpen(false) } }}>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[94dvh] w-[calc(100%-1rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Which sites are active today?</DialogTitle>
@@ -71,7 +75,7 @@ function GateDialog({ data, today, force }: { data: ActiveDays; today: string; f
         </ul>
         {blocked.length > 0 && <StatusBadge status="warning">{blocked.length} selected site{blocked.length > 1 ? 's need' : ' needs'} a location first</StatusBadge>}
         <DialogFooter>
-          <Button variant="outline" onClick={() => { writeDismissed(today); setOpen(false) }}>Later</Button>
+          <Button variant="outline" onClick={() => setOpen(false)}>Later</Button>
           <Button onClick={() => save.mutate()} disabled={save.isPending || blocked.length > 0}>{save.isPending ? 'Saving…' : `Save ${selected.length} active`}</Button>
         </DialogFooter>
       </DialogContent>

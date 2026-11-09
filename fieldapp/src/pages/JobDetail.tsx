@@ -57,7 +57,7 @@ export default function JobDetail() {
                 <AlertDialogContent>
                   <AlertDialogHeader>
                     <AlertDialogTitle>Finish this job?</AlertDialogTitle>
-                    <AlertDialogDescription>This marks the job completed. Missing closure documents are recorded as warnings.</AlertDialogDescription>
+                    <AlertDialogDescription>This marks the job completed. Any missing closure documents will be flagged.</AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>

@@ -79,5 +79,5 @@ export interface LeadLookup {
   suggested_type: string | null
 }
 
-export interface ActiveDayJob { job_id: number; customer_name?: string | null; city?: string | null; type?: string | null; status: string; has_location: boolean; active: boolean }
+export interface ActiveDayJob { job_id: number; customer_name?: string | null; city?: string | null; type?: string | null; status: string; has_location: boolean; active: boolean; active_yesterday: boolean }
 export interface ActiveDays { work_date: string; done: boolean; jobs: ActiveDayJob[] }

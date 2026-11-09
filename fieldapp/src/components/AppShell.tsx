@@ -1,5 +1,5 @@
 import { Suspense, useState } from 'react'
-import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
 import { Loader2, LogOut, MoreHorizontal } from 'lucide-react'
@@ -10,7 +10,20 @@ import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/components/theme-toggle'
 import { ErrorState } from '@/components/QueryState'
 import { NAV } from '@/components/nav'
+import type { Me } from '@/api/types'
 import { cn } from '@/lib/utils'
+
+/** Index route: IPs land on Attendance, staff on Jobs. */
+export function Home() {
+  const me = useOutletContext<Me>()
+  return <Navigate to={me.kind === 'ip' ? '/attendance' : '/jobs'} replace />
+}
+
+/** Staff-only routes send IPs to Attendance; `me` is forwarded to the pages below. */
+export function StaffOnly() {
+  const me = useOutletContext<Me>()
+  return me.kind === 'ip' ? <Navigate to="/attendance" replace /> : <Outlet context={me} />
+}
 
 function Brand() {
   return (

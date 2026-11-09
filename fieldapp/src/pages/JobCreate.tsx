@@ -124,7 +124,9 @@ export default function JobCreate() {
     mutationFn: ({ v, force }: { v: Values; force: boolean }) => jobsAPI.create(body(v, force)),
     onSuccess: (job) => { toast.success(job.status === 'pending_approval' ? 'Job sent for approval' : 'Job created'); navigate(`/jobs/${job.id}`) },
     onError: (e) => {
-      if (axios.isAxiosError(e) && e.response?.status === 409) { setDupes((e.response.data as { matches?: DuplicateMatch[] }).matches ?? []); return }
+      // Only the duplicate guard's 409 carries matches; an external-IP conflict is a plain 409.
+      const matches = axios.isAxiosError(e) && e.response?.status === 409 ? (e.response.data as { matches?: unknown } | undefined)?.matches : undefined
+      if (Array.isArray(matches)) { setDupes(matches as DuplicateMatch[]); return }
       toast.error(getApiErrorMessage(e, 'Could not create the job.'))
     },
   })
@@ -240,7 +242,7 @@ export default function JobCreate() {
         </CardContent>
       </Card>
 
-      <div className="sticky bottom-16 flex justify-end gap-2 border-t bg-background py-3 md:static md:border-0">
+      <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] flex justify-end gap-2 border-t bg-background py-3 md:static md:border-0">
         <Button asChild variant="outline"><Link to="/jobs">Cancel</Link></Button>
         <Button type="submit" disabled={create.isPending}>{create.isPending ? 'Creating…' : 'Create job'}</Button>
       </div>
