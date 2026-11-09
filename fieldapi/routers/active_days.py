@@ -1,6 +1,6 @@
 """The daily gate: which of a supervisor's sites are active today. Rows = man-days."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select
@@ -32,9 +32,8 @@ def _open_jobs(db: Session, supervisor_ids: list[int] | None) -> list[Job]:
     return list(db.scalars(stmt.order_by(Job.id.desc())))
 
 
-def _response(db: Session, supervisor_ids: list[int] | None, work_date: date) -> ActiveDaysResponse:
-    jobs = _open_jobs(db, supervisor_ids)
-    stmt = select(JobActiveDay).where(JobActiveDay.work_date == work_date)
+def _active_job_ids(db: Session, supervisor_ids: list[int] | None, jobs: list[Job], work_date: date) -> set[int]:
+    stmt = select(JobActiveDay.job_id).where(JobActiveDay.work_date == work_date)
     if supervisor_ids is not None:
         # A row counts for this scope if its supervisor is in scope or its job is still
         # one of this scope's open jobs (the job may have been reassigned to the scope).
@@ -44,7 +43,14 @@ def _response(db: Session, supervisor_ids: list[int] | None, work_date: date) ->
                 JobActiveDay.job_id.in_([j.id for j in jobs]),
             )
         )
-    active = {row.job_id for row in db.scalars(stmt)}
+    return set(db.scalars(stmt))
+
+
+def _response(db: Session, supervisor_ids: list[int] | None, work_date: date) -> ActiveDaysResponse:
+    jobs = _open_jobs(db, supervisor_ids)
+    active = _active_job_ids(db, supervisor_ids, jobs, work_date)
+    # Yesterday's sites pre-tick the gate when today is not yet saved.
+    yesterday = _active_job_ids(db, supervisor_ids, jobs, work_date - timedelta(days=1))
     return ActiveDaysResponse(
         work_date=work_date,
         done=bool(active),
@@ -57,6 +63,7 @@ def _response(db: Session, supervisor_ids: list[int] | None, work_date: date) ->
                 status=j.status,
                 has_location=j.latitude is not None and j.longitude is not None,
                 active=j.id in active,
+                active_yesterday=j.id in yesterday,
             )
             for j in jobs
         ],
@@ -77,6 +84,9 @@ def get_active_days(
 def set_active_days(body: ActiveDaysPayload, p: Principal = Depends(require_staff), db: Session = Depends(get_db)):
     if p.kind != "supervisor":
         raise HTTPException(status_code=403, detail="Only the site supervisor sets active days")
+    today = now_ist().date()
+    if body.work_date not in (today, today - timedelta(days=1)):
+        raise HTTPException(status_code=422, detail="Active sites can only be set for today or yesterday")
     wanted = set(body.job_ids)
     jobs = {j.id: j for j in _open_jobs(db, [p.id])}
     if not wanted <= jobs.keys():

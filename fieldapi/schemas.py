@@ -56,6 +56,7 @@ class ActiveDayJob(BaseModel):
     status: str
     has_location: bool
     active: bool
+    active_yesterday: bool
 
 
 class ActiveDaysResponse(BaseModel):

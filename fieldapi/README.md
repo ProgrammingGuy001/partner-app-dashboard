@@ -12,3 +12,9 @@ Run from the repo root:
 Production: deploy behind the same host as the old API and route `/field/*` here,
 or give it its own host and add that origin to `CORS_ORIGINS` for both services.
 The fieldapp origin must be in `CORS_ORIGINS` or cookie mutations get 403.
+
+Deploy order: ship the old `api` first. It runs Alembic on boot and creates
+`job_active_days`; fieldapi does not migrate, and its jobs and active-days routes fail until that table exists.
+
+Serve fieldapp and fieldapi same-site (one registrable domain, e.g. `field.modula.in` and
+`adminapi.modula.in`). Production cookies are `SameSite=None`, and Safari ITP drops cross-site cookies.

@@ -1,15 +1,17 @@
 from datetime import date
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
+from app.crud.job import JOB_LOAD_OPTIONS
 from app.model.field import JobActiveDay
 from app.model.job import Customer, Job
 from app.schemas.job import JobResponse
 from fieldapi.schemas import FieldJobResponse
 
 OPEN_STATUSES = ("created", "pending_approval", "in_progress", "paused")
-LOAD = (selectinload(Job.customer), selectinload(Job.assigned_ip), selectinload(Job.user))
+# Same eager loads as the admin API, so JobResponse (job_checklists, job_rate) never lazy-loads.
+LOAD = JOB_LOAD_OPTIONS
 
 
 def find_duplicate_jobs(db: Session, crm_lead_id: int | None, customer_phone: str | None) -> list[Job]:

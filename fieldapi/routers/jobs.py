@@ -109,6 +109,8 @@ def create(body: FieldJobCreate, p: Principal = Depends(require_staff), db: Sess
         raise HTTPException(status_code=403, detail="Only a manager can create a duplicate job")
 
     data = body.model_dump(exclude={"force"})
+    if data["start_date"] is None:
+        data["start_date"] = _today()  # no form field; the site starts the day it is created
     if body.external_ip is not None and not is_manager:
         # Supervisors may add external IPs here; app.crud.job still reserves that for managers.
         ext = ensure_external_ip(db, body.external_ip.name, body.external_ip.phone_number, p.id)

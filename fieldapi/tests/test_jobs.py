@@ -51,6 +51,17 @@ def test_supervisor_creates_job_with_external_ip(client, db):
     assert j["assigned_ip_id"] == ext.id
 
 
+def test_create_defaults_start_date_to_today_ist(client, db):
+    from app.utils.attendance_policy import now_ist
+
+    sup = make_supervisor(db)
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json=BASE)
+    assert r.status_code == 201, r.text
+    assert r.json()["start_date"] == now_ist().date().isoformat()
+
+
 def test_duplicate_customer_phone_returns_409_then_manager_force(client, db):
     sup = make_supervisor(db)
     boss = make_manager(db)
@@ -105,6 +116,18 @@ def test_lookup_lead_suggests_type_from_stage(client, db):
     with patch("fieldapi.routers.jobs.OdooService.lookup_crm_lead", return_value=lead):
         r = client.get("/field/jobs/lookup-lead/5").json()
     assert r["suggested_type"] == "installation"
+
+
+def test_odoo_lookup_crm_lead_parses_stage_tuple():
+    from app.services.odoo_service import OdooService
+
+    row = {"id": 5, "name": "Lead", "contact_name": "A", "phone": "", "street": "", "street2": "",
+           "city": "", "state_id": [7, "Maharashtra"], "zip": "400001", "stage_id": [20, "Installation"]}
+    with patch.object(OdooService, "_execute_kw", return_value=[row]):
+        lead = OdooService.lookup_crm_lead(5)
+    assert lead["stage_id"] == 20 and lead["state"] == "Maharashtra" and lead["pincode"] == 400001
+    with patch.object(OdooService, "_execute_kw", return_value=[{**row, "stage_id": False}]):
+        assert OdooService.lookup_crm_lead(5)["stage_id"] is None
 
 
 def _own_job(db, sup, **kw):
