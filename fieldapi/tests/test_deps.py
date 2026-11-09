@@ -1,4 +1,5 @@
 from slowapi.errors import RateLimitExceeded
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.config import settings
 from app.core.security import create_access_token
@@ -19,6 +20,30 @@ def test_health(client):
 
 def test_rate_limit_exceeded_is_handled_as_429_not_500():
     assert RateLimitExceeded in create_app().exception_handlers
+
+
+def test_validation_error_body_is_sanitised_like_the_old_api(client, db):
+    sup = make_supervisor(db)
+    as_user(client, admin_cookie(sup.email))
+    r = client.post("/field/active-days", json={"work_date": "not-a-date", "job_ids": "secret-value"})
+    assert r.status_code == 422
+    body = r.json()
+    assert body["message"] == "Invalid request parameters"
+    assert isinstance(body["detail"], list) and body["detail"]
+    assert all("input" not in e for e in body["detail"])
+    assert "secret-value" not in r.text
+
+
+def test_proxy_headers_middleware_is_installed():
+    assert any(m.cls is ProxyHeadersMiddleware for m in create_app().user_middleware)
+
+
+def test_docs_hidden_in_secure_environment(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    app = create_app()
+    assert app.docs_url is None and app.openapi_url is None and app.redoc_url is None
+    monkeypatch.setattr(settings, "ENVIRONMENT", "test")
+    assert create_app().docs_url == "/field/docs"
 
 
 def test_me_requires_auth(client):

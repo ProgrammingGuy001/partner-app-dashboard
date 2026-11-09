@@ -15,6 +15,7 @@ from app.routes.crm_webhook import STAGE_JOB_TYPES
 from app.schemas.ip import normalize_phone_number
 from app.schemas.job import JobCreate, JobFinish, JobUpdate, MapUrlResolveRequest, MapUrlResolveResponse
 from app.services.odoo_service import OdooService
+from app.utils.admin_scope import require_supervisor
 from app.utils.attendance_policy import now_ist
 from app.utils.maps_url import resolve as resolve_maps_url
 from fieldapi.deps import Principal, require_staff, scoped_supervisor_ids
@@ -120,6 +121,9 @@ def create(body: FieldJobCreate, p: Principal = Depends(require_staff), db: Sess
 @router.put("/{job_id}", response_model=FieldJobResponse)
 def update(job_id: int, body: JobUpdate, p: Principal = Depends(require_staff), db: Session = Depends(get_db)):
     _visible_job(db, p, job_id)
+    if body.admin_assigned is not None:
+        # A city-ops manager may only move a job between supervisors they are mapped to.
+        require_supervisor(db, p.user, body.admin_assigned)
     update_job(db, job_id, body, **_actor(p))
     return job_to_response(db, _visible_job(db, p, job_id), _today())
 

@@ -1,8 +1,9 @@
 import logging
+from datetime import timedelta
 from unittest.mock import patch
 
 from app.config import settings
-from app.core.security import hash_password
+from app.core.security import create_access_token, hash_password
 from app.model.ip import ip as IP
 from app.model.user import User
 from app.services.otp_service import OTPService
@@ -194,3 +195,46 @@ def test_unapproved_admin_cannot_log_in(client, db):
     db.commit()
     r = client.post("/field/auth/login", json={"email": "new@example.com", "password": "secret123"})
     assert r.status_code == 401
+
+
+# --- logout works off the refresh cookie --------------------------------------
+
+def _all_pairs_cleared(r):
+    return all(_cleared(r, n) for n in (
+        settings.ADMIN_AUTH_COOKIE_NAME, settings.ADMIN_REFRESH_COOKIE_NAME,
+        settings.IP_AUTH_COOKIE_NAME, settings.IP_REFRESH_COOKIE_NAME,
+    ))
+
+
+def test_logout_with_expired_access_cookie_revokes_admin_refresh(client, db):
+    sup = _supervisor_with_password(db)
+    client.post("/field/auth/login", json={"email": sup.email, "password": "secret123"})
+    refresh = client.cookies.get(settings.ADMIN_REFRESH_COOKIE_NAME)
+    expired = create_access_token({"sub": sup.email}, expires_delta=timedelta(seconds=-60))
+    as_user(client, {settings.ADMIN_AUTH_COOKIE_NAME: f"Bearer {expired}", settings.ADMIN_REFRESH_COOKIE_NAME: refresh})
+    r = client.post("/field/auth/logout")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"message": "Logged out"}
+    assert _all_pairs_cleared(r)
+    as_user(client, {settings.ADMIN_REFRESH_COOKIE_NAME: refresh})
+    assert client.post("/field/auth/refresh").status_code == 401
+
+
+def test_logout_with_only_ip_refresh_cookie_revokes_it(client, db):
+    make_ip(db, phone="919000000012")
+    with patch("fieldapi.routers.auth.OTPService.verify_otp", return_value=True):
+        client.post("/field/auth/verify-otp", json={"phone_number": "9000000012", "otp": "123456"})
+    refresh = client.cookies.get(settings.IP_REFRESH_COOKIE_NAME)
+    as_user(client, {settings.IP_REFRESH_COOKIE_NAME: refresh})
+    r = client.post("/field/auth/logout")
+    assert r.status_code == 200, r.text
+    assert _all_pairs_cleared(r)
+    as_user(client, {settings.IP_REFRESH_COOKIE_NAME: refresh})
+    assert client.post("/field/auth/refresh").status_code == 401
+
+
+def test_logout_without_any_cookie_still_clears(client):
+    as_user(client, {})
+    r = client.post("/field/auth/logout")
+    assert r.status_code == 200
+    assert _all_pairs_cleared(r)

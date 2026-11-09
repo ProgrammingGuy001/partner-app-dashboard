@@ -115,10 +115,13 @@ def me(p: Principal = Depends(current_principal)):
 
 
 @router.post("/logout")
-def logout(response: Response, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
-    subject = str(p.id) if p.kind == "ip" else p.user.email
-    revoke_refresh_tokens(db, subject)
-    db.commit()
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    # No auth dependency: an expired access cookie must still be able to end the
+    # session, so the subject comes from whichever refresh cookie is present.
+    for name in (settings.ADMIN_REFRESH_COOKIE_NAME, settings.IP_REFRESH_COOKIE_NAME):
+        subject = (decode_refresh_token(request.cookies.get(name)) or {}).get("sub")
+        if subject:
+            revoke_refresh_tokens(db, str(subject))
     for key in ADMIN_PAIR + IP_PAIR:
         clear_cookie(response, key=key)
     return {"message": "Logged out"}

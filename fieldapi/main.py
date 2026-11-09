@@ -1,15 +1,21 @@
 """Field app API: a thin FastAPI on the shared database, mounted under /field."""
 
+import logging
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.config import settings
+from app.utils.error_text import sanitize_validation_errors
 from app.utils.rate_limiter import limiter, rate_limit_exceeded_handler
 from fieldapi.routers import active_days, auth, ips, jobs
+
+logger = logging.getLogger(__name__)
 
 
 def _request_origin(request: Request) -> str | None:
@@ -24,10 +30,32 @@ def _request_origin(request: Request) -> str | None:
     return None
 
 
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    # Same body as app/main.py: never echo the caller's submitted values back.
+    errors = sanitize_validation_errors(exc.errors())
+    logger.info(
+        "Request validation failed: method=%s path=%s client=%s errors=%s",
+        request.method,
+        request.url.path,
+        request.client.host if request.client else None,
+        errors,
+    )
+    return JSONResponse(status_code=422, content={"message": "Invalid request parameters", "detail": errors})
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="Modula Field API", docs_url="/field/docs", openapi_url="/field/openapi.json")
+    docs = settings.expose_api_docs  # /docs lists every route and schema; hidden in prod/staging
+    app = FastAPI(
+        title="Modula Field API",
+        docs_url="/field/docs" if docs else None,
+        redoc_url="/field/redoc" if docs else None,
+        openapi_url="/field/openapi.json" if docs else None,
+    )
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
+
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_hosts_list)
 
     app.add_middleware(
         CORSMiddleware,

@@ -179,6 +179,21 @@ def test_manager_supervisor_filter_and_city_ops_scope(client, db):
     assert client.get(f"/field/jobs?supervisor_id={b.id}").status_code == 403
 
 
+def test_city_ops_cannot_move_job_to_supervisor_outside_mapping(client, db):
+    from app.model.user import CityOpsSupervisor
+
+    mapped, outside = make_supervisor(db, "a@example.com"), make_supervisor(db, "b@example.com")
+    ops = make_supervisor(db, "ops@example.com", is_city_ops=True)
+    db.add(CityOpsSupervisor(city_ops_id=ops.id, supervisor_id=mapped.id))
+    db.commit()
+    j = _own_job(db, mapped)
+    as_user(client, admin_cookie(ops.email))
+    r = client.put(f"/field/jobs/{j.id}", json={"admin_assigned": outside.id})
+    assert r.status_code == 403, r.text
+    db.expire_all()
+    assert db.get(Job, j.id).admin_assigned == mapped.id
+
+
 def test_duplicate_crm_lead_returns_409(client, db):
     sup = make_supervisor(db)
     _own_job(db, sup, crm_lead_id=77)
@@ -196,3 +211,55 @@ def test_external_ip_with_internal_number_returns_409(client, db):
     with patch("app.crud.job.OdooService"):
         r = client.post("/field/jobs", json={**BASE, "external_ip": {"name": "Sam Lee", "phone_number": "9555555555"}})
     assert r.status_code == 409, r.text
+
+
+# --- C1: external IP reuse must not bypass ID approval or manager mapping ----
+
+def test_external_ip_number_mapped_to_another_supervisor_is_409_and_untouched(client, db):
+    sup, other = make_supervisor(db), make_supervisor(db, "o@example.com")
+    partner = make_ip(db, "919666666666", supervisor=other)
+    partner.is_id_verified = False
+    partner.first_name, partner.last_name = "Self", "Registered"
+    db.commit()
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json={**BASE, "external_ip": {"name": "Someone Else", "phone_number": "9666666666"}})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "This number is already registered. Ask a manager to map them to you."
+    db.expire_all()
+    row = db.get(IP, partner.id)
+    assert row.is_id_verified is False
+    assert (row.first_name, row.last_name) == ("Self", "Registered")
+    assert db.query(IPAdminAssignment).filter_by(ip_id=partner.id, admin_id=sup.id).count() == 0
+    assert db.query(Job).count() == 0
+
+
+def test_external_ip_number_unmapped_self_registered_is_409(client, db):
+    sup = make_supervisor(db)
+    partner = make_ip(db, "919777777777")
+    partner.is_id_verified = False
+    db.commit()
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json={**BASE, "external_ip": {"name": "Any Name", "phone_number": "9777777777"}})
+    assert r.status_code == 409, r.text
+    db.expire_all()
+    assert db.get(IP, partner.id).is_id_verified is False
+    assert db.query(IPAdminAssignment).filter_by(ip_id=partner.id).count() == 0
+
+
+def test_external_ip_already_mapped_to_caller_is_reused_unchanged(client, db):
+    sup = make_supervisor(db)
+    mine = make_ip(db, "919888888888", supervisor=sup)
+    mine.first_name, mine.last_name = "Original", "Name"
+    db.commit()
+    as_user(client, admin_cookie(sup.email))
+    with patch("app.crud.job.OdooService"):
+        r = client.post("/field/jobs", json={**BASE, "external_ip": {"name": "Typed Differently", "phone_number": "9888888888"}})
+    assert r.status_code == 201, r.text
+    assert r.json()["assigned_ip_id"] == mine.id
+    db.expire_all()
+    row = db.get(IP, mine.id)
+    assert (row.first_name, row.last_name) == ("Original", "Name")
+    assert db.query(IPAdminAssignment).filter_by(ip_id=mine.id, admin_id=sup.id).count() == 1
+    assert db.query(IP).filter(IP.phone_number == "919888888888").count() == 1
