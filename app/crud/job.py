@@ -29,7 +29,7 @@ from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
 from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
-from app.schemas.job import JobCreate, JobUpdate, validate_drawing_required, validate_job_slot
+from app.schemas.job import JobCreate, JobUpdate, validate_job_slot
 from app.utils.attendance_policy import now_ist
 from app.utils.job_documents import (
     closure_documents,
@@ -655,11 +655,10 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
             rate_card = _resolve_rate_card(db, job_rate_id)
             job_type = rate_card.job_type_name
             job_rate_val = rate_card.base_rate
-        # Slot and drawing rules follow the type that is actually saved, which a rate
-        # card may have changed from the one posted.
+        # The slot rule follows the type that is actually saved, which a rate card may
+        # have changed from the one posted. A drawing is optional for every type.
         try:
             validate_job_slot(job_type, job.slot_start, job.slot_end)
-            validate_drawing_required(job_type, job.drawing_document_link)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
