@@ -394,7 +394,7 @@ export default function Attendance() {
               <Label htmlFor="export-to">to</Label>
               <Input id="export-to" type="date" value={exportTo || exportFrom || day} onChange={(e) => setExportTo(e.target.value)} className="w-40" />
             </div>
-            <p className="pb-2 text-sm text-muted-foreground">Dates for the Download spreadsheet button at the top.</p>
+            <p className="pb-2 text-sm text-muted-foreground">Dates for the Download spreadsheet button at the top. Its first sheet, Deployment, shows where each person was rostered and where they actually checked in.</p>
           </div>
           {!global ? <div><Button variant="outline" onClick={() => setSundayOpen(true)}>Ask to work on a Sunday</Button></div> : null}
         </div>

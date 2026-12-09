@@ -16,7 +16,7 @@ from app.model.attendance import DailyAttendance
 from app.model.job import Customer, Job
 from app.model.admin_attendance import AdminAttendance
 from app.model.roster import JobRosterEntry, SupervisorRosterEntry
-from app.services.attendance_export import build_attendance_workbook
+from app.services.attendance_export import build_attendance_workbook, deployment_rows
 from app.services.s3_service import async_upload_file_to_s3, presigned_get_url
 from app.services.sunday_attendance import (
     find_request as find_sunday_request,
@@ -494,11 +494,11 @@ def get_all_attendance(
         query = query.filter(DailyAttendance.job_id == job_id)
     if phone:
         query = query.filter(DailyAttendance.phone.ilike(f"%{phone.strip()}%"))
+    # The IST business day, so a day view never depends on the DB session's timezone.
     if date_from:
-        query = query.filter(DailyAttendance.recorded_at >= datetime.combine(date_from, datetime.min.time()))
+        query = query.filter(DailyAttendance.attendance_date >= date_from)
     if date_to:
-        from datetime import time as dtime
-        query = query.filter(DailyAttendance.recorded_at <= datetime.combine(date_to, dtime(23, 59, 59)))
+        query = query.filter(DailyAttendance.attendance_date <= date_to)
 
     query = filter_attendance_time(query, DailyAttendance.recorded_at, time_from, time_to)
     total = query.count()
@@ -611,6 +611,21 @@ def export_attendance_workbook(
         if ip_user.phone_number
     }
 
+    today = now_ist().date()
+    scope = supervisor_ids(db, current_user)
+    if admin_id is not None:
+        scope = [admin_id] if scope is None or admin_id in scope else []
+    first_day, last_day = date_from or date_to or today, date_to or date_from or today
+    deployment = deployment_rows(
+        db,
+        date_from=first_day,
+        date_to=last_day,
+        ip_ids=None if is_superadmin and not phone else [u.id for u in visible_ips],
+        include_supervisors=is_manager(current_user) and not phone,
+        supervisor_scope=scope,
+        today=today,
+        job_id=job_id,
+    )
     xlsx_bytes = build_attendance_workbook(
         db,
         visible_phones=visible_phones,
@@ -625,8 +640,13 @@ def export_attendance_workbook(
         date_to=date_to,
         time_from=time_from,
         time_to=time_to,
+        deployment=deployment,
     )
-    filename = f"attendance_{now_ist().date().isoformat()}.xlsx"
+    filename = (
+        f"attendance_{first_day.isoformat()}.xlsx"
+        if first_day == last_day
+        else f"attendance_{first_day.isoformat()}_to_{last_day.isoformat()}.xlsx"
+    )
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
