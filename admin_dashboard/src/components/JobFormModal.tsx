@@ -56,7 +56,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 const LocationPicker = lazy(() => import("@/components/LocationPicker"));
 import { getApiErrorMessage } from "@/lib/apiError";
 
-const DRAWING_REQUIRED_TYPES = new Set(["site_validation", "installation"]);
+// The drawing upload is offered for these types; it is optional for every job.
+const DRAWING_TYPES = new Set(["site_validation", "installation"]);
 // Mirrors app/schemas/job.py SLOT_EXCLUDED_JOB_TYPES: every other type must name a slot.
 const SLOTLESS_TYPES = new Set(["installation", "grn"]);
 const KNOWN_TYPES = new Set(["site_validation", "measurement", "site_readiness", "grn", "installation"]);
@@ -163,16 +164,6 @@ const jobSchema = z
         code: z.ZodIssueCode.custom,
         message: "The end time must be later than the start time",
         path: ["slot_end"],
-      });
-    }
-    if (
-      DRAWING_REQUIRED_TYPES.has((values.type || "").trim().toLowerCase()) &&
-      !values.drawing_document_link
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Upload the drawing before saving",
-        path: ["drawing_document_link"],
       });
     }
   });
@@ -346,7 +337,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     if (jobType && normalizedJobType !== "installation") {
       setValue("size", "1");
     }
-    if (!DRAWING_REQUIRED_TYPES.has(normalizedJobType)) {
+    if (!DRAWING_TYPES.has(normalizedJobType)) {
       setValue("drawing_document_link", "", { shouldValidate: true });
     }
     // Installation spans the day and GRN is not a site visit: neither is slotted.
@@ -835,12 +826,12 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   )}
                 </div>
               )}
-              {DRAWING_REQUIRED_TYPES.has(normalizedJobType) && (
+              {DRAWING_TYPES.has(normalizedJobType) && (
                 <div className="space-y-2 md:col-span-2">
                   <Label htmlFor="drawing-upload">
                     Drawing{" "}
                     <span className="font-normal text-xs text-muted-foreground">
-                      (required for this kind of job)
+                      (optional)
                     </span>
                   </Label>
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

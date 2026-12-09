@@ -63,7 +63,6 @@ class JobBase(BaseModel):
             raise ValueError("Choose an existing IP or add an external IP, not both")
         return self
 
-DRAWING_REQUIRED_JOB_TYPES = {"site_validation", "installation"}
 # Installation runs the full shift and GRN is not a site visit, so neither is slotted.
 # Every other type names its planned visit slot; attendance is not time-gated.
 SLOT_EXCLUDED_JOB_TYPES = {"installation", "grn"}
@@ -84,11 +83,6 @@ def validate_job_slot(job_type: Optional[str], slot_start, slot_end) -> None:
         raise ValueError("Slot end must be after slot start")
 
 
-def validate_drawing_required(job_type: Optional[str], drawing_document_link) -> None:
-    if normalize_job_type(job_type) in DRAWING_REQUIRED_JOB_TYPES and not drawing_document_link:
-        raise ValueError(f"A drawing document is required upfront for '{job_type}' jobs")
-
-
 class JobCreate(JobBase):
     crm_lead_id: int | None = Field(default=None, gt=0)
     checklist_ids: Optional[list[int]] = None
@@ -107,13 +101,6 @@ class JobCreate(JobBase):
                     "Missing customer fields when customer_id is not provided: "
                     + ", ".join(missing_customer_fields)
                 )
-        return self
-
-    @model_validator(mode="after")
-    def check_drawing_required(self) -> "JobCreate":
-        # A picked rate card replaces the type; create_job checks the drawing then.
-        if self.job_rate_id is None:
-            validate_drawing_required(self.type, self.drawing_document_link)
         return self
 
     @model_validator(mode="after")
