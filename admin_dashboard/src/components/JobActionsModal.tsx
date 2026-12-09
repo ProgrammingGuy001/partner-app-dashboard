@@ -1,8 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
-import { type Job, type BillingData, type CompletionDocumentLinks, type CompletionDocumentSlot, type InvoiceRequest, authAPI, jobAPI, checklistAPI, grnAPI } from '@/api/services';
-import { DOCUMENT_LABELS, siteReportSlot } from '@/lib/jobDocuments';
+import { type Job, type BillingData, type InvoiceRequest, authAPI, jobAPI, checklistAPI, grnAPI } from '@/api/services';
 import { useJobAction } from '@/hooks/useJobs';
 import { useJobChecklists } from '@/hooks/useChecklists';
 import { Play, Pause, CheckCircle, AlertCircle, ListChecks, FileText, CheckSquare, Square, Phone, Loader2, XCircle, Receipt, Upload, Download, Trash2, Package } from 'lucide-react';
@@ -32,6 +30,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import CreateGRNModal from "@/components/CreateGRNModal"
+import CloseJobDialog from "@/components/CloseJobDialog"
 
 interface JobActionsModalProps {
   job: Job;
@@ -76,6 +75,7 @@ const stripSupervisorTag = (comment: string) =>
 const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSuccess, initialTab = 'actions' }) => {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [notes, setNotes] = useState('');
+  const [closeOpen, setCloseOpen] = useState(false);
   // One confirmation for everything here that cannot be undone.
   const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; run: () => void } | null>(null);
   const [error, setError] = useState('');
@@ -84,15 +84,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
   const [itemUploadLoading, setItemUploadLoading] = useState<Record<number, boolean>>({});
   const [itemDocuments, setItemDocuments] = useState<Record<number, string>>({});;
   const [checklistBusy, setChecklistBusy] = useState<Record<number, 'download' | 'upload' | 'export'>>({});
-  // A measurement, readiness or validation job closes on the one report filed on
-  // site; only installation-style jobs collect the three documents below.
-  const siteReportSlotForJob = siteReportSlot(job.type);
-  const [siteReportDocument, setSiteReportDocument] = useState<File | null>(null);
-  const [handoverDocument, setHandoverDocument] = useState<File | null>(null);
-  const [ncrDocument, setNcrDocument] = useState<File | null>(null);
-  const [projectReportDocument, setProjectReportDocument] = useState<File | null>(null);
-  const [completionUploadLoading, setCompletionUploadLoading] = useState(false);
-  const uploadedDocumentsRef = useRef<CompletionDocumentLinks | null>(null);
 
   const isExternalIP = job.assigned_ip?.is_internal === false;
 
@@ -120,7 +111,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
     enabled: isGrnJob && !!job.id && ['created', 'paused', 'in_progress'].includes(job.status),
   });
   const jobGrns = paperwork?.grns ?? [];
-  const hasSubmittedGrn = jobGrns.some((grn) => grn.status === 'submitted');
   const [createGrnOpen, setCreateGrnOpen] = useState(false);
   const [siteNotes, setSiteNotes] = useState<Record<number, string>>({});
   const [siteNoteSaving, setSiteNoteSaving] = useState<Record<number, boolean>>({});
@@ -158,62 +148,9 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
       .finally(() => setBillingLoading(false));
   }, [activeTab, job.id, isExternalIP]);
 
-  const completionDocumentsSelected = siteReportSlotForJob
-    ? !!(siteReportDocument || job.site_report_document_link)
-    : !!(handoverDocument || job.handover_document_link)
-      && !!(ncrDocument || job.ncr_document_link)
-      && !!(projectReportDocument || job.project_report_document_link);
-  const canCompleteJob = completionDocumentsSelected
-    && (!isGrnJob || (!grnLoading && !grnError && hasSubmittedGrn));
-
-  const uploadCompletionDocuments = async () => {
-    if (!completionDocumentsSelected) {
-      throw new Error(
-        siteReportSlotForJob
-          ? `The ${DOCUMENT_LABELS[siteReportSlotForJob]} is required`
-          : 'Handover, NCR, and Project Report documents are required',
-      );
-    }
-    if (uploadedDocumentsRef.current) return uploadedDocumentsRef.current;
-    setCompletionUploadLoading(true);
-    try {
-      if (siteReportSlotForJob) {
-        const report = siteReportDocument
-          ? await jobAPI.uploadFile(siteReportDocument, {
-              jobId: job.id!,
-              documentType: siteReportSlotForJob as CompletionDocumentSlot,
-            })
-          : { url: job.site_report_document_link! };
-        const documents = { site_report_document_link: report.url };
-        uploadedDocumentsRef.current = documents;
-        return documents;
-      }
-      const [handover, ncr, projectReport] = await Promise.all([
-        handoverDocument
-          ? jobAPI.uploadFile(handoverDocument, { jobId: job.id!, documentType: 'handover' })
-          : Promise.resolve({ url: job.handover_document_link! }),
-        ncrDocument
-          ? jobAPI.uploadFile(ncrDocument, { jobId: job.id!, documentType: 'ncr' })
-          : Promise.resolve({ url: job.ncr_document_link! }),
-        projectReportDocument
-          ? jobAPI.uploadFile(projectReportDocument, { jobId: job.id!, documentType: 'project_report' })
-          : Promise.resolve({ url: job.project_report_document_link! }),
-      ]);
-      const documents = {
-        handover_document_link: handover.url,
-        ncr_document_link: ncr.url,
-        project_report_document_link: projectReport.url,
-      };
-      uploadedDocumentsRef.current = documents;
-      return documents;
-    } finally {
-      setCompletionUploadLoading(false);
-    }
-  };
-
   const handleAction = (action: 'start' | 'pause' | 'finish') => {
     if (action === 'finish') {
-      setConfirm({ title: 'Mark this job as done?', text: 'The job will show as Done and the installer can no longer check in.', action: 'Mark as done', run: () => void runAction(action) });
+      setCloseOpen(true);
     } else if (action === 'pause') {
       setConfirm({ title: 'Pause this job?', text: 'Work stops until you resume it.', action: 'Pause job', run: () => void runAction(action) });
     } else {
@@ -224,8 +161,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
   const runAction = async (action: 'start' | 'pause' | 'finish') => {
     setError('');
     try {
-      const documents = action === 'finish' ? await uploadCompletionDocuments() : undefined;
-      await performAction({ id: job.id!, action, notes, documents });
+      await performAction({ id: job.id!, action, notes });
       onSuccess();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'That did not work. Check your internet connection and try again.'));
@@ -546,111 +482,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               {/* Action Buttons */}
               {(
                 <div className="space-y-3 pt-2">
-                  {job.status === 'in_progress' && (
-                    <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
-                      <div>
-                        <h4 className="text-sm font-semibold">Required completion documents</h4>
-                        <p className="text-xs text-muted-foreground">Uploads: PDF, JPG, PNG, DOC, DOCX or Project Report XLSX · maximum 10 MB each</p>
-                      </div>
-                      {siteReportSlotForJob ? (
-                        <label className="block space-y-1 text-sm font-medium">
-                          <span>{DOCUMENT_LABELS[siteReportSlotForJob]} <span className="text-destructive">*</span></span>
-                          <p className="text-xs font-normal text-muted-foreground">
-                            Generated from the job&apos;s checklist at check-out and filed automatically.
-                            Upload a replacement only if it changed.
-                          </p>
-                          <Input
-                            type="file"
-                            accept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
-                            onChange={(event) => {
-                              uploadedDocumentsRef.current = null;
-                              setSiteReportDocument(event.target.files?.[0] || null);
-                            }}
-                            required={!job.site_report_document_link}
-                          />
-                          {siteReportDocument?.name ? <span className="block text-xs text-muted-foreground">{siteReportDocument.name}</span> : null}
-                          {job.site_report_document_link && (
-                            <a href={job.site_report_document_link} download target="_blank" rel="noreferrer" className="block text-xs font-medium text-primary underline">
-                              Download attached {DOCUMENT_LABELS[siteReportSlotForJob]}
-                            </a>
-                          )}
-                        </label>
-                      ) : (
-                        <>
-                      <label className="block space-y-1 text-sm font-medium">
-                        <span>Handover Document <span className="text-destructive">*</span></span>
-                        <Input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
-                          onChange={(event) => {
-                            uploadedDocumentsRef.current = null;
-                            setHandoverDocument(event.target.files?.[0] || null);
-                          }}
-                          required={!job.handover_document_link}
-                        />
-                        {handoverDocument?.name ? <span className="block text-xs text-muted-foreground">{handoverDocument.name}</span> : null}
-                        {job.handover_document_link && <a href={job.handover_document_link} download target="_blank" rel="noreferrer" className="block text-xs font-medium text-primary underline">Download attached Handover Document</a>}
-                      </label>
-                      <div className="rounded-md border p-3 text-sm">
-                        <p className="font-medium">Project Report <span className="text-destructive">*</span></p>
-                        <p className="mb-2 text-xs text-muted-foreground">Upload a completed report or generate it from the supplied Monthly executed projects workbook.</p>
-                        <Input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.pdf,.doc,.docx,.xlsx"
-                          onChange={(event) => {
-                            uploadedDocumentsRef.current = null;
-                            setProjectReportDocument(event.target.files?.[0] || null);
-                          }}
-                        />
-                        {projectReportDocument?.name ? <span className="mt-1 block text-xs text-muted-foreground">{projectReportDocument.name}</span> : null}
-                        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
-                          {job.project_report_document_link && (
-                            <a href={job.project_report_document_link} download target="_blank" rel="noreferrer" className="text-primary underline">Download attached Project Report</a>
-                          )}
-                          <Link to={`/dashboard/document-automation?job=${job.id}&tab=monthly&attach=project-report`} className="font-medium text-primary underline">Generate from template</Link>
-                        </div>
-                      </div>
-                      <div className="rounded-md border p-3 text-sm">
-                        <p className="font-medium">Level 2 NCR <span className="text-destructive">*</span></p>
-                        <p className="mb-2 text-xs text-muted-foreground">Upload a completed NCR or generate it from the supplied template.</p>
-                        <Input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
-                          onChange={(event) => {
-                            uploadedDocumentsRef.current = null;
-                            setNcrDocument(event.target.files?.[0] || null);
-                          }}
-                        />
-                        {ncrDocument?.name ? <span className="mt-1 block text-xs text-muted-foreground">{ncrDocument.name}</span> : null}
-                        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
-                          {job.ncr_document_link && (
-                            <a href={job.ncr_document_link} download target="_blank" rel="noreferrer" className="text-primary underline">Download attached NCR</a>
-                          )}
-                          <Link to={`/dashboard/document-automation?job=${job.id}`} className="font-medium text-primary underline">Generate from template</Link>
-                        </div>
-                      </div>
-                        </>
-                      )}
-                      {isGrnJob && (
-                        <div className="rounded-md border p-3 text-sm">
-                          <p className="flex items-center gap-1.5 font-medium">
-                            <Package size={14} /> Materials received <span className="text-destructive">*</span>
-                          </p>
-                        {grnLoading ? (
-                          <p className="mt-1 text-xs text-muted-foreground">Checking materials received…</p>
-                        ) : grnError ? (
-                          <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchGrns()}>Try again</Button>
-                        ) : hasSubmittedGrn ? (
-                            <p className="mt-1 text-xs text-success">Materials received have been submitted for this job.</p>
-                          ) : (
-                            <p className="mt-1 text-xs text-destructive">
-                              Materials received have not been submitted yet. Submit them before marking this job as done.
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
                   {(job.status === 'created' || job.status === 'paused') && (
                     <>
                     <Button
@@ -683,11 +514,11 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                       </Button>
                       <Button
                         onClick={() => handleAction('finish')}
-                        disabled={isActionLoading || completionUploadLoading || !canCompleteJob}
+                        disabled={isActionLoading}
                         className="w-full bg-success hover:bg-success/90"
                         size="lg"
                       >
-                        {isActionLoading || completionUploadLoading ? (
+                        {isActionLoading ? (
                           <Loader2 className="animate-spin mr-2" size={20} />
                         ) : (
                           <CheckCircle size={20} className="mr-2" />
@@ -1014,6 +845,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {closeOpen && <CloseJobDialog job={job} onClose={() => setCloseOpen(false)} onSuccess={() => { setCloseOpen(false); onSuccess(); }} />}
       {createGrnOpen && (
         <CreateGRNModal
           open
@@ -1196,7 +1028,7 @@ const BillingSection: React.FC<{
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 placeholder="Reason for rejection (optional)"
-                className="min-h-[72px] text-sm"
+                className="min-h-[72px] text-base md:text-sm"
               />
               <div className="flex gap-2">
                 <Button

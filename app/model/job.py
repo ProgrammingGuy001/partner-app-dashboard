@@ -116,6 +116,9 @@ class Job(Base):
     # Planned visit hours; attendance remains available throughout the business day.
     slot_start: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
     slot_end: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
+    # The one day this site is paused ("no work today"). Only today's value means anything;
+    # an older date is simply stale and needs no clean-up.
+    paused_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     handover_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     ncr_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     project_report_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)

@@ -47,6 +47,8 @@ from app.crud.job import (
     delete_job,
     start_job,
     pause_job,
+    pause_job_today,
+    resume_job_today,
     finish_job,
     get_job_status_history,
     approve_job_creation,
@@ -521,6 +523,28 @@ def pause_existing_job(
         is_superadmin=is_superadmin,
         notes=job_pause.notes,
     )
+
+
+@router.post("/{job_id}/pause-today", response_model=JobResponse)
+def pause_job_for_today(
+    job_id: Annotated[int, Path(gt=0)],
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Skip this site today only; its status, installer and later days stay as they are."""
+    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
+    return pause_job_today(db, job, current_user.id)
+
+
+@router.delete("/{job_id}/pause-today", response_model=JobResponse)
+def resume_job_for_today(
+    job_id: Annotated[int, Path(gt=0)],
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Undo today's pause and restore the job's usual roster rows for today."""
+    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
+    return resume_job_today(db, job, current_user.id)
 
 
 @router.post("/{job_id}/finish", response_model=JobResponse)

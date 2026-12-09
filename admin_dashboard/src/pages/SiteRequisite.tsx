@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { Search, ShoppingCart, Building2, FolderOpen, MapPin, CircleAlert, UserCircle2, BadgeCheck } from 'lucide-react';
 import { bomAPI, type BOMTreeNode as BOMTreeNodeType, type SOLookupDetails } from '@/api/bom';
+import { jobAPI, type Job } from '@/api/services';
 import { useRequisite } from '@/context/RequisiteContext';
 import BOMTreeNode from '@/components/BOMTreeNode';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,8 +12,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PageHeader } from '@/components/PageHeader';
 import { getApiErrorMessage } from '@/lib/apiError';
+
+const jobList = (data: Awaited<ReturnType<typeof jobAPI.getAll>>): Job[] =>
+    Array.isArray(data) ? data : data.jobs ?? data.data ?? [];
 
 const SiteRequisite: React.FC = () => {
     const navigate = useNavigate();
@@ -23,6 +30,15 @@ const SiteRequisite: React.FC = () => {
     const [bomData, setBomData] = useState<BOMTreeNodeType[]>([]);
     const [soDetails, setSODetails] = useState<SOLookupDetails | null>(state.soDetails);
     const [detailsError, setDetailsError] = useState('');
+    const [loadedSO, setLoadedSO] = useState('');
+    const [pickedJob, setPickedJob] = useState('');
+
+    const jobsQuery = useQuery({
+        queryKey: ['requisite-jobs'],
+        queryFn: () => jobAPI.getAll({ limit: 200 }),
+        select: (data) =>
+            jobList(data).filter((j) => j.sales_order && !['completed', 'creation_rejected'].includes(j.status)),
+    });
 
     const formatOrderState = (value?: string) => {
         const normalized = (value || '').trim().toLowerCase();
@@ -42,6 +58,7 @@ const SiteRequisite: React.FC = () => {
 
         setLoading(true);
         setError('');
+        setLoadedSO('');
         setSODetails(null);
         setDetailsError('');
 
@@ -56,22 +73,25 @@ const SiteRequisite: React.FC = () => {
             }
 
             const resolvedDetails = detailsResult.status === 'fulfilled' ? detailsResult.value : null;
+            if (so !== state.salesOrder && state.bucket.length > 0) {
+                toast.info('Your list was cleared because you changed the sales order');
+            }
             setSO(so, cab, resolvedDetails);
             setBomData(bomResult.value);
+            setLoadedSO(so);
 
             if (resolvedDetails) {
                 setSODetails(resolvedDetails);
             } else if (detailsResult.status === 'rejected') {
-                const msg = getApiErrorMessage(detailsResult.reason, 'Sales order details could not be fetched from Odoo.');
+                const msg = getApiErrorMessage(detailsResult.reason, 'Customer details could not be loaded.', true);
                 setDetailsError(msg);
             }
         } catch (err: unknown) {
-            const msg = getApiErrorMessage(err, 'Could not load the item list.');
-            setError(`${msg} Check the sales order number and try again.`);
+            setError(getApiErrorMessage(err, 'Could not load the item list. Check the sales order number and try again.', true));
         } finally {
             setLoading(false);
         }
-    }, [setSO]);
+    }, [setSO, state.salesOrder, state.bucket.length]);
 
     const handleFetchBOM = (e: React.FormEvent) => {
         e.preventDefault();
@@ -80,6 +100,15 @@ const SiteRequisite: React.FC = () => {
             setError('Type a sales order number first.');
             return;
         }
+        setPickedJob('');
+        void loadItems(so);
+    };
+
+    const handlePickJob = (jobId: string) => {
+        const so = jobsQuery.data?.find((j) => String(j.id) === jobId)?.sales_order;
+        if (!so) return;
+        setPickedJob(jobId);
+        setSalesOrderInput(so);
         void loadItems(so);
     };
 
@@ -130,11 +159,12 @@ const SiteRequisite: React.FC = () => {
                 title="Order materials"
                 description="Step 1 of 3: Pick items"
                 actions={
+                    <div className="flex flex-col items-end gap-1">
                     <Button
                         type="button"
                         onClick={() => navigate('/dashboard/site-requisite/review')}
                         disabled={state.bucket.length === 0}
-                        className="relative h-10 px-5"
+                        className="relative h-10 px-5 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                     >
                         <ShoppingCart className="size-4 mr-2" />
                         Next: check your list
@@ -144,14 +174,45 @@ const SiteRequisite: React.FC = () => {
                             </Badge>
                         )}
                     </Button>
+                    {state.bucket.length === 0 && <p className="text-xs text-muted-foreground">Add at least one item first</p>}
+                    </div>
                 }
             />
 
             <Card>
                 <CardContent className="pt-6">
+                    <p className="mb-4 text-sm text-muted-foreground">Order replacements for items that arrived damaged or are missing.</p>
+                    <div className="mb-4 space-y-2">
+                        <Label htmlFor="pickJob">Pick a job</Label>
+                        <Select value={pickedJob} onValueChange={handlePickJob} disabled={loading || !jobsQuery.data?.length}>
+                            <SelectTrigger id="pickJob" className="w-full">
+                                <SelectValue
+                                    placeholder={
+                                        jobsQuery.isLoading ? 'Loading jobs...'
+                                        : jobsQuery.isError ? 'Jobs could not be loaded'
+                                        : jobsQuery.data?.length ? 'Pick a job to fill in its sales order'
+                                        : 'No open jobs have a sales order'
+                                    }
+                                />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {jobsQuery.data?.map((j) => (
+                                    <SelectItem key={j.id} value={String(j.id)}>
+                                        {j.sales_order} · {j.customer_name || j.name || 'Job'}
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                        {jobsQuery.isError && (
+                            <p className="text-sm text-destructive">
+                                The job list did not load. You can still type the sales order below.{' '}
+                                <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => void jobsQuery.refetch()}>Try again</Button>
+                            </p>
+                        )}
+                    </div>
                     <form onSubmit={handleFetchBOM} className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-end">
                         <div className="flex-1 w-full space-y-2">
-                            <Label htmlFor="salesOrder">Sales order (SO) number</Label>
+                            <Label htmlFor="salesOrder">Or type the sales order (SO) number</Label>
                             <Input
                                 id="salesOrder"
                                 placeholder="Type the sales order number"
@@ -215,7 +276,7 @@ const SiteRequisite: React.FC = () => {
                                 <div className="flex items-start gap-2">
                                     <UserCircle2 className="w-4 h-4 text-primary/70 shrink-0 mt-0.5" />
                                     <div>
-                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Contact on the order</p>
+                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Customer reference</p>
                                         <p className="font-medium">{soDetails.client_order_ref}</p>
                                     </div>
                                 </div>
@@ -242,6 +303,14 @@ const SiteRequisite: React.FC = () => {
                                 </div>
                             )}
                         </div>
+                    </CardContent>
+                </Card>
+            )}
+
+            {loadedSO && !loading && !error && bomData.length === 0 && (
+                <Card>
+                    <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                        Sales order {loadedSO} has no items to order. Check the number, or pick another job.
                     </CardContent>
                 </Card>
             )}

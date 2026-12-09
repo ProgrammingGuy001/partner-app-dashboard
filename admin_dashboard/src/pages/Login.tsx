@@ -49,9 +49,10 @@ const Login: React.FC = () => {
             {/* The lockup has dark lettering, so it sits on a light plate in both themes. */}
             <a
               href="https://www.modula.in/"
-              className="mx-auto inline-flex items-center rounded-xl border bg-card px-6 py-4 dark:bg-foreground"
+              className="mx-auto inline-flex items-center rounded-xl border bg-card px-6 py-4"
             >
-              <img src="/logo.png" alt="Modula, a JSW Enterprise" className="h-auto w-48" />
+              <img src="/logo-light.svg" alt="Modula, a JSW Enterprise" className="h-auto w-48 dark:hidden" />
+              <img src="/logo-dark.svg" alt="Modula, a JSW Enterprise" className="hidden h-auto w-48 dark:block" />
             </a>
           </div>
 

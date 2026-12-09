@@ -109,7 +109,7 @@ const Checklists: React.FC = () => {
         </Card>
       )}
       {/* Global templates, not a job's progress — so no per-item status here. */}
-      <div className="grid gap-4 sm:gap-6">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:gap-6">
         {checklists.map((checklist) => (
           <Card key={checklist.id}>
             <CardHeader>

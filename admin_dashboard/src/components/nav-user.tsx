@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { CircleUser, EllipsisVertical, KeyRound, Loader2, LogOut } from "lucide-react"
+import { CircleUser, EllipsisVertical, KeyRound, Languages, Loader2, LogOut } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -35,6 +35,7 @@ import { Link, useNavigate } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
 import { authAPI } from "@/api/services"
 import { getApiErrorMessage } from "@/lib/apiError"
+import { chosenLang, switchLanguage } from "@/lib/i18n"
 
 export function NavUser({
   user,
@@ -137,6 +138,10 @@ export function NavUser({
                 <CircleUser />
                 Profile
               </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => switchLanguage(chosenLang() === "hi" ? "en" : "hi")}>
+              <Languages />
+              <span translate="no">{chosenLang() === "hi" ? "Switch to English" : "हिंदी में बदलें"}</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             {(user.is_superadmin || user.is_dev) && (

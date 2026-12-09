@@ -100,13 +100,10 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Visit Modula website"
-          className="flex h-12 items-center rounded-lg border bg-card px-3 dark:bg-foreground"
+          className="flex h-12 items-center rounded-lg border bg-card px-3"
         >
-          <img
-            src="/logo.png"
-            alt="Modula, a JSW Enterprise"
-            className="h-7 w-auto"
-          />
+          <img src="/logo-light.svg" alt="Modula, a JSW Enterprise" className="h-7 w-auto dark:hidden" />
+          <img src="/logo-dark.svg" alt="Modula, a JSW Enterprise" className="hidden h-7 w-auto dark:block" />
         </a>
       </SidebarHeader>
       <SidebarContent className="px-2 py-2">

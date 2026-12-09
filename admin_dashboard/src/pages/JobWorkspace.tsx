@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   CalendarDays,
@@ -9,13 +9,14 @@ import {
   ExternalLink,
   FileText,
   MapPin,
-  Play,
   UserRound,
   XCircle,
 } from "lucide-react";
 
 import { attendanceAPI, authAPI } from "@/api/services";
 import JobActionsModal from "@/components/JobActionsModal";
+import CloseJobDialog from "@/components/CloseJobDialog";
+import StartJobButton from "@/components/StartJobButton";
 import { StatusBadge } from "@/components/StatusBadge";
 import { jobStatusMeta } from "@/lib/jobStatus";
 
@@ -30,7 +31,9 @@ import { useJob } from "@/hooks/useJobs";
 const JobFormModal = lazy(() => import("@/components/JobFormModal"));
 
 export default function JobWorkspace() {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(useSearchParams()[0].get("choose") === "installer");
+  const [editStep, setEditStep] = useState<"people" | undefined>(editing ? "people" : undefined);
+  const [closing, setClosing] = useState(false);
   const jobId = Number(useParams().jobId);
   const [modalTab, setModalTab] = useState<"actions" | "checklists" | null>(null);
   const { data: job, isLoading, isError, refetch: refetchJob } = useJob(jobId);
@@ -69,7 +72,6 @@ export default function JobWorkspace() {
     { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.supervisor_rostered) },
     { label: "A checklist is attached", met: checklists.length > 0 },
   ];
-  const readyToStart = Boolean(job.assigned_ip_id || job.supervisor_rostered) && checklists.length > 0 && !checklistsLoading && !checklistsError;
   const canOpenStart = ["created", "paused"].includes(job.status);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const scheduleDate = job.start_date && today < job.start_date ? job.start_date
@@ -131,21 +133,15 @@ export default function JobWorkspace() {
                   ))}
                 </div>
               )}
-              <Button className="mt-5 w-full" size="lg" onClick={() => setModalTab("actions")} disabled={!readyToStart}>
-                <Play className="mr-2 size-4" />{job.status === "paused" ? "Resume job" : "Start job"}
-              </Button>
-              {!readyToStart && !checklistsLoading && !checklistsError && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {!job.assigned_ip_id && !job.supervisor_rostered && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Choose an installer</Button>}
-                  {!checklists.length && <Button asChild size="sm" variant="outline"><Link to="/dashboard/mappings">Attach a checklist</Link></Button>}
-                </div>
-              )}
+              {/* Always offered; if something is missing it asks for just that. */}
+              <StartJobButton job={job} size="lg" className="mt-5 w-full" onChanged={handleSuccess} />
             </>
           ) : job.status === "in_progress" ? (
             <>
               <p className="mt-3 text-sm text-muted-foreground">Check the installer's checklist photos. When everything is approved, mark the job as done.</p>
-              <Button className="mt-5 w-full" onClick={() => setModalTab("checklists")}>Check the checklists</Button>
-              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>Mark as done or pause this job</Button>
+              <Button className="mt-5 w-full" size="lg" onClick={() => setClosing(true)}><CheckCircle2 className="mr-2 size-4" />Mark as done</Button>
+              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("checklists")}>Check the checklists</Button>
+              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>Pause this job</Button>
             </>
           ) : job.status === "pending_approval" ? (
             <>
@@ -235,7 +231,9 @@ export default function JobWorkspace() {
         </CardContent>
       </Card>
 
-      {editing && <Suspense fallback={<p role="status">Opening job form…</p>}><JobFormModal job={job} onClose={() => setEditing(false)} onSuccess={handleSuccess} isSuperadmin={Boolean((user?.is_superadmin || user?.is_dev || user?.is_city_ops))} /></Suspense>}
+      {editing && <Suspense fallback={<p role="status">Opening job form…</p>}><JobFormModal job={job} initialStep={editStep} onClose={() => { setEditing(false); setEditStep(undefined); }} onSuccess={handleSuccess} isSuperadmin={Boolean((user?.is_superadmin || user?.is_dev || user?.is_city_ops))} /></Suspense>}
+
+      {closing && <CloseJobDialog job={job} onClose={() => setClosing(false)} onSuccess={() => { setClosing(false); void handleSuccess(); }} />}
 
       {modalTab ? (
         <JobActionsModal

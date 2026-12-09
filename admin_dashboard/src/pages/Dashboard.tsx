@@ -1,20 +1,47 @@
-import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useJobs, usePendingApprovalJobs } from '@/hooks/useJobs';
+import { useCustomers } from '@/hooks/useCustomers';
+import { isPausedToday, jobStatusLabel } from '@/lib/jobStatus';
+import { getApiErrorMessage } from '@/lib/apiError';
+import { toast } from 'sonner';
 import { useIPUsers } from '@/hooks/useIPUsers';
 import { useAttendance } from '@/hooks/useAttendance';
-import { authAPI, type Job } from '@/api/services';
+import { authAPI, jobAPI, type Job } from '@/api/services';
 import { useIPPerformance, usePayoutReport } from '@/hooks/useAnalytics';
-import { Activity, Briefcase, CheckCircle2, ChevronDown, IndianRupee, Plus, Users } from 'lucide-react';
+import { Activity, Briefcase, CheckCircle2, ChevronDown, IndianRupee, Plus, Search, Users } from 'lucide-react';
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { PageHeader } from "@/components/PageHeader";
 import { StatCard } from "@/components/StatCard";
 import { StatusBadge } from "@/components/StatusBadge";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+
+const JobFormModal = lazy(() => import('@/components/JobFormModal'));
+const CloseJobDialog = lazy(() => import('@/components/CloseJobDialog'));
+const StartJobButton = lazy(() => import('@/components/StartJobButton'));
+// Not-started and paused sites get a Start button; it asks for anything missing first.
+const canStart = (job: Job) => job.status === 'created' || job.status === 'paused';
+// The live-sites check opens every time Home opens, unless it was turned off for today in this browser.
+const SITES_CHECKED_KEY = 'liveSitesCheckedOn';
+type JobFormProps = React.ComponentProps<typeof JobFormModal>;
+
+const JOB_TYPE_LABEL: Record<string, string> = {
+  site_validation: 'Site validation',
+  measurement: 'Site measurement',
+  site_readiness: 'Site readiness',
+  grn: 'Materials received',
+  installation: 'Installation',
+};
+const jobTypeLabel = (type?: string | null) =>
+  type ? JOB_TYPE_LABEL[type.trim().toLowerCase().replace(/\s+/g, '_')] ?? type.replaceAll('_', ' ') : '—';
+
+const isLive = (job: Job) => job.status !== 'completed' && job.status !== 'creation_rejected';
 
 const PERIODS = [
   { value: 'week', label: 'Week' },
@@ -51,7 +78,17 @@ const installerName = (job: Job) =>
 
 const Dashboard: React.FC = () => {
   const today = isoDay();
+  const navigate = useNavigate();
   const jobsQuery = useJobs();
+  const customersQuery = useCustomers();
+  const [siteSearch, setSiteSearch] = useState('');
+  // Props for the job form while it is open from this page; null when closed.
+  const [jobForm, setJobForm] = useState<Pick<JobFormProps, 'job' | 'initialStep' | 'initialCustomer'> | null>(null);
+  const [closingJob, setClosingJob] = useState<Job | null>(null);
+  const [pausingId, setPausingId] = useState<number | null>(null);
+  // Closed for this visit only; reopening Home shows it again unless it is off for today.
+  const [sitesChecked, setSitesChecked] = useState(() => localStorage.getItem(SITES_CHECKED_KEY) === isoDay());
+  const siteSearchRef = useRef<HTMLInputElement>(null);
   const ipsQuery = useIPUsers();
   const { data: jobsData, isLoading: jobsLoading } = jobsQuery;
   const { data: ipsData, isLoading: ipsLoading } = ipsQuery;
@@ -88,6 +125,34 @@ const Dashboard: React.FC = () => {
     () => jobs.flatMap((job) => { const reason = lateReason(job, today); return reason ? [{ job, reason }] : []; }),
     [jobs, today],
   );
+  const liveJobs = useMemo(() => jobs.filter(isLive), [jobs]);
+  // Late sites first: those are the ones most likely to need a new date or closing.
+  const sitesToCheck = useMemo(
+    () => [...liveJobs].sort((a, b) => Number(Boolean(lateReason(b, today))) - Number(Boolean(lateReason(a, today)))),
+    [liveJobs, today],
+  );
+  const markSitesChecked = () => setSitesChecked(true);
+  const togglePauseToday = async (job: Job) => {
+    const paused = isPausedToday(job);
+    setPausingId(job.id!);
+    try {
+      await (paused ? jobAPI.resumeToday(job.id!) : jobAPI.pauseToday(job.id!));
+      toast.success(paused ? 'Site is back on today' : 'Site paused for today. It is back on the roster tomorrow.');
+      await jobsQuery.refetch();
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, 'That did not work. Check your internet connection and try again.'));
+    } finally {
+      setPausingId(null);
+    }
+  };
+  const hideSitesCheckToday = () => { localStorage.setItem(SITES_CHECKED_KEY, today); setSitesChecked(true); };
+  const customerMatches = useMemo(() => {
+    const q = siteSearch.trim().toLowerCase();
+    if (!q) return [];
+    return (customersQuery.data ?? [])
+      .filter((c) => c.name.toLowerCase().includes(q) || (c.phone_number ?? '').includes(q))
+      .slice(0, 6);
+  }, [customersQuery.data, siteSearch]);
   const inProgress = useMemo(() => jobs.filter((job) => job.status === 'in_progress'), [jobs]);
   const approvalCount = isSuperadmin ? pendingJobsQuery.data?.length : undefined;
   const missingReports = attendanceQuery.data?.missing_reports?.length;
@@ -115,6 +180,136 @@ const Dashboard: React.FC = () => {
           </nav>
         }
       />
+
+      <Card className={TABLE_CARD}>
+        <div className="space-y-3 border-b px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-semibold tracking-tight">Live sites</h2>
+            <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">All jobs</Link>
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input
+              role="combobox"
+              aria-expanded={Boolean(siteSearch.trim())}
+              aria-controls="site-options"
+              ref={siteSearchRef}
+              aria-label="Find a customer or add a new site"
+              placeholder="Find a customer or add a new site"
+              value={siteSearch}
+              onChange={(e) => setSiteSearch(e.target.value)}
+              className="pl-9"
+              autoComplete="off"
+            />
+            {siteSearch.trim() && (
+              <ul id="site-options" role="listbox" className="absolute z-20 mt-1 w-full overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md">
+                {customerMatches.map((c) => (
+                  <li key={c.id} role="option" aria-selected={false}>
+                    <button
+                      type="button"
+                      className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
+                      onClick={() => { setJobForm({ initialCustomer: { id: c.id, name: c.name } }); setSiteSearch(''); }}
+                    >
+                      <span className="font-medium">{c.name}</span>
+                      <span className="text-muted-foreground">{[c.city, c.phone_number].filter(Boolean).map((x) => ` · ${x}`)}</span>
+                    </button>
+                  </li>
+                ))}
+                {customersQuery.isError && (
+                  <li role="presentation" className="px-3 py-2 text-xs text-muted-foreground">Saved customers could not be loaded, so only new sites can be added right now.</li>
+                )}
+                <li role="option" aria-selected={false}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-muted"
+                    onClick={() => { setJobForm({ initialCustomer: { name: siteSearch.trim() } }); setSiteSearch(''); }}
+                  >
+                    <Plus className="size-4" aria-hidden="true" />Add “{siteSearch.trim()}” as a new site
+                  </button>
+                </li>
+              </ul>
+            )}
+          </div>
+        </div>
+        {jobsLoading ? (
+          <div className="space-y-3 p-5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
+        ) : jobsMissing ? (
+          <div className="flex flex-wrap items-center gap-3 p-5 text-sm">
+            <p role="alert" className="text-muted-foreground">Live sites could not be loaded. Check your internet connection.</p>
+            <Button size="sm" variant="outline" disabled={jobsQuery.isFetching} onClick={() => void jobsQuery.refetch()}>Try again</Button>
+          </div>
+        ) : liveJobs.length === 0 ? (
+          <p className="p-8 text-center text-sm text-muted-foreground">No live sites yet. Search above to add one.</p>
+        ) : (
+          <>
+          <ul className="divide-y md:hidden">
+            {liveJobs.map((job) => {
+              const status = jobStatusLabel(job);
+              return (
+                <li key={job.id} className="space-y-2 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 min-w-0 break-words text-sm font-semibold hover:underline">{job.name || job.customer_name || `Job #${job.id}`}</Link>
+                    <StatusBadge status={status.tone}>{status.label}</StatusBadge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {[job.city, jobTypeLabel(job.type)].filter(Boolean).join(' · ')}
+                    {job.start_date ? ` · Starts ${new Date(job.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}` : ''}
+                  </p>
+                  {installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : (
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="text-muted-foreground">No installer yet</span>
+                      <Button size="sm" variant="outline" onClick={() => setJobForm({ job, initialStep: 'people' })}>Choose installer</Button>
+                    </div>
+                  ))}
+                </li>
+              );
+            })}
+          </ul>
+          <Table className="hidden md:table">
+            <TableHeader className="bg-muted/60">
+              <TableRow>
+                <TableHead className="px-5">Customer</TableHead>
+                <TableHead>City</TableHead>
+                <TableHead>Job</TableHead>
+                <TableHead>Installer</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Starts</TableHead>
+                <TableHead className="px-5"><span className="sr-only">Actions</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {liveJobs.map((job) => {
+                const status = jobStatusLabel(job);
+                const open = () => navigate(`/dashboard/jobs/${job.id}`);
+                return (
+                  <TableRow
+                    key={job.id}
+                    tabIndex={0}
+                    onClick={open}
+                    onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') open(); }}
+                    className="cursor-pointer"
+                  >
+                    <TableCell className="px-5 font-medium">{job.name || job.customer_name || `Job #${job.id}`}</TableCell>
+                    <TableCell>{job.city || '—'}</TableCell>
+                    <TableCell>{jobTypeLabel(job.type)}</TableCell>
+                    <TableCell>
+                      {installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : (
+                        <span className="text-muted-foreground">No installer yet</span>
+                      ))}
+                    </TableCell>
+                    <TableCell><StatusBadge status={status.tone}>{status.label}</StatusBadge></TableCell>
+                    <TableCell className="text-right tabular-nums">{job.start_date ? new Date(job.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</TableCell>
+                    <TableCell className="px-5 text-right">
+                      {canStart(job) && !isPausedToday(job) && <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+          </>
+        )}
+      </Card>
 
       {failedQueries.length > 0 && (
         <Card className="border-destructive/30 bg-destructive/5 py-0 shadow-none sm:py-0">
@@ -160,43 +355,6 @@ const Dashboard: React.FC = () => {
             </ul>
           )}
         </CardContent>
-      </Card>
-
-      <Card className={TABLE_CARD}>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4">
-          <h2 className="font-semibold">Jobs on site now</h2>
-          <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">All jobs</Link>
-        </div>
-        {jobsLoading ? (
-          <div className="space-y-3 p-5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
-        ) : jobsMissing ? (
-          <p className="p-5 text-sm text-muted-foreground">Jobs could not be loaded. Press Try again at the top of the page.</p>
-        ) : inProgress.length === 0 ? (
-          <p className="p-8 text-center text-sm text-muted-foreground">No job is being worked on right now.</p>
-        ) : (
-          <Table>
-            <TableHeader className="bg-muted/60">
-              <TableRow>
-                <TableHead className="px-5">Job</TableHead>
-                <TableHead>City</TableHead>
-                <TableHead>Installer</TableHead>
-                <TableHead className="px-5 text-right">Due</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {inProgress.slice(0, 6).map((job) => (
-                <TableRow key={job.id}>
-                  <TableCell className="px-5 font-medium">
-                    <Link to={`/dashboard/jobs/${job.id}`} className="hover:underline">{job.name || job.customer_name || 'Untitled job'}</Link>
-                  </TableCell>
-                  <TableCell>{job.city || '—'}</TableCell>
-                  <TableCell>{installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : <StatusBadge status="warning">Not assigned</StatusBadge>)}</TableCell>
-                  <TableCell className="px-5 text-right tabular-nums">{job.delivery_date ? new Date(job.delivery_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
       </Card>
 
       <section aria-label="Totals" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -274,6 +432,64 @@ const Dashboard: React.FC = () => {
         </details>
       )}
 
+      <Dialog open={!sitesChecked && !jobForm && !closingJob && !jobsLoading && sitesToCheck.length > 0} onOpenChange={(open) => { if (!open) markSitesChecked(); }}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Are these sites still live?</DialogTitle>
+            <DialogDescription>
+              Check today's sites before the day starts. Update a site whose date or installer changed, mark finished ones as done, and add any new site.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="divide-y rounded-lg border">
+            {sitesToCheck.map((job) => {
+              const status = jobStatusLabel(job);
+              const reason = lateReason(job, today);
+              return (
+                <li key={job.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+                  <div className="min-w-0 basis-full">
+                    <p className="truncate font-medium">{job.name || job.customer_name || `Job #${job.id}`}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {[job.city, jobTypeLabel(job.type), installerName(job) || 'No installer yet'].filter(Boolean).join(' · ')}
+                    </p>
+                    {reason && <p className="text-sm text-warning">{reason}</p>}
+                  </div>
+                  <StatusBadge status={status.tone}>{status.label}</StatusBadge>
+                  <Button size="sm" variant="outline" onClick={() => setJobForm({ job, initialStep: installerName(job) ? 'work' : 'people' })}>Update</Button>
+                  <Button size="sm" variant="outline" disabled={pausingId === job.id} onClick={() => void togglePauseToday(job)}>
+                    {isPausedToday(job) ? 'Undo pause' : 'Pause today'}
+                  </Button>
+                  {canStart(job) && !isPausedToday(job) && <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>}
+                  {job.status === 'in_progress' && <Button size="sm" onClick={() => setClosingJob(job)}>Mark as done</Button>}
+                </li>
+              );
+            })}
+          </ul>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => { markSitesChecked(); setTimeout(() => siteSearchRef.current?.focus(), 0); }}><Plus className="size-4" />Add a site</Button>
+            <Button onClick={markSitesChecked}>All sites are up to date</Button>
+          </DialogFooter>
+          <button type="button" onClick={hideSitesCheckToday} className="self-center text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+            Don't show this again today
+          </button>
+        </DialogContent>
+      </Dialog>
+
+      {closingJob && (
+        <Suspense fallback={null}>
+          <CloseJobDialog job={closingJob} onClose={() => setClosingJob(null)} onSuccess={() => { void jobsQuery.refetch(); setClosingJob(null); }} />
+        </Suspense>
+      )}
+
+      {jobForm && (
+        <Suspense fallback={null}>
+          <JobFormModal
+            {...jobForm}
+            isSuperadmin={isSuperadmin}
+            onClose={() => setJobForm(null)}
+            onSuccess={() => { void jobsQuery.refetch(); setJobForm(null); }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

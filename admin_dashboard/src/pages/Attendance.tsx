@@ -38,6 +38,17 @@ const longDay = (day: string) =>
 
 const PAGE_LIMIT = 200;
 
+// "919795044521" or "9795044521" -> "+91 97950 44521"; anything else is shown as typed.
+const formatPhone = (raw: string) => {
+  const digits = raw.replace(/\D/g, '');
+  const local = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits.length === 10 ? digits : '';
+  return local ? `+91 ${local.slice(0, 5)} ${local.slice(5)}` : raw;
+};
+const telHref = (raw: string) => {
+  const digits = raw.replace(/\D/g, '');
+  return `tel:${digits.length === 10 ? `+91${digits}` : `+${digits}`}`;
+};
+
 type Flag = 'absent' | 'report' | null;
 type Person = {
   key: string;
@@ -50,6 +61,8 @@ type Person = {
   sub: string;
   rank: number;
   flag: Flag;
+  // Nobody expected them on this day, so they are never counted as missing.
+  notRostered?: boolean;
 };
 
 function ipPeople(
@@ -58,7 +71,10 @@ function ipPeople(
   overduePhones: Set<string>,
   day: string,
   expectAbsent: boolean,
+  rostered: { phone: string; job_name: string | null }[] | null | undefined,
 ): Person[] {
+  const rosterJobs = new Map<string, string[]>();
+  rostered?.forEach((r) => rosterJobs.set(r.phone, [...(rosterJobs.get(r.phone) ?? []), r.job_name ?? 'a job']));
   const byPhone = new Map<string, DailyAttendance[]>();
   records.forEach((r) => byPhone.set(r.phone, [...(byPhone.get(r.phone) ?? []), r]));
   const known = new Map(summary.filter((s) => s.registered_at.slice(0, 10) <= day).map((s) => [s.phone, s.name]));
@@ -68,8 +84,11 @@ function ipPeople(
     const recs = (byPhone.get(phone) ?? []).sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
     const base = { key: `ip-${phone}`, name, role: 'Installer', phone, entries: recs.map(fromIp) };
     if (!recs.length) {
+      if (!rostered) return [];
+      const expected = rosterJobs.get(phone);
+      if (!expected) return [{ ...base, tone: 'neutral', label: 'Not rostered', sub: 'No job today', rank: 5, flag: null, notRostered: true }];
       return expectAbsent
-        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: 'No check-in yet', rank: 0, flag: 'absent' }]
+        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: `Rostered to ${[...new Set(expected)].join(', ')}`, rank: 0, flag: 'absent' }]
         : [];
     }
     const jobs = [...new Set(recs.map((r) => r.job_name).filter(Boolean))].join(', ');
@@ -93,22 +112,26 @@ function ipPeople(
 
 function adminPeople(
   records: AdminAttendanceRecord[],
-  summary: { admin_id: number; admin_email: string; registered_at: string }[],
+  summary: { admin_id: number; admin_email: string; admin_name: string | null; registered_at: string }[],
   day: string,
   expectAbsent: boolean,
+  rostered: { admin_id: number; job_name: string | null }[] | null | undefined,
   only?: { id: number; name: string },
 ): Person[] {
   const people = only
     ? new Map([[only.id, only.name]])
-    : new Map(summary.filter((s) => s.registered_at.slice(0, 10) <= day).map((s) => [s.admin_id, s.admin_email]));
+    : new Map(summary.filter((s) => s.registered_at.slice(0, 10) <= day).map((s) => [s.admin_id, s.admin_name || s.admin_email]));
   records.forEach((r) => people.has(r.admin_id) || people.set(r.admin_id, r.admin_email));
 
   return [...people].flatMap(([id, name]): Person[] => {
     const recs = records.filter((r) => r.admin_id === id).sort((a, b) => a.marked_at.localeCompare(b.marked_at));
     const base = { key: `admin-${id}`, name, role: only ? 'You' : 'Supervisor', entries: recs.map(fromAdmin) };
     if (!recs.length) {
+      // Your own row (only) is always expected; a manager's list only expects rostered supervisors.
+      const jobs = [...new Set((rostered ?? []).filter((r) => r.admin_id === id).map((r) => r.job_name ?? 'a job'))];
+      if (!only && !jobs.length) return [];
       return expectAbsent
-        ? [{ ...base, tone: 'danger', label: 'Not marked', sub: 'Has not marked attendance', rank: 0, flag: 'absent' }]
+        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: jobs.length ? `Rostered to ${jobs.join(', ')}` : 'No check-in yet', rank: 0, flag: 'absent' }]
         : [];
     }
     return [{ ...base, tone: 'success', label: 'Marked present', sub: `At ${timeOf(recs[0].marked_at)}`, rank: 4, flag: null }];
@@ -128,7 +151,7 @@ function PersonRow({ person, onOpen }: Readonly<{ person: Person; onOpen: () => 
           <Button variant="outline" size="sm" onClick={onOpen}>View details</Button>
         ) : person.phone ? (
           <Button variant="outline" size="sm" asChild>
-            <a href={`tel:${person.phone}`}><Phone className="size-4" />Call {person.phone}</a>
+            <a href={telHref(person.phone)}><Phone className="size-4" />Call {formatPhone(person.phone)}</a>
           </Button>
         ) : null}
       </div>
@@ -177,25 +200,27 @@ export default function Attendance() {
 
   const ipRecords = useMemo(() => ip.data?.records ?? [], [ip.data]);
   const ipComplete = (ip.data?.total ?? 0) <= ipRecords.length;
-  const people = useMemo(() => {
+  const allPeople = useMemo(() => {
     const overdue = new Set((ip.data?.missing_reports ?? []).filter((m) => m.attendance_date === day && m.status === 'overdue').map((m) => m.phone));
     const list: Person[] = ip.data
-      ? ipPeople(ipRecords, ip.data.completion_summary ?? [], overdue, day, expectAbsent && ipComplete)
+      ? ipPeople(ipRecords, ip.data.completion_summary ?? [], overdue, day, expectAbsent && ipComplete, ip.data.rostered)
       : [];
     if (global && admins.data) {
-      list.push(...adminPeople(admins.data.records, admins.data.completion_summary ?? [], day, expectAbsent && admins.data.total <= admins.data.records.length));
+      list.push(...adminPeople(admins.data.records, admins.data.completion_summary ?? [], day, expectAbsent && admins.data.total <= admins.data.records.length, admins.data.rostered));
     } else if (!global && user && mine.data) {
       const own = mine.data.records.filter((r) => r.marked_at.slice(0, 10) === day);
-      list.push(...adminPeople(own, [], day, expectAbsent, { id: user.id, name: user.name || user.email }));
+      list.push(...adminPeople(own, [], day, expectAbsent, null, { id: user.id, name: user.name || user.email }));
     }
     return list.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
   }, [ip.data, ipRecords, ipComplete, admins.data, mine.data, user, global, day, expectAbsent]);
+  const people = useMemo(() => allPeople.filter((p) => !p.notRostered), [allPeople]);
 
+  const idle = allPeople.filter((p) => p.notRostered);
   const absent = people.filter((p) => p.flag === 'absent').length;
   const reports = people.filter((p) => p.flag === 'report').length;
   const here = people.filter((p) => p.entries.length).length;
   const shown = view === 'all' ? people : people.filter((p) => p.flag === view);
-  const opened = people.find((p) => p.key === openKey);
+  const opened = allPeople.find((p) => p.key === openKey);
   const markedToday = !global && people.some((p) => p.role === 'You' && p.entries.length) && day === today;
 
   const requests = sunday.data ?? [];
@@ -237,12 +262,19 @@ export default function Attendance() {
       <PageHeader
         title="Attendance"
         description="Who checked in, who did not, and what needs your approval."
-        actions={!global ? (
-          <Button onClick={() => setMarkOpen(true)} variant={markedToday ? 'outline' : 'default'}>
-            <CalendarCheck className="size-4" />
-            {markedToday ? 'Mark again' : 'Mark my attendance'}
-          </Button>
-        ) : undefined}
+        actions={(
+          <>
+            <Button variant="outline" onClick={download} disabled={exporting}>
+              <Download className="size-4" />{exporting ? 'Preparing…' : 'Download spreadsheet'}
+            </Button>
+            {!global ? (
+              <Button onClick={() => setMarkOpen(true)} variant={markedToday ? 'outline' : 'default'}>
+                <CalendarCheck className="size-4" />
+                {markedToday ? 'Mark again' : 'Mark my attendance'}
+              </Button>
+            ) : null}
+          </>
+        )}
       />
 
       <Card>
@@ -287,9 +319,9 @@ export default function Attendance() {
                 {loading ? 'Loading…' : people.length ? `${here} of ${people.length} checked in` : 'Nobody to show for this day'}
               </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <Button variant="outline" size="icon" aria-label="Previous day" onClick={() => setDay(shiftDay(day, -1))}><ChevronLeft /></Button>
-              <Input type="date" aria-label="Choose a day" value={day} max={today} onChange={(e) => e.target.value && setDay(e.target.value)} className="w-40" />
+              <Input type="date" aria-label="Choose a day" value={day} max={today} onChange={(e) => e.target.value && setDay(e.target.value)} className="min-w-0 flex-1 sm:w-40 sm:flex-none" />
               <Button variant="outline" size="icon" aria-label="Next day" disabled={day >= today} onClick={() => setDay(shiftDay(day, 1))}><ChevronRight /></Button>
               <Button variant="outline" disabled={day === today} onClick={() => setDay(today)}>Today</Button>
             </div>
@@ -311,7 +343,7 @@ export default function Attendance() {
           )) : null}
           {!ipComplete ? (
             <Alert>
-              <AlertDescription>Too many records to show for one day. Use "Download spreadsheet" under More options to see all of them. Missing check-ins are hidden until then.</AlertDescription>
+              <AlertDescription>Too many records to show for one day. Use "Download spreadsheet" at the top of the page to see all of them. Missing check-ins are hidden until then.</AlertDescription>
             </Alert>
           ) : null}
           {isSunday && !loading ? <p className="text-sm text-muted-foreground">Sunday is a day off, so nobody is marked as missing. Only people with an approved request will show.</p> : null}
@@ -334,6 +366,13 @@ export default function Attendance() {
             </p>
           )}
 
+          {idle.length ? (
+            <details className="pt-2">
+              <summary className="cursor-pointer text-sm font-medium">Not rostered today ({idle.length})</summary>
+              <ul className="divide-y">{idle.map((p) => <PersonRow key={p.key} person={p} onOpen={() => setOpenKey(p.key)} />)}</ul>
+            </details>
+          ) : null}
+
           {earlier.length ? (
             <details className="pt-2">
               <summary className="cursor-pointer text-sm font-medium">Earlier Sunday requests ({earlier.length})</summary>
@@ -355,9 +394,7 @@ export default function Attendance() {
               <Label htmlFor="export-to">to</Label>
               <Input id="export-to" type="date" value={exportTo || exportFrom || day} onChange={(e) => setExportTo(e.target.value)} className="w-40" />
             </div>
-            <Button variant="outline" onClick={download} disabled={exporting}>
-              <Download className="size-4" />{exporting ? 'Preparing…' : 'Download spreadsheet'}
-            </Button>
+            <p className="pb-2 text-sm text-muted-foreground">Dates for the Download spreadsheet button at the top.</p>
           </div>
           {!global ? <div><Button variant="outline" onClick={() => setSundayOpen(true)}>Ask to work on a Sunday</Button></div> : null}
         </div>

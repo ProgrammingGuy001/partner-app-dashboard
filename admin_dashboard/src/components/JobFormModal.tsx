@@ -1,5 +1,7 @@
 import React, { lazy, Suspense, useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import {
   type Job,
   type JobUpdate,
@@ -45,6 +47,7 @@ import {
   Loader2,
   CheckCircle2,
   AlertTriangle,
+  Check,
 } from "lucide-react";
 import type { ResolvedAddress } from "@/components/LocationPicker";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -56,6 +59,7 @@ import { getApiErrorMessage } from "@/lib/apiError";
 const DRAWING_REQUIRED_TYPES = new Set(["site_validation", "installation"]);
 // Mirrors app/schemas/job.py SLOT_EXCLUDED_JOB_TYPES: every other type must name a slot.
 const SLOTLESS_TYPES = new Set(["installation", "grn"]);
+const KNOWN_TYPES = new Set(["site_validation", "measurement", "site_readiness", "grn", "installation"]);
 
 const jobSchema = z
   .object({
@@ -175,7 +179,19 @@ const jobSchema = z
 
 type JobFormValues = z.infer<typeof jobSchema>;
 
+// The three screens of the form, in the order a job is set up.
+export type JobFormStep = "site" | "work" | "people";
+const STEPS: { id: JobFormStep; label: string; fields: (keyof z.infer<typeof jobSchema>)[] }[] = [
+  { id: "site", label: "Site", fields: ["customer_name", "customer_phone", "address_line_1", "address_line_2", "city", "state", "pincode"] },
+  { id: "work", label: "Work", fields: ["type", "start_date", "slot_start", "slot_end", "drawing_document_link", "sales_order", "rate", "incentive", "size"] },
+  { id: "people", label: "People", fields: ["assignee", "ip_assignee", "external_ip_name", "external_ip_phone"] },
+];
+
 interface JobFormModalProps {
+  /** Open on this step. Used by "Choose installer" buttons to land on People. */
+  initialStep?: JobFormStep;
+  /** New job for this saved customer, or for a new customer with this name (no id). */
+  initialCustomer?: { id?: number; name?: string };
   job?: Job;
   onClose: () => void;
   onSuccess: () => void;
@@ -183,11 +199,17 @@ interface JobFormModalProps {
 }
 
 const JobFormModal: React.FC<JobFormModalProps> = ({
+  initialStep,
+  initialCustomer,
   job,
   onClose,
   onSuccess,
   isSuperadmin = false,
 }) => {
+  const navigate = useNavigate();
+  const [stepIndex, setStepIndex] = useState(() =>
+    Math.max(0, STEPS.findIndex((s) => s.id === initialStep)),
+  );
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
   const [submitError, setSubmitError] = useState("");
   const [isUploadingDrawing, setIsUploadingDrawing] = useState(false);
@@ -236,6 +258,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     handleSubmit,
     setValue,
     getValues,
+    trigger,
     formState: { errors },
     reset,
     watch,
@@ -286,6 +309,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   const latitude = watch("latitude");
   const longitude = watch("longitude");
   const geofenceRadius = watch("geofence_radius");
+  const [address1, city, state, pincode] = watch(["address_line_1", "city", "state", "pincode"]);
   const normalizedJobType = (jobType || "").trim().toLowerCase();
   const jobRateId = watch("job_rate_id");
   const selectedRateCard = useMemo(
@@ -372,6 +396,18 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       setSelectedCustomerId(editCustomerId);
     }
   }, [isSuperadmin, job, reset, supervisors]);
+
+  // Opened from the home search: preselect the saved customer, or start a new one by name.
+  useEffect(() => {
+    if (job || !initialCustomer) return;
+    if (!initialCustomer.id) {
+      setValue("customer_name", initialCustomer.name ?? "");
+    } else if (customers.length && !getValues("customer_id")) {
+      handleCustomerChange(String(initialCustomer.id));
+    }
+    // handleCustomerChange is recreated every render; only the inputs below matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job, initialCustomer, customers]);
 
   const handleCustomerChange = (value: string) => {
     if (value === "__new__") {
@@ -609,6 +645,14 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       } else {
         await createJobMutation.mutateAsync(payload as Omit<Job, "id">);
       }
+      // The server rebuilds the installer's roster from installer + start date + visit time.
+      if (payload.assigned_ip_id) {
+        toast.success("Job saved. The roster was updated.", {
+          action: { label: "See in roster", onClick: () => navigate("/dashboard/roster") },
+        });
+      } else {
+        toast.success("Job saved.");
+      }
       onSuccess();
     } catch (err: unknown) {
       setSubmitError(
@@ -619,6 +663,19 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       );
     }
   };
+
+  const onInvalid = (errs: typeof errors) => {
+    const bad = STEPS.findIndex((s) => s.fields.some((f) => errs[f]));
+    if (bad >= 0) setStepIndex(bad);
+  };
+
+  // Check this step's fields before moving on; an existing job may jump anywhere.
+  const goTo = async (index: number) => {
+    if (!job && index > stepIndex && !(await trigger(STEPS[stepIndex].fields))) return;
+    setStepIndex(index);
+  };
+  const step = STEPS[stepIndex].id;
+  const isLastStep = stepIndex === STEPS.length - 1;
 
   const isLoading = createJobMutation.isPending || updateJobMutation.isPending;
   const isExistingCustomerSelected = !!selectedCustomerId;
@@ -636,10 +693,30 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <ol aria-label="Steps" className="flex shrink-0 gap-2 border-b px-4 py-3 sm:px-6">
+          {STEPS.map((s, i) => (
+            <li key={s.id} className="flex-1">
+              <button
+                type="button"
+                onClick={() => void goTo(i)}
+                aria-current={i === stepIndex ? "step" : undefined}
+                className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm font-medium ${
+                  i === stepIndex ? "border-primary bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted"
+                }`}
+              >
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-full border text-xs">
+                  {i < stepIndex ? <Check className="size-3" aria-hidden="true" /> : i + 1}
+                </span>
+                {s.label}
+              </button>
+            </li>
+          ))}
+        </ol>
+
+        <div className="min-h-[50dvh] flex-1 overflow-y-auto p-4 sm:p-6">
           <form
             id="job-form"
-            onSubmit={handleSubmit(onSubmit)}
+            onSubmit={handleSubmit(onSubmit, onInvalid)}
             className="space-y-6"
           >
             {submitError && (
@@ -655,13 +732,14 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 </AlertDescription>
               </Alert>
             )}
+            <div hidden={step !== "work"} className="space-y-6">
             <section className="space-y-4">
               <h3 className="text-base font-semibold">What needs doing?</h3>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="type">Kind of job</Label>
                 <Select
-                  value={jobType || ""}
+                  value={normalizedJobType}
                   disabled={!!selectedRateCard}
                   onValueChange={(value) =>
                     setValue("type", value, { shouldValidate: true })
@@ -682,6 +760,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     </SelectItem>
                     <SelectItem value="grn">Materials received</SelectItem>
                     <SelectItem value="installation">Installation</SelectItem>
+                    {/* A type outside the list (older job, rate card) still shows instead of going blank. */}
+                    {normalizedJobType && !KNOWN_TYPES.has(normalizedJobType) && (
+                      <SelectItem value={normalizedJobType}>{jobType}</SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
                 {errors.type && (
@@ -815,7 +897,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               )}
               </div>
             </section>
+            </div>
 
+            <div hidden={step !== "site"} className="space-y-6">
             <section className="space-y-4">
               <h3 className="text-base font-semibold">Customer</h3>
               {!job && (
@@ -1054,8 +1138,50 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   </p>
                 )}
               </div>
+              <div className="space-y-2">
+                <Label htmlFor="address_line_2">Landmark or area (optional)</Label>
+                <Input
+                  id="address_line_2"
+                  {...register("address_line_2")}
+                  readOnly={customerFieldsReadOnly}
+                  className={customerFieldsReadOnly ? "bg-muted" : ""}
+                  aria-invalid={!!errors.address_line_2}
+                  placeholder="Landmark, Area (Optional)"
+                />
+                {errors.address_line_2 && (
+                  <p className="text-xs text-destructive">
+                    {errors.address_line_2.message}
+                  </p>
+                )}
+              </div>
               </div>
             </section>
+              {/* Mounted only while visible: Leaflet measures its box once, on mount. */}
+              {step === "site" && <div className="space-y-2">
+                <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+                <LocationPicker
+                  value={{
+                    latitude: latitude ?? null,
+                    longitude: longitude ?? null,
+                    geofenceRadius: geofenceRadius ?? null,
+                  }}
+                  onChange={(v) => {
+                    setValue("latitude", v.latitude, { shouldValidate: true });
+                    setValue("longitude", v.longitude, {
+                      shouldValidate: true,
+                    });
+                    setValue("geofence_radius", v.geofenceRadius, {
+                      shouldValidate: true,
+                    });
+                  }}
+                  onAddress={fillEmptyAddress}
+                  address={[address1, city, state, pincode].filter(Boolean).join(", ")}
+                  pincode={pincode}
+                />
+                </Suspense>
+              </div>}
+            </div>
+            <div hidden={step !== "people"}>
             <section className="space-y-4">
               <h3 className="text-base font-semibold">Who will do it?</h3>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1172,9 +1298,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               )}
               </div>
             </section>
+            </div>
 
-            <details className="rounded-lg border p-4" open={Boolean(job) || Boolean(errors.rate || errors.incentive || errors.size)}>
-              <summary className="cursor-pointer text-sm font-medium">More options (sales order, map pin, pricing)</summary>
+            <details hidden={step !== "work"} className="rounded-lg border p-4" open={Boolean(job) || Boolean(errors.rate || errors.incentive || errors.size)}>
+              <summary className="cursor-pointer text-sm font-medium">More options (sales order, pricing)</summary>
               <div className="mt-4 space-y-4">
             {/* Saved on the job: GRN creation prefills its source document from it, and
                 jobs raised by the CRM webhook arrive without one. */}
@@ -1189,22 +1316,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               />
             </div>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="address_line_2">Landmark or area (optional)</Label>
-                <Input
-                  id="address_line_2"
-                  {...register("address_line_2")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.address_line_2}
-                  placeholder="Landmark, Area (Optional)"
-                />
-                {errors.address_line_2 && (
-                  <p className="text-xs text-destructive">
-                    {errors.address_line_2.message}
-                  </p>
-                )}
-              </div>
               {/* Commercials are superadmin-only: the card writes both type and rate. */}
               {isSuperadmin && (
               <div className="space-y-2 md:col-span-2">
@@ -1391,27 +1502,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 </div>
               )}
                 </div>
-              <div className="space-y-2 md:col-span-2">
-                <Suspense fallback={<Skeleton className="h-72 w-full" />}>
-                <LocationPicker
-                  value={{
-                    latitude: latitude ?? null,
-                    longitude: longitude ?? null,
-                    geofenceRadius: geofenceRadius ?? null,
-                  }}
-                  onChange={(v) => {
-                    setValue("latitude", v.latitude, { shouldValidate: true });
-                    setValue("longitude", v.longitude, {
-                      shouldValidate: true,
-                    });
-                    setValue("geofence_radius", v.geofenceRadius, {
-                      shouldValidate: true,
-                    });
-                  }}
-                  onAddress={fillEmptyAddress}
-                />
-                </Suspense>
-              </div>
               </div>
             </details>
 
@@ -1423,24 +1513,35 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             variant="outline"
             onClick={onClose}
             type="button"
-            className="w-full sm:w-auto"
+            className="w-full sm:mr-auto sm:w-auto"
           >
             Cancel
           </Button>
-          <Button
-            type="submit"
-            form="job-form"
-            disabled={isLoading}
-            className="w-full sm:w-auto"
-          >
-            {isLoading
-              ? "Saving..."
-              : job
-                ? "Save changes"
-                : isSuperadmin
-                  ? "Create job"
-                  : "Send for approval"}
-          </Button>
+          {stepIndex > 0 && (
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => setStepIndex(stepIndex - 1)}
+              className="w-full sm:w-auto"
+            >
+              Back
+            </Button>
+          )}
+          {!isLastStep && (
+            <Button type="button" variant={job ? "outline" : "default"} onClick={() => void goTo(stepIndex + 1)} className="w-full sm:w-auto">
+              Next
+            </Button>
+          )}
+          {(isLastStep || job) && (
+            <Button
+              type="submit"
+              form="job-form"
+              disabled={isLoading}
+              className="w-full sm:w-auto"
+            >
+              {isLoading ? "Saving..." : "Save job"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

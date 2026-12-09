@@ -6,6 +6,7 @@ import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
 import markerShadow from 'leaflet/dist/images/marker-shadow.png';
 import { Input } from '@/components/ui/input';
+import { lookupPincode } from '@/lib/geo';
 import { Label } from '@/components/ui/label';
 import { Link2, Loader2, Search, X } from 'lucide-react';
 import { jobAPI } from '@/api/services';
@@ -67,6 +68,10 @@ interface LocationPickerProps {
   onChange: (value: LocationValue) => void;
   /** Called with the address behind a pin dropped from a pasted Maps link. */
   onAddress?: (address: ResolvedAddress) => void;
+  /** The typed address as one line. While no pin is set, it is searched and the pin dropped for them. */
+  address?: string;
+  /** The site's 6-digit pincode. With no pin, the pin defaults to its centre with a radius covering it. */
+  pincode?: string;
 }
 
 function describeFeature(f: PhotonFeature): string {
@@ -132,7 +137,7 @@ function ClickToPlace({ onPlace }: { onPlace: (lat: number, lng: number) => void
   return null;
 }
 
-const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddress }) => {
+const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddress, address, pincode }) => {
   const { latitude, longitude, geofenceRadius } = value;
   const hasPin = latitude != null && longitude != null;
 
@@ -149,6 +154,8 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
   const resolvedRef = useRef('');
 
   const radius = geofenceRadius ?? DEFAULT_RADIUS;
+  // True while the pin is the pincode default; a hand-placed pin goes back to the tight radius.
+  const [fromPincode, setFromPincode] = useState(false);
 
   const clearSearch = () => {
     setQuery('');
@@ -208,8 +215,9 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
   }, [query]);
 
   const placePin = useCallback((lat: number, lng: number) => {
-    onChange({ latitude: lat, longitude: lng, geofenceRadius: radius });
-  }, [onChange, radius]);
+    setFromPincode(false);
+    onChange({ latitude: lat, longitude: lng, geofenceRadius: fromPincode ? DEFAULT_RADIUS : radius });
+  }, [onChange, radius, fromPincode]);
 
   // Supervisors already have the site open in the Maps app, so the share link is the
   // fastest route to a pin. Short links resolve on the backend — CORS hides the
@@ -254,6 +262,61 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
     }
   };
 
+  // A pin dropped or dragged by hand: fill whatever address fields are still empty.
+  const dropPin = (lat: number, lng: number) => {
+    placePin(lat, lng);
+    if (onAddress) reverseGeocode(lat, lng).then((a) => a && onAddress(a)).catch(() => {});
+  };
+
+  // No pin yet: an address the admin types is looked up first, for a tight pin. Otherwise
+  // the pin defaults to the pincode's centre with a radius covering the whole pincode, so
+  // anyone checking in inside that pincode counts as on site. The address the form opened
+  // with is never sent for an exact lookup; only its pincode is used.
+  const triedAddress = useRef(address?.trim() ?? '');
+  const triedPincode = useRef('');
+  useEffect(() => {
+    const q = address?.trim() ?? '';
+    const pin = pincode?.trim() ?? '';
+    const typed = q.length >= 8 && q !== triedAddress.current;
+    if (hasPin || (!typed && (pin === triedPincode.current || !/^\d{6}$/.test(pin)))) return;
+    const timer = setTimeout(async () => {
+      triedAddress.current = q;
+      triedPincode.current = pin;
+      try {
+        if (typed) {
+          const res = await fetch(
+            `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lang=en&lat=22.3511&lon=78.6677&bbox=${INDIA_BBOX}`,
+          ).catch(() => null);
+          const data = res ? await res.json().catch(() => null) : null;
+          const hit: PhotonFeature | undefined = (data?.features || []).find((f: PhotonFeature) => f.properties.country === 'India');
+          if (hit) {
+            const [lng, lat] = hit.geometry.coordinates;
+            setFromPincode(false);
+            onChange({ latitude: lat, longitude: lng, geofenceRadius: DEFAULT_RADIUS });
+            setFlyTarget({ lat, lng, key: Date.now() });
+            setUrlStatus({ kind: 'info', text: 'Pin dropped from the address. Drag it if the site is slightly off.' });
+            return;
+          }
+        }
+        const area = await lookupPincode(pin);
+        if (!area) {
+          if (typed) setUrlStatus({ kind: 'info', text: 'We could not find this address. Tap the site on the map to drop the pin.' });
+          return;
+        }
+        setFromPincode(true);
+        onChange({ latitude: area.lat, longitude: area.lng, geofenceRadius: area.radius });
+        setFlyTarget({ lat: area.lat, lng: area.lng, key: Date.now() });
+        setUrlStatus({
+          kind: 'info',
+          text: `Pin set from pincode ${pin}. Check-ins within ${(area.radius / 1000).toFixed(1)} km count as on site. Tap the exact spot for a tighter check.`,
+        });
+      } catch {
+        // Offline or rate limited: the admin can still drop the pin by hand.
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [address, pincode, hasPin, onChange]);
+
   const handleSelectResult = (f: PhotonFeature) => {
     const [lng, lat] = f.geometry.coordinates;
     placePin(lat, lng);
@@ -268,16 +331,22 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
         const m = markerRef.current;
         if (m) {
           const pos = m.getLatLng();
-          placePin(pos.lat, pos.lng);
+          dropPin(pos.lat, pos.lng);
         }
       },
     }),
-    [placePin],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [placePin, onAddress],
   );
 
   return (
     <div className="space-y-2">
-      <Label>Job Location (drag the pin to the exact site)</Label>
+      <Label>Job location (drag the pin to the exact site)</Label>
+      <p role="status" className={hasPin ? 'text-sm text-success' : 'text-sm text-warning'}>
+        {hasPin
+          ? `Pin set. Check-ins within ${radius >= 1000 ? `${(radius / 1000).toFixed(1)} km` : `${radius} m`} of it count as on site.`
+          : 'No pin yet. Installers can still check in, but we cannot tell if they are on site.'}
+      </p>
 
       {/* Paste a Google Maps share link — the pin comes straight off it */}
       <div className="relative">
@@ -370,7 +439,8 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
           center={hasPin ? [latitude as number, longitude as number] : DEFAULT_CENTER}
           zoom={hasPin ? PINNED_ZOOM : DEFAULT_ZOOM}
           style={{ height: '100%', width: '100%' }}
-          scrollWheelZoom
+          dragging={!L.Browser.mobile}
+          scrollWheelZoom={false}
         >
           <TileLayer
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -378,7 +448,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
           />
           <MapReady />
           <FlyTo target={flyTarget} />
-          <ClickToPlace onPlace={placePin} />
+          <ClickToPlace onPlace={dropPin} />
           {hasPin && (
             <>
               <Marker
@@ -417,7 +487,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
         <p className="text-xs text-muted-foreground self-end pb-2">
           {hasPin
             ? `Pinned at ${(latitude as number).toFixed(6)}, ${(longitude as number).toFixed(6)}`
-            : 'Click the map or search to drop a pin.'}
+            : 'Tap the map or search to drop a pin.'}
         </p>
       </div>
     </div>

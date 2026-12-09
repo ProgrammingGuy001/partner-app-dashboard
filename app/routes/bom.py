@@ -164,6 +164,9 @@ def download_repair_order(
         raise HTTPException(status_code=500, detail="Failed to generate repair order") from e
 
 
+OFFICE_SYSTEM_DOWN = "The office system is not answering. Try again in a minute."
+
+
 @router.get("/so-lookup/{sales_order}")
 def lookup_sales_order(
     sales_order: Annotated[str, Path(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")],
@@ -178,9 +181,14 @@ def lookup_sales_order(
         from app.services.odoo_service import OdooService
         details = OdooService.get_sales_order_details(sales_order)
         return details
+    except HTTPException as e:
+        logger.warning(f"[BOM SO Lookup Admin] Failed for {sales_order}: {e.detail}")
+        if e.status_code == 404:  # OdooService raises 404 only when the SO is genuinely missing
+            raise HTTPException(status_code=404, detail="No sales order with that number") from e
+        raise HTTPException(status_code=503, detail=OFFICE_SYSTEM_DOWN) from e
     except Exception as e:
         logger.warning(f"[BOM SO Lookup Admin] Failed for {sales_order}: {str(e)}")
-        raise HTTPException(status_code=404, detail="Sales order not found or Odoo unavailable") from e
+        raise HTTPException(status_code=503, detail=OFFICE_SYSTEM_DOWN) from e
 
 
 @router.get("/{sales_order}/{cabinet_position}", response_model=List[BOMItemResponse])

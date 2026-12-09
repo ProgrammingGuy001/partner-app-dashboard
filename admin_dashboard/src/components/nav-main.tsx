@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react"
 import { Link, useLocation } from "react-router-dom"
 
 import {
+  useSidebar,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -25,6 +26,7 @@ export function NavMain({
   groups: NavGroup[]
 }>) {
   const location = useLocation()
+  const { setOpenMobile } = useSidebar()
 
   const isActive = (url: string) => {
     if (url === '/dashboard') {
@@ -50,7 +52,7 @@ export function NavMain({
                     isActive={isActive(item.url)}
                     className="h-9 rounded-lg px-2.5 hover:bg-sidebar-accent/50 data-[active=true]:hover:bg-sidebar-accent [&>svg]:text-muted-foreground data-[active=true]:[&>svg]:text-sidebar-accent-foreground"
                   >
-                    <Link to={item.url} className="flex items-center gap-2.5">
+                    <Link to={item.url} onClick={() => setOpenMobile(false)} className="flex items-center gap-2.5">
                       {item.icon && <item.icon />}
                       <span>{item.title}</span>
                     </Link>

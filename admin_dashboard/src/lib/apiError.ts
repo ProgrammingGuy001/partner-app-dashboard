@@ -59,11 +59,16 @@ export const sanitizeErrorText = (
  * `error.message`: axios produces "Request failed with status code 500", which
  * tells the user nothing and the attacker something.
  */
-export const getApiErrorMessage = (error: unknown, fallback: string): string => {
+export const getApiErrorMessage = (
+  error: unknown,
+  fallback: string,
+  /** Endpoints whose 404 carries a deliberate message ("No sales order with that number"). */
+  preferServerDetail = false,
+): string => {
   const response = (error as ApiErrorShape | null | undefined)?.response;
   const status = response?.status;
   // Show actionable business validation without exposing server diagnostics.
-  if (status && [400, 409, 422].includes(status) && isSafeErrorText(response?.data?.detail)) {
+  if (status && ([400, 409, 422, 503].includes(status) || (preferServerDetail && status === 404)) && isSafeErrorText(response?.data?.detail)) {
     return response.data.detail.trim();
   }
   return (status && STATUS_MESSAGES[status]) || fallback;

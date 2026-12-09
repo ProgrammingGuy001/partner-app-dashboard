@@ -65,6 +65,14 @@ class GRNResponse(BaseModel):
         from_attributes = True
 
 
+class GRNSummary(BaseModel):
+    total: int
+    pending: int
+    checked: int
+    missing: int
+    not_sent: int
+
+
 class RepairOrderInfo(BaseModel):
     id: Optional[int] = None
     name: str

@@ -40,6 +40,17 @@ ok(
 ok(getApiErrorMessage(err(429, {}), 'Failed').startsWith('Too many attempts'), '429 gets rate-limit copy');
 ok(getApiErrorMessage(err(403, {}), 'Failed').includes("don't have permission"), '403 gets permission copy');
 
+// Endpoints that opt in show their own 404 text; everyone else keeps the generic copy.
+ok(
+  getApiErrorMessage(err(404, { detail: 'No sales order with that number' }), 'Failed', true) === 'No sales order with that number',
+  'opt-in 404 shows server detail',
+);
+ok(getApiErrorMessage(err(404, { detail: 'No sales order with that number' }), 'Failed').startsWith('That record'), 'default 404 unchanged');
+ok(
+  getApiErrorMessage(err(503, { detail: 'The office system is not answering. Try again in a minute.' }), 'Failed').startsWith('The office system'),
+  '503 detail passes through',
+);
+
 // axios "Request failed with status code 500" must never surface.
 ok(
   getApiErrorMessage({ message: 'Request failed with status code 500' }, 'Something went wrong') ===

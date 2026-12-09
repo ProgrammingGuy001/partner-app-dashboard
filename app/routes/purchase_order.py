@@ -215,7 +215,7 @@ def request_vendor_bill(
     status = OdooService.get_purchase_order_billing_status(request.odoo_purchase_order_id)
     if status["vendor_bill_id"]:
         raise HTTPException(status_code=409, detail="A vendor bill already exists for this Odoo purchase order")
-    if status["state"] not in {"purchase", "done"}:
+    if status["state"] != "purchase":
         raise HTTPException(status_code=409, detail="Confirm the RFQ as a purchase order in Odoo first")
     if status["invoice_status"] != "to invoice":
         raise HTTPException(status_code=409, detail="This Odoo purchase order has nothing available to bill")

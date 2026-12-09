@@ -15,6 +15,7 @@ from app.model.media_document import MediaDocument
 from app.model.attendance import DailyAttendance
 from app.model.job import Customer, Job
 from app.model.admin_attendance import AdminAttendance
+from app.model.roster import JobRosterEntry, SupervisorRosterEntry
 from app.services.attendance_export import build_attendance_workbook
 from app.services.s3_service import async_upload_file_to_s3, presigned_get_url
 from app.services.sunday_attendance import (
@@ -115,6 +116,37 @@ def _ip_completion_summary(
     ]
 
 
+def _roster_for_day(db: Session, ip_users: list[ip], supervisors: list[User], day: date) -> dict:
+    """Who is rostered on `day`, and to which job (customer name), so absence is only
+    ever counted for people who were actually expected."""
+    ip_by_id = {u.id: u for u in ip_users}
+    supervisor_by_id = {u.id: u for u in supervisors}
+    ip_rows = db.query(JobRosterEntry.ip_user_id, JobRosterEntry.job_id).filter(
+        JobRosterEntry.work_date == day, JobRosterEntry.ip_user_id.in_(list(ip_by_id))
+    ).distinct().all() if ip_by_id else []
+    sup_rows = db.query(SupervisorRosterEntry.supervisor_id, SupervisorRosterEntry.job_id).filter(
+        SupervisorRosterEntry.work_date == day, SupervisorRosterEntry.supervisor_id.in_(list(supervisor_by_id))
+    ).distinct().all() if supervisor_by_id else []
+    job_ids = {r.job_id for r in [*ip_rows, *sup_rows]}
+    names = {
+        row.id: row.name
+        for row in db.query(Job.id, Customer.name)
+        .outerjoin(Customer, Job.customer_id == Customer.id)
+        .filter(Job.id.in_(job_ids))
+        .all()
+    } if job_ids else {}
+    return {
+        "ips": [
+            {"ip_id": r.ip_user_id, "phone": ip_by_id[r.ip_user_id].phone_number, "job_id": r.job_id, "job_name": names.get(r.job_id)}
+            for r in ip_rows
+        ],
+        "supervisors": [
+            {"admin_id": r.supervisor_id, "job_id": r.job_id, "job_name": names.get(r.job_id)}
+            for r in sup_rows
+        ],
+    }
+
+
 def _admin_completion_summary(db: Session, admins: list[User]) -> list[dict]:
     admin_ids = [admin.id for admin in admins]
     attendance_by_admin: dict[int, list[datetime]] = {admin_id: [] for admin_id in admin_ids}
@@ -131,6 +163,7 @@ def _admin_completion_summary(db: Session, admins: list[User]) -> list[dict]:
         {
             "admin_id": admin.id,
             "admin_email": admin.email,
+            "admin_name": admin.name,
             **build_attendance_completion(admin.created_at, attendance_by_admin.get(admin.id, [])),
         }
         for admin in admins
@@ -524,6 +557,7 @@ def get_all_attendance(
         "skip": skip,
         "limit": limit,
         "completion_summary": _ip_completion_summary(db, visible_ips, window_start),
+        "rostered": _roster_for_day(db, visible_ips, [], date_from)["ips"] if date_from and date_from == date_to else None,
         "missing_reports": missing_reports,
         "records": [
             {
@@ -866,6 +900,7 @@ def get_all_admin_attendance(
         "skip": skip,
         "limit": limit,
         "completion_summary": _admin_completion_summary(db, admins),
+        "rostered": _roster_for_day(db, [], admins, date_from)["supervisors"] if date_from and date_from == date_to else None,
         "records": [
             _serialize_admin_attendance(
                 r, admin_emails.get(r.admin_id, f"admin#{r.admin_id}"), job_names

@@ -7,7 +7,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_user, get_fully_verified_user
+from app.api.deps import get_current_user, get_verified_user
 from app.database import get_db
 from app.model.sunday_work_request import SundayWorkRequest
 from app.model.user import User
@@ -60,7 +60,7 @@ def _scope_requests(db, user, query):
 def create_sunday_work_request(
     data: SundayWorkRequestCreate,
     db: Session = Depends(get_db),
-    current_user=Depends(get_fully_verified_user),
+    current_user=Depends(get_verified_user),
 ):
     if data.request_date.weekday() != 6:
         raise HTTPException(status_code=400, detail="request_date must be a Sunday")
@@ -87,7 +87,7 @@ def create_sunday_work_request(
 @ip_router.get("", response_model=List[SundayWorkRequestResponse])
 def list_my_sunday_work_requests(
     db: Session = Depends(get_db),
-    current_user=Depends(get_fully_verified_user),
+    current_user=Depends(get_verified_user),
 ):
     return (
         db.query(SundayWorkRequest)

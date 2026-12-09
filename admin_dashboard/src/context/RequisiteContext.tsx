@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { createContext, useContext, useReducer } from 'react';
+import React, { createContext, useContext, useEffect, useReducer } from 'react';
 import type { BucketItem, SOLookupDetails } from '@/api/bom';
 
 interface RequisiteState {
@@ -24,11 +24,28 @@ const initialState: RequisiteState = {
     bucket: [],
 };
 
+export const qtyMessage = (q?: number) => (q !== undefined && q > 0 ? '' : 'Type a number above 0');
+export const statusMessage = (item: BucketItem) => (item.component_status?.trim() ? '' : 'Choose damaged or missing');
+
+const STORAGE_KEY = 'requisite-draft';
+
+// Survive a refresh or back button; cleared when the order is sent (CLEAR).
+function loadDraft(): RequisiteState {
+    try {
+        const saved = sessionStorage.getItem(STORAGE_KEY);
+        return saved ? { ...initialState, ...JSON.parse(saved) } : initialState;
+    } catch {
+        return initialState;
+    }
+}
+
 function reducer(state: RequisiteState, action: Action): RequisiteState {
     switch (action.type) {
         case 'SET_SO':
             return {
                 ...state,
+                // A list picked for one sales order must never be sent under another.
+                bucket: action.salesOrder === state.salesOrder ? state.bucket : [],
                 salesOrder: action.salesOrder,
                 cabinetPosition: action.cabinetPosition,
                 soDetails: action.soDetails,
@@ -66,7 +83,12 @@ interface RequisiteContextValue {
 const RequisiteContext = createContext<RequisiteContextValue | null>(null);
 
 export function RequisiteProvider({ children }: { children: React.ReactNode }) {
-    const [state, dispatch] = useReducer(reducer, initialState);
+    const [state, dispatch] = useReducer(reducer, undefined, loadDraft);
+
+    useEffect(() => {
+        if (state.salesOrder || state.bucket.length) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        else sessionStorage.removeItem(STORAGE_KEY);
+    }, [state]);
 
     const value: RequisiteContextValue = {
         state,

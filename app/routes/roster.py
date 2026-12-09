@@ -11,7 +11,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_fully_verified_user
+from app.api.deps import get_verified_user
 from app.core.security import get_current_user
 from app.crud.job import sync_job_roster_defaults
 from app.database import get_db
@@ -72,18 +72,6 @@ def _job_query(db: Session, current_user: User):
     return query
 
 
-def _ip_query(db: Session, admin_id: int):
-    return (
-        db.query(ip)
-        .join(IPAdminAssignment)
-        .filter(
-            ip.is_id_verified.is_(True),
-            IPAdminAssignment.admin_id == admin_id,
-        )
-        .distinct()
-    )
-
-
 def _slot_payload(slot: RosterSlotSetting) -> dict:
     return {
         "slot_number": slot.slot_number,
@@ -107,6 +95,7 @@ def _job_payload(job: Job) -> dict:
         "slot_end": job.slot_end.isoformat(timespec="minutes")
         if job.slot_end
         else None,
+        "admin_assigned": job.admin_assigned,
         "assigned_ip_id": job.assigned_ip_id,
         "assigned_ip_name": (
             " ".join(
@@ -292,7 +281,17 @@ def get_admin_roster(
         )
     )
     jobs = jobs_query.all()
-    mapped_ips = _ip_query(db, selected_admin_id).all() if selected_admin_id else []
+    # Each installer carries the supervisors they are mapped to, so the screen can offer
+    # every job exactly the people its supervisor may roster, even with "All supervisors".
+    scope = [selected_admin_id] if selected_admin_id else [item.id for item in supervisors]
+    mapped_ips: dict[int, tuple[ip, list[int]]] = {}
+    for ip_user, mapped_admin in (
+        db.query(ip, IPAdminAssignment.admin_id)
+        .join(IPAdminAssignment)
+        .filter(ip.is_id_verified.is_(True), IPAdminAssignment.admin_id.in_(scope or [-1]))
+        .order_by(ip.first_name, ip.last_name, ip.id)
+    ):
+        mapped_ips.setdefault(ip_user.id, (ip_user, []))[1].append(mapped_admin)
 
     entries = (
         db.query(JobRosterEntry)
@@ -339,7 +338,10 @@ def get_admin_roster(
             )
         ],
         "jobs": [_job_payload(job) for job in roster_jobs],
-        "ips": [_ip_payload(ip_user) for ip_user in mapped_ips],
+        "ips": [
+            {**_ip_payload(ip_user), "admin_ids": sorted(set(admin_ids))}
+            for ip_user, admin_ids in mapped_ips.values()
+        ],
         "entries": _serialize_entries(db, entries),
     }
 
@@ -725,7 +727,7 @@ def update_roster_slot(
 def get_my_roster(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
-    current_user: ip = Depends(get_fully_verified_user),
+    current_user: ip = Depends(get_verified_user),
     db: Session = Depends(get_db),
 ):
     start, end = _date_range(date_from, date_to)

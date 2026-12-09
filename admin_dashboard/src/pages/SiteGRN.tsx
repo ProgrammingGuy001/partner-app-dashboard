@@ -1,18 +1,18 @@
-import React, { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Package, Plus, Search, AlertTriangle, CheckCircle2,
   Clock, ChevronDown, ChevronUp, RefreshCw
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { grnAPI, type GRN } from '@/api/services';
+import { grnAPI, type GRN, type GRNState } from '@/api/services';
 import CreateGRNModal from '@/components/CreateGRNModal';
 import { PageHeader } from '@/components/PageHeader';
+import { StatCard } from '@/components/StatCard';
 import { StatusBadge as BaseStatusBadge } from '@/components/StatusBadge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -41,7 +41,7 @@ const StatusBadge = ({ status, hasMissing }: { status: string; hasMissing: boole
   }
   return (
     <BaseStatusBadge status="warning" className="gap-1">
-      <Clock className="h-3 w-3" /> Waiting
+      <Clock className="h-3 w-3" /> Not checked yet
     </BaseStatusBadge>
   );
 };
@@ -99,6 +99,11 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
               <span className="font-mono text-xs text-muted-foreground tabular-nums">{grn.odoo_picking_name}</span>
             )}
             <StatusBadge status={grn.status} hasMissing={grn.has_missing} />
+            {grn.odoo_sync_error && (
+              <BaseStatusBadge status="danger" className="gap-1">
+                <RefreshCw className="h-3 w-3" /> Not sent
+              </BaseStatusBadge>
+            )}
           </div>
           <p className="text-xs text-muted-foreground mt-0.5">
             Receiver: <span className="font-medium">{assigneeName}</span>
@@ -106,12 +111,6 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
             {grn.packages.length} package{grn.packages.length !== 1 ? 's' : ''}
             {' · '}
             {new Date(grn.created_at).toLocaleDateString()}
-            {grn.job && (
-              <>
-                {' · Job: '}
-                <span className="font-medium">{grn.job.name || `#${grn.job.id}`}</span>
-              </>
-            )}
           </p>
         </div>
         {expanded ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
@@ -119,7 +118,7 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
 
       {expanded && (
         <div className="border-t bg-muted/20 p-4">
-          <p className="text-sm font-medium mb-2">Tick each package that arrived</p>
+          <p className="text-sm font-medium mb-2">{grn.status === 'pending' ? 'Tick each package that arrived' : 'Packages on this delivery'}</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {grn.packages.map(pkg => {
               const isReceived = received[pkg.id] ?? pkg.is_received;
@@ -160,6 +159,7 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
             <div className="mt-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
               <p className="font-semibold">This delivery did not reach the office system</p>
               <p className="mt-1 break-words">{sanitizeErrorText(grn.odoo_sync_error)}</p>
+              <p className="mt-1 font-mono tabular-nums">Record ID: GRN #{grn.id}</p>
               <Button
                 type="button"
                 variant="outline"
@@ -198,63 +198,46 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
 
 type GRNGroup = {
   key: string;
-  assigneeName: string;
-  contact: string;
+  title: string;
   grns: GRN[];
-  latestMs: number;
 };
 
 const getAssignee = (grn: GRN) => grn.ip_user ? {
-  key: `ip:${grn.ip_user.id}`,
   name: `${grn.ip_user.first_name ?? ''} ${grn.ip_user.last_name ?? ''}`.trim() || grn.ip_user.phone_number,
-  contact: grn.ip_user.phone_number,
 } : {
-  key: `admin:${grn.created_by_admin_id}`,
   name: grn.created_by?.name || grn.created_by?.email || `Supervisor #${grn.created_by_admin_id}`,
-  contact: 'Office team',
 };
 
-const groupGRNsByAssignee = (grns: GRN[]) => {
+// List order is newest first, so each job's group appears where its newest delivery is.
+const groupGRNsByJob = (grns: GRN[]) => {
   const groups = new Map<string, GRNGroup>();
   for (const grn of grns) {
-    const assignee = getAssignee(grn);
-    const key = assignee.key;
-    const createdMs = new Date(grn.created_at).getTime();
-    const group = groups.get(key);
-    if (group) {
-      group.grns.push(grn);
-      group.latestMs = Math.max(group.latestMs, createdMs);
-      continue;
-    }
-    groups.set(key, {
+    const key = grn.job_id ? `job:${grn.job_id}` : 'none';
+    const group = groups.get(key) ?? {
       key,
-      assigneeName: assignee.name,
-      contact: assignee.contact,
-      grns: [grn],
-      latestMs: createdMs,
-    });
+      title: grn.job_id ? `${grn.job?.name || 'Job'} · #${grn.job_id}` : 'Not linked to a job',
+      grns: [],
+    };
+    group.grns.push(grn);
+    groups.set(key, group);
   }
-  return [...groups.values()].sort((a, b) => b.latestMs - a.latestMs);
+  return [...groups.values()];
 };
 
-const GRNAssigneeGroup = ({ group }: { group: GRNGroup }) => {
+const GRNJobGroup = ({ group }: { group: GRNGroup }) => {
   const pendingCount = group.grns.filter(g => g.status === 'pending').length;
   const missingCount = group.grns.filter(g => g.has_missing).length;
-  const packageCount = group.grns.reduce((sum, g) => sum + g.packages.length, 0);
+  const unsentCount = group.grns.filter(g => g.odoo_sync_error).length;
 
   return (
     <div className="rounded-lg border border-border overflow-hidden">
       <div className="flex items-center justify-between gap-3 flex-wrap bg-muted/30 px-4 py-3">
-        <div className="min-w-0">
-          <p className="font-semibold text-sm truncate">{group.assigneeName}</p>
-          <p className="text-xs text-muted-foreground">
-            {group.contact} · {packageCount} package{packageCount !== 1 ? 's' : ''}
-          </p>
-        </div>
+        <p className="font-semibold text-sm truncate">{group.title}</p>
         <div className="flex items-center gap-2 flex-wrap">
           <Badge variant="outline">{group.grns.length} deliver{group.grns.length !== 1 ? 'ies' : 'y'}</Badge>
-          {pendingCount > 0 && <Badge variant="secondary">{pendingCount} waiting</Badge>}
+          {pendingCount > 0 && <Badge variant="secondary">{pendingCount} not checked yet</Badge>}
           {missingCount > 0 && <Badge variant="destructive">{missingCount} with missing packages</Badge>}
+          {unsentCount > 0 && <Badge variant="destructive">{unsentCount} not sent</Badge>}
         </div>
       </div>
       <div className="space-y-3 p-3 bg-background">
@@ -264,32 +247,45 @@ const GRNAssigneeGroup = ({ group }: { group: GRNGroup }) => {
   );
 };
 
+const PAGE_SIZE = 50;
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 const SiteGRN: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [state, setState] = useState<GRNState | undefined>();
 
-  const { data: grns = [], isLoading, isError, refetch } = useQuery<GRN[]>({
-    queryKey: ['site-grn'],
-    queryFn: () => grnAPI.list(),
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const summary = useQuery({
+    queryKey: ['site-grn', 'summary'],
+    queryFn: () => grnAPI.summary(),
     refetchInterval: 30000,
   });
+  const list = useInfiniteQuery({
+    queryKey: ['site-grn', 'list', state ?? 'all', query],
+    queryFn: ({ pageParam }) => grnAPI.list(PAGE_SIZE, pageParam, undefined, state, query),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => (last.length === PAGE_SIZE ? pages.length * PAGE_SIZE : undefined),
+    refetchInterval: 30000,
+  });
+  const { isLoading, isError, refetch } = list;
+  const grns = useMemo(() => list.data?.pages.flat() ?? [], [list.data]);
+  const grouped = useMemo(() => groupGRNsByJob(grns), [grns]);
+  const counts = summary.data;
 
-  const filtered = grns.filter(g =>
-    g.source_document.toLowerCase().includes(search.toLowerCase()) ||
-    (g.odoo_picking_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (g.ip_user?.first_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (g.ip_user?.last_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (g.ip_user?.phone_number ?? '').includes(search) ||
-    (g.job?.name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (g.created_by?.name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-    (g.created_by?.email ?? '').toLowerCase().includes(search.toLowerCase())
-  );
-  const grouped = groupGRNsByAssignee(filtered);
-
-  const missingCount = grns.filter(g => g.has_missing).length;
+  const tiles: { label: string; key: GRNState | undefined; value: number | undefined }[] = [
+    { label: 'All deliveries', key: undefined, value: counts?.total },
+    { label: 'Not checked yet', key: 'pending', value: counts?.pending },
+    { label: 'Checked', key: 'checked', value: counts?.checked },
+    { label: 'With missing packages', key: 'missing', value: counts?.missing },
+    { label: 'Not sent to the office system', key: 'not_sent', value: counts?.not_sent },
+  ];
 
   return (
     <div className="space-y-6">
@@ -303,20 +299,24 @@ const SiteGRN: React.FC = () => {
         }
       />
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        {[
-          { label: 'All deliveries', value: grns.length, color: 'text-foreground' },
-          { label: 'Waiting', value: grns.filter(g => g.status === 'pending').length, color: 'text-warning' },
-          { label: 'Checked', value: grns.filter(g => g.status === 'submitted').length, color: 'text-success' },
-          { label: 'With missing packages', value: missingCount, color: 'text-destructive' },
-        ].map(s => (
-          <Card key={s.label}>
-            <CardContent className="p-4">
-              <p className="text-xs text-muted-foreground">{s.label}</p>
-              <p className={`font-mono text-2xl font-bold tabular-nums ${s.color}`}>{s.value}</p>
-            </CardContent>
-          </Card>
+      {/* Stats: each tile filters the list below */}
+      {summary.isError && (
+        <div role="alert" className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between">
+          <span>The totals could not be loaded. The list below is still shown.</span>
+          <Button variant="outline" size="sm" onClick={() => void summary.refetch()}>Try again</Button>
+        </div>
+      )}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {tiles.map(t => (
+          <button
+            key={t.label}
+            type="button"
+            aria-pressed={state === t.key}
+            onClick={() => setState(state === t.key ? undefined : t.key)}
+            className={`rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${state === t.key ? 'ring-2 ring-primary' : ''}`}
+          >
+            <StatCard title={t.label} value={t.value ?? '-'} loading={summary.isLoading} />
+          </button>
         ))}
       </div>
 
@@ -341,14 +341,21 @@ const SiteGRN: React.FC = () => {
       )}
       {isLoading ? (
         <div className="flex justify-center py-12 text-muted-foreground">Loading deliveries...</div>
-      ) : filtered.length === 0 ? (
+      ) : grns.length === 0 ? (
         <div className="flex flex-col items-center py-16 text-muted-foreground gap-2">
           <Package className="h-12 w-12 opacity-30" />
-          <p>{search ? 'No deliveries match your search. Check the spelling or clear the search.' : 'No deliveries yet. Press "Add a delivery" to start.'}</p>
+          <p>{search || state ? 'No deliveries match. Check the spelling, or clear the search and the tile you chose.' : 'No deliveries yet. Press "Add a delivery" to start.'}</p>
         </div>
       ) : (
         <div className="space-y-3">
-          {grouped.map(group => <GRNAssigneeGroup key={group.key} group={group} />)}
+          {grouped.map(group => <GRNJobGroup key={group.key} group={group} />)}
+          {list.hasNextPage && (
+            <div className="flex justify-center">
+              <Button variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
+                {list.isFetchingNextPage ? 'Loading...' : 'Load more'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

@@ -301,3 +301,23 @@ if __name__ == "__main__":
     test_repair_order_notes_escape_user_text()
     test_repair_order_create_payload_has_part_lines()
     test_failed_sales_order_lookup_does_not_save_requisite()
+
+
+def _lookup_status(side_effect):
+    from app.routes.bom import lookup_sales_order
+
+    with (
+        patch("app.routes.bom.require_sales_order"),
+        patch.object(OdooService, "get_sales_order_details", side_effect=side_effect),
+    ):
+        try:
+            lookup_sales_order("S1", db=MagicMock(), current_user=MagicMock())
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+    raise AssertionError("lookup did not fail")
+
+
+def test_so_lookup_missing_is_404_but_odoo_trouble_is_503():
+    assert _lookup_status(HTTPException(404, "x")) == (404, "No sales order with that number")
+    assert _lookup_status(HTTPException(500, "x"))[0] == 503
+    assert _lookup_status(TimeoutError("slow"))[0] == 503

@@ -37,7 +37,7 @@ const Dev = React.lazy(() => import('@/pages/Dev'));
 
 // Loading Fallback
 const PageLoader = () => (
-  <div className="flex h-screen w-full items-center justify-center">
+  <div className="flex h-dvh w-full items-center justify-center">
     <Loader2 className="h-8 w-8 animate-spin text-primary" />
   </div>
 );
@@ -54,7 +54,7 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 
   if (isLoading) {
     return (
-      <div className="flex h-screen w-full items-center justify-center">
+      <div className="flex h-dvh w-full items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
     );
@@ -67,7 +67,7 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 
   if (error || !user) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 p-6" role="alert">
+      <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center gap-4 p-6" role="alert">
         <h1 className="text-xl font-semibold">Could not connect</h1>
         <p className="text-muted-foreground">Check your internet connection, then try again. Your work has not been submitted again.</p>
         <Button onClick={() => void refetch()} disabled={isFetching}>
@@ -86,7 +86,7 @@ const DashboardLayout = () => {
       <SidebarProvider>
         <AppSidebar />
         <SidebarInset>
-          <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b bg-background px-3 sm:px-6">
+          <header className="sticky top-0 z-10 flex min-h-14 shrink-0 items-center gap-2 border-b bg-background px-3 pt-[env(safe-area-inset-top)] sm:px-6">
             <SidebarTrigger className="-ml-1 size-9" />
             <Separator orientation="vertical" className="mr-2 hidden h-4 sm:block" />
             <div className="hidden min-w-0 flex-1 sm:block">

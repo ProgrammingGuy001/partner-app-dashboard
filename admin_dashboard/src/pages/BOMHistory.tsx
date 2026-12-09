@@ -129,6 +129,7 @@ const BOMHistory: React.FC = () => {
     };
 
     const statusLabel = (item: SODetail) => {
+        if (item.odoo_sync_status === 'failed') return 'Not sent to the office system';
         const raw = item.odoo_repair_order_state || item.status;
         const labels: Record<string, string> = { pending: 'Waiting', completed: 'Done', draft: 'New', done: 'Done', cancel: 'Cancelled' };
         return labels[raw] || raw.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
@@ -227,6 +228,7 @@ const BOMHistory: React.FC = () => {
                             <TableHeader className="bg-muted/60">
                                 <TableRow>
                                     <TableHead>Order</TableHead>
+                                    <TableHead>Customer / job</TableHead>
                                     <TableHead>Site contact</TableHead>
                                     <TableHead>Date</TableHead>
                                     <TableHead className="text-right">Items</TableHead>
@@ -237,7 +239,7 @@ const BOMHistory: React.FC = () => {
                             <TableBody>
                                 {isLoading ? (
                                     <TableRow>
-                                        <TableCell colSpan={6} className="text-center h-24">
+                                        <TableCell colSpan={7} className="text-center h-24">
                                             <div className="flex justify-center items-center">
                                                 <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                                             </div>
@@ -245,7 +247,7 @@ const BOMHistory: React.FC = () => {
                                     </TableRow>
                                 ) : !visible?.length ? (
                                     <TableRow>
-                                        <TableCell colSpan={6} className="text-center h-24 text-muted-foreground">
+                                        <TableCell colSpan={7} className="text-center h-24 text-muted-foreground">
                                             {emptyText}
                                         </TableCell>
                                     </TableRow>
@@ -258,6 +260,10 @@ const BOMHistory: React.FC = () => {
                                                     <div className="text-xs font-normal text-muted-foreground">Sales order: {item.sales_order}</div>
                                                 )}
                                             </TableCell>
+                                            <TableCell>
+                                                <div>{item.customer_name || '-'}</div>
+                                                {item.project_name && <div className="text-xs text-muted-foreground">{item.project_name}</div>}
+                                            </TableCell>
                                             <TableCell>{item.sr_poc || '-'}</TableCell>
                                             <TableCell>{new Date(item.created_date).toLocaleDateString()}</TableCell>
                                             <TableCell className="text-right">
@@ -267,14 +273,9 @@ const BOMHistory: React.FC = () => {
                                                 </Badge>
                                             </TableCell>
                                             <TableCell>
-                                                <div className="flex flex-col items-start gap-1">
-                                                    <StatusBadge status={getStatusVariant(item.odoo_repair_order_state || item.status)}>
-                                                        {statusLabel(item)}
-                                                    </StatusBadge>
-                                                    {item.odoo_sync_status === 'failed' && (
-                                                        <StatusBadge status="danger">Not sent to the office system</StatusBadge>
-                                                    )}
-                                                </div>
+                                                <StatusBadge status={item.odoo_sync_status === 'failed' ? 'danger' : getStatusVariant(item.odoo_repair_order_state || item.status)}>
+                                                    {statusLabel(item)}
+                                                </StatusBadge>
                                             </TableCell>
                                             <TableCell className="text-right">
                                                 <div className="flex items-center justify-end gap-2">
@@ -337,7 +338,7 @@ const BOMHistory: React.FC = () => {
                                 </div>
                                 <div>
                                     <span className="text-muted-foreground">Status</span>
-                                    <p><StatusBadge status={getStatusVariant(selectedSO.odoo_repair_order_state || selectedSO.status)}>{statusLabel(selectedSO)}</StatusBadge></p>
+                                    <p><StatusBadge status={selectedSO.odoo_sync_status === 'failed' ? 'danger' : getStatusVariant(selectedSO.odoo_repair_order_state || selectedSO.status)}>{statusLabel(selectedSO)}</StatusBadge></p>
                                 </div>
                                 <div>
                                     <span className="text-muted-foreground">Sent on</span>
@@ -546,11 +547,14 @@ const BOMMobileCard: React.FC<{
                 {(item.odoo_repair_order_name || item.repair_reference) && (
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">Sales order: <span className="font-mono tabular-nums">{item.sales_order}</span></p>
                 )}
+                {(item.customer_name || item.project_name) && (
+                    <p className="mt-1 truncate text-xs font-medium">{[item.customer_name, item.project_name].filter(Boolean).join(' · ')}</p>
+                )}
                 <p className="mt-1 text-xs text-muted-foreground">
                     {new Date(item.created_date).toLocaleDateString()} · {item.sr_poc || 'No site contact'}
                 </p>
             </div>
-            <StatusBadge status={getStatusVariant(item.odoo_repair_order_state || item.status)} className="shrink-0">
+            <StatusBadge status={item.odoo_sync_status === 'failed' ? 'danger' : getStatusVariant(item.odoo_repair_order_state || item.status)} className="shrink-0">
                 {statusLabel}
             </StatusBadge>
         </div>

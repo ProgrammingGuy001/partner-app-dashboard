@@ -244,7 +244,8 @@ export default function Mappings() {
         </CardHeader>
         <CardContent>
           <div className="rounded-lg border">
-            <Table>
+            {/* On phones each row stacks into a card: job type, checklists, then Save. */}
+            <Table className="max-md:block max-md:[&_tbody]:block max-md:[&_td]:block max-md:[&_thead]:hidden max-md:[&_tr]:flex max-md:[&_tr]:flex-col">
               <TableHeader className="bg-muted/60">
                 <TableRow>
                   <TableHead>Job type</TableHead>
@@ -263,7 +264,7 @@ export default function Mappings() {
                       <TableCell>
                         {user?.is_superadmin ? <div className="space-y-2"><DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="outline" className="min-w-52 justify-between font-normal">
+                            <Button variant="outline" className="w-full justify-between font-normal md:w-auto md:min-w-52">
                               <span>{selected.length ? `${selected.length} checklist${selected.length === 1 ? "" : "s"}` : "Choose checklists"}</span>
                               <ChevronDown className="size-4 opacity-60" />
                             </Button>
@@ -287,7 +288,7 @@ export default function Mappings() {
                           <div className="flex flex-wrap gap-1.5">{selectedChecklists.map((checklist) => <Badge key={checklist.id} variant="secondary" className="font-normal">{checklist.name}</Badge>)}</div>
                         ) : <span className="text-sm text-destructive">None chosen yet</span>}
                       </TableCell>
-                      {user?.is_superadmin ? <TableCell className="text-right">
+                      {user?.is_superadmin ? <TableCell className="md:text-right">
                         {selected.length && !dirty ? (
                           <span className="inline-flex items-center gap-1 text-xs text-success"><CheckCircle2 className="size-4" />Saved</span>
                         ) : (

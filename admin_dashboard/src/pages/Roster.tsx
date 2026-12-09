@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { closestCenter, DndContext, DragOverlay, type DragEndEvent, useDraggable, useDroppable } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Clock3, Download, GripVertical, Trash2, Users } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock3, Download, GripVertical, Plus, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { authAPI, rosterAPI, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
-import { Badge } from "@/components/ui/badge";
 import { StatusBadge, type Status } from "@/components/StatusBadge";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -18,6 +18,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { jobStatusMeta } from "@/lib/jobStatus";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 const toIso = (value: Date) => {
   const year = value.getFullYear();
@@ -59,6 +61,14 @@ const ROSTER_STATUS_LABEL: Record<string, string> = {
 };
 const activeJobStatuses = new Set(["created", "in_progress", "paused"]);
 type DragItem = { kind: "ip" | "supervisor"; id: number; name: string; sub: string };
+type Installer = { id: number; name: string; phone_number: string };
+
+// Supervisors without a saved name come back as an email address; show the part before the @.
+const personName = (value?: string | null) => (value ? (value.includes("@") ? value.split("@")[0] : value) : "");
+const shortName = (value: string) => {
+  const [first, ...rest] = value.trim().split(/\s+/);
+  return rest.length ? `${first} ${rest[rest.length - 1][0]}.` : first;
+};
 
 function DraggablePerson({ item }: { item: DragItem }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: `${item.kind}-${item.id}`, data: item });
@@ -67,30 +77,50 @@ function DraggablePerson({ item }: { item: DragItem }) {
       ref={setNodeRef}
       {...listeners}
       {...attributes}
-      aria-label={`Drag ${item.name} onto a slot`}
-      className={`flex touch-none items-center gap-2 rounded-md border bg-background p-3 text-left transition-[border-color,opacity] ease-out hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isDragging ? "cursor-grabbing opacity-40" : "cursor-grab"}`}
+      aria-label={`Drag ${item.name} onto a day`}
+      className={`flex touch-none items-center gap-1 rounded-full border bg-background px-2 py-1 text-xs transition-[border-color,opacity] ease-out hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isDragging ? "cursor-grabbing opacity-40" : "cursor-grab"}`}
     >
-      <GripVertical className="size-4 shrink-0 text-muted-foreground" />
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium">{item.name}</p>
-        <p className="truncate text-xs text-muted-foreground">{item.sub}</p>
-      </div>
+      <GripVertical className="size-3 shrink-0 text-muted-foreground" />
+      <span className="truncate font-medium">{item.name}</span>
+      {item.kind === "supervisor" ? <span className="text-muted-foreground">(supervisor)</span> : null}
     </div>
   );
 }
 
+function InstallerMenu({ ips, emptyHint, onPick, onRemove, children }: { ips: Installer[]; emptyHint: string; onPick: (ipId: number) => void; onRemove?: () => void; children: ReactNode }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+        {ips.length ? (
+          ips.map((ipUser) => <DropdownMenuItem key={ipUser.id} onSelect={() => onPick(ipUser.id)}>{ipUser.name}</DropdownMenuItem>)
+        ) : (
+          <div className="max-w-56 space-y-1 p-2 text-sm">
+            <p className="text-muted-foreground">{emptyHint}</p>
+            <Link to="/dashboard/mappings" className="font-medium text-primary underline-offset-4 hover:underline">Open Who works where</Link>
+          </div>
+        )}
+        {onRemove ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove from this day</DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const CHIP_TONE: Record<Status, string> = {
+  success: "border-success/30 bg-success/10 text-success",
+  warning: "border-warning/30 bg-warning/10 text-warning",
+  danger: "border-destructive/30 bg-destructive/10 text-destructive",
+  info: "border-info/30 bg-info/10 text-info",
+  neutral: "border-border bg-muted text-muted-foreground",
+};
+
 function RosterSlot({
-  job,
-  day,
-  slot,
-  entry,
-  visit,
-  disabled,
-  removing,
-  ips,
-  onAssign,
-  onRemove,
-  onRemoveVisit,
+  job, day, slot, entry, visit, disabled, removing, ips, emptyHint, phone = false, onAssign, onRemove, onRemoveVisit,
 }: {
   job: RosterJob;
   day: string;
@@ -99,63 +129,70 @@ function RosterSlot({
   visit?: { id: number; name: string };
   disabled: boolean;
   removing: boolean;
-  ips: { id: number; name: string; phone_number: string }[];
+  ips: Installer[];
+  emptyHint: string;
+  /** Phone layout: taller tap targets and visible hours. Drag and drop stays desktop-only. */
+  phone?: boolean;
   onAssign: (ipId: number, jobId: number, day: string, slotNumber: number, entryId?: number) => void;
   onRemove: (entry: RosterEntry) => void;
   onRemoveVisit: (id: number) => void;
 }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const { setNodeRef, isOver } = useDroppable({
-    id: `job-${job.id}-${day}-${slot.slot_number}`,
+    id: `${phone ? "phone-" : ""}job-${job.id}-${day}-${slot.slot_number}`,
     data: { jobId: job.id, jobName: job.name, day, slotNumber: slot.slot_number, entryId: entry?.id },
-    disabled,
+    disabled: disabled || phone,
   });
+  const hours = entry ? `${entry.slot_start}–${entry.slot_end}` : `${slot.start_time}–${slot.end_time}`;
+  const chipBase = phone
+    ? "flex min-h-11 w-full items-center gap-2 rounded-md border px-3 text-sm transition-[border-color,background-color] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    : "flex h-6 w-full items-center gap-1 truncate rounded-md border px-1.5 text-xs transition-[border-color,background-color] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  const statusText = entry ? ROSTER_STATUS_LABEL[entry.status] || entry.status : "";
+  const phoneName = entry && phone ? <><span className="min-w-0 flex-1 truncate text-left font-medium">{entry.ip.name}</span><span className="shrink-0 text-xs">{statusText}</span></> : null;
+  const dropRing = isOver ? " border-primary bg-primary/10" : "";
   return (
-    <div
-      ref={setNodeRef}
-      className={`min-h-24 rounded-md border p-2 transition-[border-color,background-color] ease-out ${isOver ? "border-primary bg-primary/10" : entry ? "bg-background" : disabled ? "border-transparent bg-muted/30" : "border-dashed bg-background/60"}`}
-    >
-      <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
-        <span className="font-medium">Slot {slot.slot_number}</span>
-        <span>{entry ? `${entry.slot_start}–${entry.slot_end}` : `${slot.start_time}–${slot.end_time}`}</span>
-      </div>
+    <div ref={setNodeRef} className={phone ? "flex items-start gap-3" : undefined}>
+      {phone ? <p className="w-24 shrink-0 pt-3 text-xs tabular-nums text-muted-foreground">{hours}</p> : null}
+      <div className={phone ? "min-w-0 flex-1 space-y-1" : "space-y-0.5"}>
+      {phone && disabled && !entry ? <p className="pt-3 text-sm text-muted-foreground">No work this day</p> : null}
       {entry ? (
-        <div className="space-y-2 border-l-2 border-primary pl-2">
-          <div>
-            <p className="line-clamp-2 font-medium">{entry.ip.name}</p>
-            <p className={`mt-0.5 flex items-center gap-1 text-xs ${isOver ? "font-semibold text-primary" : "text-muted-foreground"}`}>
-              <ArrowLeftRight className="size-3" /> {isOver ? "Release to swap" : entry.is_job_default ? "Job's usual installer" : "Chosen for this day"}
-            </p>
-          </div>
-          {!disabled ? <InstallerPicker ips={ips} placeholder="Change installer" onPick={(ipId) => onAssign(ipId, job.id, day, slot.slot_number, entry.id)} /> : null}
-          <div className="flex items-center justify-between gap-1">
-            <StatusBadge status={ROSTER_STATUS_TONE[entry.status] || "neutral"} className="text-xs">{ROSTER_STATUS_LABEL[entry.status] || entry.status.replaceAll("_", " ")}</StatusBadge>
-            <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove ${entry.ip.name}`} onClick={() => setConfirmRemove(true)} disabled={removing}><Trash2 className="size-3.5" /></Button>
-          </div>
-        </div>
-      ) : (
         disabled ? (
-          <div className="flex min-h-12 items-center justify-center rounded text-xs text-muted-foreground">Unavailable</div>
-        ) : (
-          <div className="space-y-1">
-            <InstallerPicker ips={ips} placeholder={isOver ? "Release to assign" : "Choose installer"} onPick={(ipId) => onAssign(ipId, job.id, day, slot.slot_number)} />
-            <p className="text-center text-xs text-muted-foreground">or drag a name here</p>
+          <div title={`${entry.ip.name} · ${hours} · ${ROSTER_STATUS_LABEL[entry.status] || entry.status}`} className={`${chipBase} ${CHIP_TONE[ROSTER_STATUS_TONE[entry.status] || "neutral"]}`}>
+            {phoneName || <span className="truncate">{shortName(entry.ip.name)}</span>}
           </div>
+        ) : (
+          <InstallerMenu ips={ips} emptyHint={emptyHint} onPick={(ipId) => onAssign(ipId, job.id, day, slot.slot_number, entry.id)} onRemove={phone ? () => setConfirmRemove(true) : undefined}>
+            <button type="button" title={`${entry.ip.name} · ${hours} · ${ROSTER_STATUS_LABEL[entry.status] || entry.status}. ${phone ? "Tap" : "Click"} to change.`} className={`${chipBase} ${CHIP_TONE[ROSTER_STATUS_TONE[entry.status] || "neutral"]}${dropRing}`}>
+              {phoneName || <span className="truncate">{shortName(entry.ip.name)}</span>}
+            </button>
+          </InstallerMenu>
         )
+      ) : disabled ? null : (
+        <InstallerMenu ips={ips} emptyHint={emptyHint} onPick={(ipId) => onAssign(ipId, job.id, day, slot.slot_number)}>
+          <button type="button" aria-label={`Choose installer for ${job.name}, ${formatDay(day)}, ${hours}`} title={`Choose installer · ${hours}`} className={`${chipBase} justify-center border-dashed text-muted-foreground hover:border-primary/50 hover:text-primary${dropRing}`}>
+            <Plus className={phone ? "size-4" : "size-3"} />
+            {phone ? "Choose installer" : null}
+          </button>
+        </InstallerMenu>
       )}
+      {entry && !disabled && !phone ? (
+        <div className="flex">
+          <button type="button" className="text-xs text-muted-foreground underline-offset-4 hover:text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={removing} onClick={() => setConfirmRemove(true)} aria-label={`Remove ${entry.ip.name}`}>Remove</button>
+        </div>
+      ) : null}
       {visit ? (
-        <div className="mt-2 flex items-center justify-between gap-1 border-t pt-1 text-xs">
-          <span className="truncate">Supervisor: {visit.name}</span>
-          <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove supervisor ${visit.name}`} onClick={() => onRemoveVisit(visit.id)} disabled={removing || day < todayIst()}><Trash2 className="size-3.5" /></Button>
+        <div className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
+          <span className={phone ? "min-w-0 flex-1 text-sm" : "truncate"} title={`Supervisor visit: ${visit.name}`}>Supervisor visit: {phone ? visit.name : shortName(visit.name)}</span>
+          <Button variant="ghost" size="icon" className={phone ? undefined : "size-5"} aria-label={`Remove supervisor ${visit.name}`} onClick={() => onRemoveVisit(visit.id)} disabled={removing || day < todayIst()}><Trash2 className={phone ? "size-4" : "size-3"} /></Button>
         </div>
       ) : null}
       {entry ? (
         <AlertDialog open={confirmRemove} onOpenChange={setConfirmRemove}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Remove {entry.ip.name} from this slot?</AlertDialogTitle>
+              <AlertDialogTitle>Remove {entry.ip.name} from this day?</AlertDialogTitle>
               <AlertDialogDescription>
-                {entry.ip.name} will no longer be scheduled for {job.name} on {formatDay(day)}, slot {slot.slot_number}. You can assign someone else afterwards.
+                {entry.ip.name} will no longer be scheduled for {job.name} on {formatDay(day)} ({hours}). You can choose someone else afterwards.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -165,18 +202,8 @@ function RosterSlot({
           </AlertDialogContent>
         </AlertDialog>
       ) : null}
+      </div>
     </div>
-  );
-}
-
-function InstallerPicker({ ips, placeholder, onPick }: { ips: { id: number; name: string; phone_number: string }[]; placeholder: string; onPick: (ipId: number) => void }) {
-  return (
-    <Select value="" onValueChange={(value) => onPick(Number(value))}>
-      <SelectTrigger size="sm" className="w-full" aria-label={placeholder}><SelectValue placeholder={placeholder} /></SelectTrigger>
-      <SelectContent>
-        {ips.length ? ips.map((ipUser) => <SelectItem key={ipUser.id} value={String(ipUser.id)}>{ipUser.name}</SelectItem>) : <p className="p-2 text-sm text-muted-foreground">No installers are mapped yet.</p>}
-      </SelectContent>
-    </Select>
   );
 }
 
@@ -198,13 +225,13 @@ function SlotEditor({ slot }: { slot: RosterSlot }) {
   });
   return (
     <div className="flex flex-wrap items-end gap-2">
-      <div className="space-y-1">
-        <label className="text-xs text-muted-foreground">Slot {slot.slot_number} starts</label>
-        <Input type="time" value={start} onChange={(event) => setStart(event.target.value)} className="w-32" />
+      <div className="min-w-0 flex-1 space-y-1 sm:flex-none">
+        <label htmlFor={`slot-${slot.slot_number}-start`} className="text-xs text-muted-foreground">Slot {slot.slot_number} starts</label>
+        <Input id={`slot-${slot.slot_number}-start`} type="time" value={start} onChange={(event) => setStart(event.target.value)} className="w-full sm:w-32" />
       </div>
-      <div className="space-y-1">
-        <label className="text-xs text-muted-foreground">Ends</label>
-        <Input type="time" value={end} onChange={(event) => setEnd(event.target.value)} className="w-32" />
+      <div className="min-w-0 flex-1 space-y-1 sm:flex-none">
+        <label htmlFor={`slot-${slot.slot_number}-end`} className="text-xs text-muted-foreground">Slot {slot.slot_number} ends</label>
+        <Input id={`slot-${slot.slot_number}-end`} type="time" value={end} onChange={(event) => setEnd(event.target.value)} className="w-full sm:w-32" />
       </div>
       <Button variant="outline" onClick={() => update.mutate()} disabled={update.isPending || !start || !end}>
         Save
@@ -223,18 +250,38 @@ export default function Roster() {
   });
   const [supervisorId, setSupervisorId] = useState(() => String(Number(searchParams.get("admin_id")) || ""));
   const [dragged, setDragged] = useState<DragItem | null>(null);
+  const isMobile = useIsMobile();
+  const [phoneDay, setPhoneDay] = useState(todayIst);
+  // Phone only: show just the jobs that still need someone on the chosen day.
+  const [gapsOnly, setGapsOnly] = useState(false);
   const weekEnd = addDays(weekStart, 6);
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart]);
   const { data: user } = useQuery({ queryKey: ["auth", "user"], queryFn: authAPI.getCurrentUser });
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["roster", supervisorId, weekStart],
     queryFn: () => rosterAPI.get({ admin_id: supervisorId ? Number(supervisorId) : undefined, date_from: weekStart, date_to: weekEnd }),
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
   const { data: visits, isError: visitsError, refetch: refetchVisits } = useQuery({
     queryKey: ["supervisor-roster", weekStart, weekEnd],
     queryFn: () => rosterAPI.getSupervisors({ date_from: weekStart, date_to: weekEnd }),
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
+  const selectedDay = days.includes(phoneDay) ? phoneDay : days[0];
   const activeSupervisorId = supervisorId || String(data?.selected_admin_id || "");
+  // ponytail: the API returns installers only for one supervisor, so "All" has none to offer.
+  const installerHint = activeSupervisorId ? "No installers are mapped to this supervisor yet." : "No installers are mapped to any supervisor yet.";
+  // The API only rosters installers mapped to the job's own supervisor, so each + offers exactly those.
+  // An API without the mapping fields sends only the selected supervisor's installers: offer them all.
+  const ipsFor = (job: RosterJob) => (data?.ips || []).filter((ipUser) =>
+    job.admin_assigned === undefined || !ipUser.admin_ids || (job.admin_assigned !== null && ipUser.admin_ids.includes(job.admin_assigned)));
+  const hintFor = (job: RosterJob) => job.admin_assigned === null
+    ? "This job has no supervisor yet. Choose one on the job first."
+    : `No installers are mapped to ${personName(job.supervisor_name) || "this job's supervisor"} yet.`;
   const today = todayIst();
   const exportRoster = useMutation({
     mutationFn: () => rosterAPI.exportXlsx({ admin_id: activeSupervisorId ? Number(activeSupervisorId) : undefined, job_id: jobFilter, date_from: weekStart, date_to: weekEnd }),
@@ -285,7 +332,12 @@ export default function Roster() {
   const assign = (ipId: number, jobId: number, day: string, slotNumber: number, entryId?: number) => {
     if (!data || create.isPending || replace.isPending) return;
     const ipName = data.ips.find((ipUser) => ipUser.id === ipId)?.name || "This installer";
-    const jobName = data.jobs.find((job) => job.id === jobId)?.name || "the job";
+    const targetJob = data.jobs.find((job) => job.id === jobId);
+    const jobName = targetJob?.name || "the job";
+    if (targetJob && !ipsFor(targetJob).some((ipUser) => ipUser.id === ipId)) {
+      toast.error(`${ipName} is not mapped to ${personName(targetJob.supervisor_name) || "this job's supervisor"}. Map them in Who works where first.`);
+      return;
+    }
     const where = `${jobName}, ${formatDay(day)}, slot ${slotNumber}`;
     const currentEntry = entryId ? data.entries.find((entry) => entry.id === entryId) : undefined;
     if (currentEntry?.ip_user_id === ipId) return;
@@ -327,48 +379,67 @@ export default function Roster() {
     assign(item.id, jobId, day, slotNumber, entryId);
   };
 
+  // A job has a gap on a workable day when no installer or supervisor covers any slot.
+  const hasGap = (job: RosterJob, day: string) =>
+    !isUnavailable(job, day) && !(data?.slots || []).some((slot) => findEntry(job.id, day, slot.slot_number) || findVisit(job.id, day, slot.slot_number));
+  const gapJobs = rosterJobs.filter((job) => hasGap(job, selectedDay));
+  const phoneJobs = gapsOnly ? gapJobs : [...gapJobs, ...rosterJobs.filter((job) => !hasGap(job, selectedDay))];
+  const slotHours = user?.is_superadmin && data?.slots.length ? (
+        <details className="rounded-xl border bg-card p-4">
+          <summary className="cursor-pointer text-sm font-medium"><Clock3 className="mr-2 inline size-4" />Change slot hours (all jobs)</summary>
+          <div className="mt-4 flex flex-col gap-6 sm:flex-row sm:flex-wrap">{data.slots.map((slot) => <SlotEditor key={slot.slot_number} slot={slot} />)}</div>
+        </details>
+  ) : null;
+
+  const renderSlot = (job: RosterJob, day: string, slot: RosterSlot, phone: boolean) => (
+    <RosterSlot
+      key={slot.slot_number}
+      job={job}
+      day={day}
+      slot={slot}
+      entry={findEntry(job.id, day, slot.slot_number)}
+      visit={findVisit(job.id, day, slot.slot_number)}
+      disabled={isUnavailable(job, day)}
+      removing={remove.isPending || removeVisit.isPending}
+      ips={ipsFor(job)}
+      emptyHint={hintFor(job)}
+      phone={phone}
+      onAssign={assign}
+      onRemove={removeEntry}
+      onRemoveVisit={(id) => removeVisit.mutate(id, { onSuccess: () => toast.success("Supervisor visit removed") })}
+    />
+  );
+  const showFilter = user?.is_superadmin || user?.is_dev || user?.is_city_ops;
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Job roster"
-        description="Choose which installer works each job, day by day. Installers come from the supervisor's mapping."
-        actions={
+        description={isMobile ? undefined : "Choose which installer works each job, day by day. Installers come from the supervisor's mapping."}
+        actions={isMobile ? undefined : (
           <>
             <Button variant="outline" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Preparing…" : "Download spreadsheet"}</Button>
-            <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
-            <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
-            <Button variant="outline" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
+              <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
+              <Button variant="outline" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
+            </div>
           </>
-        }
+        )}
       />
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="text-muted-foreground">{formatDay(weekStart)} – {formatDay(weekEnd)}</span>
+        {isMobile ? null : <span className="text-muted-foreground">{formatDay(weekStart)} – {formatDay(weekEnd)}</span>}
+        {showFilter ? (
+          <Select value={activeSupervisorId || "all"} onValueChange={(value) => { setSupervisorId(value === "all" ? "" : value); setSearchParams((params) => { params.delete("job"); params.set("admin_id", value); return params; }); }}>
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Supervisor"><SelectValue placeholder="Choose a supervisor" /></SelectTrigger>
+            <SelectContent><SelectItem value="all">All supervisors</SelectItem>{data?.admins.map((admin) => <SelectItem key={admin.id} value={String(admin.id)}>{personName(admin.name || admin.email)}</SelectItem>)}</SelectContent>
+          </Select>
+        ) : null}
         {jobFilter && <><span className="font-mono tabular-nums">Job #{jobFilter}</span><Button variant="outline" size="sm" onClick={() => setSearchParams((params) => { params.delete("job"); return params; })}>Show all jobs</Button></>}
       </div>
       {isError && <div role="alert" className="flex items-center gap-3 rounded-lg border p-4"><p>The roster could not be loaded. Check your connection, then try again.</p><Button variant="outline" onClick={() => refetch()}>Try again</Button></div>}
 
-      {(user?.is_superadmin || user?.is_dev || user?.is_city_ops) ? (
-        <Card>
-          <CardContent className="flex flex-col gap-4 pt-6 lg:flex-row lg:items-end lg:justify-between">
-            <div className="w-full max-w-sm space-y-2">
-              <label className="text-sm font-medium">Supervisor</label>
-              <Select value={activeSupervisorId || "all"} onValueChange={(value) => { setSupervisorId(value === "all" ? "" : value); setSearchParams((params) => { params.delete("job"); params.set("admin_id", value); return params; }); }}>
-                <SelectTrigger><SelectValue placeholder="Choose a supervisor" /></SelectTrigger>
-                <SelectContent><SelectItem value="all">All supervisors</SelectItem>{data?.admins.map((admin) => <SelectItem key={admin.id} value={String(admin.id)}>{admin.name}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
-            <p className="text-sm text-muted-foreground">{data?.ips.length || 0} installers · {data?.jobs.length || 0} jobs</p>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      {user?.is_superadmin && data?.slots.length ? (
-        <details className="rounded-xl border bg-card p-4">
-          <summary className="cursor-pointer text-sm font-medium"><Clock3 className="mr-2 inline size-4" />Change slot hours (all jobs)</summary>
-          <div className="mt-4 flex flex-wrap gap-6">{data.slots.map((slot) => <SlotEditor key={slot.slot_number} slot={slot} />)}</div>
-        </details>
-      ) : null}
+      {isMobile ? null : slotHours}
 
       <DndContext
         collisionDetection={closestCenter}
@@ -376,80 +447,136 @@ export default function Roster() {
         onDragCancel={() => setDragged(null)}
         onDragEnd={handleDragEnd}
       >
-        <div className="grid gap-4 xl:grid-cols-[240px_minmax(0,1fr)]">
-          <Card className="h-fit xl:sticky xl:top-4">
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-base"><Users className="size-4" />Installers</CardTitle>
-              <CardDescription>Use "Choose installer" in a slot, or drag a name onto it. Changing a filled slot affects that day only.</CardDescription>
-            </CardHeader>
-            <CardContent className="max-h-[65vh] space-y-2 overflow-y-auto">
-              {data?.ips.map((ipUser) => <DraggablePerson key={`ip-${ipUser.id}`} item={{ kind: "ip", id: ipUser.id, name: ipUser.name, sub: ipUser.phone_number }} />)}
-              {!isLoading && !isError && !data?.ips.length ? <p className="py-6 text-center text-sm text-muted-foreground">No verified installer is mapped yet. Add installers on the Mappings page.</p> : null}
-              {poolSupervisors.length ? <p className="pt-2 text-xs font-medium text-muted-foreground">Supervisors (drag onto a slot to schedule a visit)</p> : null}
-              {poolSupervisors.map((supervisor) => <DraggablePerson key={`supervisor-${supervisor.id}`} item={{ kind: "supervisor", id: supervisor.id, name: supervisor.name, sub: "Supervisor" }} />)}
-              {visitsError ? <div role="alert" className="space-y-2 py-2 text-xs text-muted-foreground"><p>Supervisor visits could not be loaded. The installer roster still works.</p><Button variant="outline" size="sm" onClick={() => refetchVisits()}>Try again</Button></div> : null}
-            </CardContent>
-          </Card>
+        {isMobile ? null : <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-2">
+          <span className="flex items-center gap-1 text-sm font-medium"><Users className="size-4" />Installers</span>
+          {!isMobile && data?.ips.map((ipUser) => <DraggablePerson key={`ip-${ipUser.id}`} item={{ kind: "ip", id: ipUser.id, name: ipUser.name, sub: ipUser.phone_number }} />)}
+          {!isMobile && poolSupervisors.map((supervisor) => <DraggablePerson key={`supervisor-${supervisor.id}`} item={{ kind: "supervisor", id: supervisor.id, name: personName(supervisor.name), sub: "Supervisor" }} />)}
+          {!isLoading && !isError && !data?.ips.length ? (
+            <span className="text-sm text-muted-foreground">{installerHint} <Link to="/dashboard/mappings" className="font-medium text-primary underline-offset-4 hover:underline">Open Who works where</Link></span>
+          ) : null}
+          {data?.ips.length ? <span className="text-xs text-muted-foreground md:ml-auto">Click + on a day to choose, or drag a name onto it.</span> : null}
+        </div>}
+        {visitsError ? <div role="alert" className="flex items-center gap-3 text-sm text-muted-foreground"><p>Supervisor visits could not be loaded. Installers are still shown.</p><Button variant="outline" size="sm" onClick={() => refetchVisits()}>Try again</Button></div> : null}
 
-          <Card className="min-w-0 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="min-w-[1640px] border-collapse text-sm">
-                <caption className="sr-only">Jobs by day with two slots. Choose an installer in each slot, or drag a name from the side panel.</caption>
-                <thead>
-                  <tr className="border-b bg-muted/40">
-                    <th className="sticky left-0 z-10 w-60 bg-muted px-4 py-3 text-left font-medium text-muted-foreground">Job</th>
-                    {days.map((day) => <th key={day} className={`w-52 border-l px-3 py-3 text-left font-medium ${day === today ? "text-primary" : "text-muted-foreground"}`}>{formatDay(day)}</th>)}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rosterJobs.map((job) => (
+        {isMobile ? (
+          <section aria-label="Roster for one day" className="space-y-3">
+            {/* The day is what a phone user changes most, so it stays in reach while scrolling. */}
+            <div className="sticky top-14 z-[5] -mx-4 space-y-2 border-b bg-background px-4 pb-3 pt-2">
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
+                <p className="flex-1 text-center text-sm font-medium tabular-nums">{formatDay(weekStart)} – {formatDay(weekEnd)}</p>
+                {days.includes(today) ? null : <Button variant="outline" size="sm" onClick={() => { setWeekStart(today); setPhoneDay(today); }}>Today</Button>}
+                <Button variant="ghost" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {days.map((day) => {
+                  const gap = !isLoading && rosterJobs.some((job) => hasGap(job, day));
+                  return (
+                    <Button
+                      key={day}
+                      variant={day === selectedDay ? "default" : "ghost"}
+                      aria-pressed={day === selectedDay}
+                      aria-label={`${formatDay(day)}${gap ? ", some jobs need an installer" : ""}`}
+                      className="h-auto flex-col gap-0.5 px-0 py-1.5"
+                      onClick={() => setPhoneDay(day)}
+                    >
+                      <span className={`text-xs ${day === today && day !== selectedDay ? "text-primary" : ""}`}>{fromIso(day).toLocaleDateString("en-IN", { weekday: "short" })}</span>
+                      <span className="text-base font-semibold tabular-nums">{fromIso(day).getDate()}</span>
+                      <span aria-hidden="true" className={`size-1.5 rounded-full ${gap ? (day === selectedDay ? "bg-primary-foreground" : "bg-warning") : "bg-transparent"}`} />
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-lg font-semibold">{formatDay(selectedDay)}{selectedDay === today ? " (today)" : ""}</h2>
+                {!isLoading && !isError && rosterJobs.length ? (
+                  <p className={`text-sm ${gapJobs.length ? "text-warning" : "text-muted-foreground"}`}>
+                    {gapJobs.length ? `${gapJobs.length} of ${rosterJobs.length} jobs need an installer` : "Every job has someone"}
+                  </p>
+                ) : null}
+              </div>
+              {gapJobs.length || gapsOnly ? (
+                <Button variant={gapsOnly ? "default" : "outline"} size="sm" aria-pressed={gapsOnly} onClick={() => setGapsOnly(!gapsOnly)}>
+                  {gapsOnly ? "Show all jobs" : "Only jobs needing someone"}
+                </Button>
+              ) : null}
+            </div>
+            {!isLoading && !isError && !data?.ips.length ? (
+              <p className="text-sm text-muted-foreground">{installerHint} <Link to="/dashboard/mappings" className="font-medium text-primary underline-offset-4 hover:underline">Open Who works where</Link></p>
+            ) : null}
+
+            {phoneJobs.map((job) => {
+              const status = jobStatusMeta(job.status);
+              return (
+                <Card key={job.id} className="gap-2 px-4 py-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 min-w-0 break-words font-medium text-primary underline-offset-4 hover:underline">{job.name}</Link>
+                    <StatusBadge status={status.tone} className="shrink-0 text-xs">{status.label}</StatusBadge>
+                  </div>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {[job.customer_city, job.type, job.supervisor_name ? personName(job.supervisor_name) : "No supervisor yet"].filter(Boolean).join(" · ")}
+                  </p>
+                  <div className="divide-y">
+                    {(data?.slots || []).map((slot) => <div key={slot.slot_number} className="py-1.5">{renderSlot(job, selectedDay, slot, true)}</div>)}
+                  </div>
+                </Card>
+              );
+            })}
+            {gapsOnly && !gapJobs.length && rosterJobs.length ? <p className="p-6 text-center text-sm text-muted-foreground">Every job has someone on this day.</p> : null}
+            {!isLoading && !isError && !rosterJobs.length ? <p className="p-6 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</p> : null}
+            {isLoading ? <p className="p-6 text-center text-sm text-muted-foreground">Loading the roster…</p> : null}
+
+            <div className="space-y-3 pt-4">
+              {slotHours}
+              <Button variant="outline" className="w-full" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Preparing…" : "Download spreadsheet"}</Button>
+            </div>
+          </section>
+        ) : (
+        <Card className="min-w-0 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[60rem] table-fixed border-collapse text-sm">
+              <caption className="sr-only">Jobs by day. Each day shows the installer for each slot; choose + to add one.</caption>
+              <thead>
+                <tr className="border-b bg-muted/40">
+                  <th className="sticky left-0 z-10 w-52 bg-muted px-3 py-2 text-left font-medium text-muted-foreground">Job</th>
+                  {days.map((day) => <th key={day} className={`border-l px-2 py-2 text-left text-xs font-medium ${day === today ? "text-primary" : "text-muted-foreground"}`}>{formatDay(day)}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {rosterJobs.map((job) => {
+                  const status = jobStatusMeta(job.status);
+                  return (
                     <tr key={job.id} className="border-b align-top last:border-0">
-                      <td className="sticky left-0 z-10 bg-card px-4 py-4">
-                        <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 font-medium text-primary underline-offset-4 hover:underline">{job.name}</Link>
-                        <p className="mt-1 text-xs text-muted-foreground">{job.type || "Unspecified type"}</p>
-                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{job.assigned_ip_name ? `Installer: ${job.assigned_ip_name}` : "No installer assigned"}</p>
-                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{job.supervisor_name ? `Supervisor: ${job.supervisor_name}` : "No supervisor assigned"}</p>
-                        <Badge variant="outline" className="mt-3 text-xs">{job.status.replaceAll("_", " ")}</Badge>
+                      <td className="sticky left-0 z-10 bg-card px-3 py-2">
+                        <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-1 font-medium text-primary underline-offset-4 hover:underline">{job.name}</Link>
+                        <p className="truncate text-xs text-muted-foreground">{[job.customer_city, job.type].filter(Boolean).join(" · ") || "No details yet"}</p>
+                        <p className="truncate text-xs text-muted-foreground">{job.supervisor_name ? personName(job.supervisor_name) : "No supervisor yet"}</p>
+                        <StatusBadge status={status.tone} className="mt-1 text-xs">{status.label}</StatusBadge>
                       </td>
                       {days.map((day) => (
-                        <td key={day} className={`border-l p-2 ${day === today ? "bg-primary/[0.025]" : ""}`}>
-                          <div className="space-y-2">
-                            {(data?.slots || []).map((slot) => (
-                              <RosterSlot
-                                key={slot.slot_number}
-                                job={job}
-                                day={day}
-                                slot={slot}
-                                entry={findEntry(job.id, day, slot.slot_number)}
-                                visit={findVisit(job.id, day, slot.slot_number)}
-                                disabled={isUnavailable(job, day)}
-                                removing={remove.isPending || removeVisit.isPending}
-                                ips={data?.ips || []}
-                                onAssign={assign}
-                                onRemove={removeEntry}
-                                onRemoveVisit={(id) => removeVisit.mutate(id, { onSuccess: () => toast.success("Supervisor visit removed") })}
-                              />
-                            ))}
+                        <td key={day} className={`border-l p-1 ${day === today ? "bg-primary/[0.025]" : ""}`}>
+                          <div className="space-y-1">
+                            {(data?.slots || []).map((slot) => renderSlot(job, day, slot, false))}
                           </div>
                         </td>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!isLoading && !isError && !rosterJobs.length ? <div className="p-10 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</div> : null}
-              {isLoading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading the roster…</div> : null}
-            </div>
-          </Card>
-        </div>
+                  );
+                })}
+              </tbody>
+            </table>
+            {!isLoading && !isError && !rosterJobs.length ? <div className="p-10 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</div> : null}
+            {isLoading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading the roster…</div> : null}
+          </div>
+        </Card>
+        )}
         <DragOverlay dropAnimation={null}>
           {dragged ? (
-            <div className="flex w-56 items-center gap-2 rounded-md border border-primary/50 bg-background p-3 shadow-xl">
-              <GripVertical className="size-4 shrink-0 text-primary" />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{dragged.name}</p>
-                <p className="truncate text-xs text-muted-foreground">{dragged.sub}</p>
-              </div>
+            <div className="flex items-center gap-1 rounded-full border border-primary/50 bg-background px-2 py-1 text-xs font-medium shadow-xl">
+              <GripVertical className="size-3 text-primary" />{dragged.name}
             </div>
           ) : null}
         </DragOverlay>

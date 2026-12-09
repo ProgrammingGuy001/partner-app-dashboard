@@ -216,10 +216,10 @@ export default function DocumentAutomation() {
       >
         <TabsList className="grid w-full max-w-md grid-cols-2">
           <TabsTrigger value="ncr">
-            <FileText /> Quality issues report
+            <FileText /> <span className="max-sm:hidden">Quality issues report</span><span className="sm:hidden">Quality issues</span>
           </TabsTrigger>
           <TabsTrigger value="monthly">
-            <FileSpreadsheet /> Monthly projects
+            <FileSpreadsheet /> <span className="max-sm:hidden">Monthly projects</span><span className="sm:hidden">Monthly</span>
           </TabsTrigger>
         </TabsList>
 
@@ -239,7 +239,7 @@ export default function DocumentAutomation() {
                 )}
                 <Field label="Which job?" wide>
                   <select
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                     value={jobId}
                     onChange={(event) => {
                       setJobId(event.target.value);
@@ -256,7 +256,7 @@ export default function DocumentAutomation() {
                     ))}
                   </select>
                 </Field>
-                <label className="flex items-center gap-2 text-sm font-medium md:col-span-2">
+                <label className="flex min-h-11 items-center gap-2 text-sm font-medium md:col-span-2">
                   <input
                     type="checkbox"
                     checked={ncr.no_ncr_reported}
@@ -504,7 +504,7 @@ export default function DocumentAutomation() {
                 {!attachProjectReport && (
                   <Field label="Where do the project details come from?">
                     <select
-                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                       value={monthly.data_source}
                       onChange={(event) => setMonthly((current) => ({
                         ...current,
@@ -562,7 +562,7 @@ export default function DocumentAutomation() {
                       }
                     >
                       <select
-                        className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                        className="h-9 w-full rounded-md border border-input bg-card px-3 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                         value={project.job_id || ""}
                         onChange={(event) =>
                           setMonthlyProject(

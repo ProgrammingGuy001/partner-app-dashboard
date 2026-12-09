@@ -6,6 +6,7 @@ import { ThemeProvider } from 'next-themes';
 import './index.css';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { LanguageGate } from './components/LanguageGate.tsx';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -32,7 +33,9 @@ reactDOM.createRoot(rootElement).render(
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
         <ErrorBoundary>
-          <App />
+          <LanguageGate>
+            <App />
+          </LanguageGate>
         </ErrorBoundary>
         {/* Dev only: the devtools panel exposes every cached API payload. */}
         {import.meta.env.DEV && <ReactQueryDevtools initialIsOpen={false} />}

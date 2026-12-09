@@ -100,6 +100,8 @@ export interface Job {
   is_ip_available?: boolean;
   start_date?: string;
   delivery_date?: string | null;
+  // The day this site is paused for, YYYY-MM-DD; only today's date means it is paused now.
+  paused_on?: string | null;
   checklist_ids?: number[];
   job_checklists?: { checklist_id: number }[];
   // Read-only: derived server-side from latitude/longitude. Never send this.
@@ -152,6 +154,7 @@ export interface RosterJob {
   assigned_ip_id: number | null;
   assigned_ip_name: string | null;
   supervisor_name: string | null;
+  admin_assigned: number | null;
 }
 
 export interface RosterIP {
@@ -159,6 +162,8 @@ export interface RosterIP {
   name: string;
   phone_number: string;
   city: string | null;
+  /** Supervisors this installer is mapped to; only their jobs can roster them. */
+  admin_ids?: number[];
 }
 
 export interface RosterEntry {
@@ -669,6 +674,13 @@ export const jobAPI = {
   pause: (id: number, notes?: string): Promise<ApiResponse> =>
     axiosInstance.post(`/jobs/${id}/pause`, { notes }).then(res => handleResponse(res)),
 
+  // Skip the site today only; status, installer and later days stay as they are.
+  pauseToday: (id: number): Promise<Job> =>
+    axiosInstance.post(`/jobs/${id}/pause-today`).then(res => normalizeJob(handleResponse(res))),
+
+  resumeToday: (id: number): Promise<Job> =>
+    axiosInstance.delete(`/jobs/${id}/pause-today`).then(res => normalizeJob(handleResponse(res))),
+
   finish: (id: number, notes: string | undefined, documents: CompletionDocumentLinks): Promise<ApiResponse> =>
     axiosInstance.post(`/jobs/${id}/finish`, { notes, ...documents }).then(res => handleResponse(res)),
 
@@ -903,6 +915,8 @@ export interface AttendanceListResponse {
   skip: number;
   limit: number;
   completion_summary?: IPAttendanceCompletion[];
+  // Set only for a single-day query: who was rostered that day, and to which job.
+  rostered?: Array<{ ip_id: number; phone: string; job_id: number; job_name: string | null }> | null;
   missing_reports?: Array<{
     ip_user_id: number | null;
     phone: string;
@@ -931,6 +945,7 @@ export interface IPAttendanceCompletion extends AttendanceCompletion {
 export interface AdminAttendanceCompletion extends AttendanceCompletion {
   admin_id: number;
   admin_email: string;
+  admin_name: string | null;
 }
 
 export const attendanceAPI = {
@@ -984,6 +999,7 @@ export interface AdminAttendanceListResponse {
   total: number;
   completion?: AttendanceCompletion;
   completion_summary?: AdminAttendanceCompletion[];
+  rostered?: Array<{ admin_id: number; job_id: number; job_name: string | null }> | null;
   records: AdminAttendanceRecord[];
 }
 
@@ -1190,6 +1206,9 @@ export interface OdooPickingInfo {
   packages: OdooPackageInfo[];
 }
 
+export type GRNState = 'pending' | 'checked' | 'missing' | 'not_sent';
+export interface GRNSummary { total: number; pending: number; checked: number; missing: number; not_sent: number }
+
 // ─── Site GRN API ─────────────────────────────────────────────────────────────
 
 export interface RepairOrderInfo {
@@ -1213,8 +1232,11 @@ export const grnAPI = {
   create: (data: { source_document: string; ip_user_id?: number | null; assign_to_self?: boolean; job_id?: number | null; picking_ids?: number[] }): Promise<GRN[]> =>
     axiosInstance.post('/admin/grn/', data).then(res => handleResponse(res)),
 
-  list: (limit = 50, offset = 0, jobId?: number): Promise<GRN[]> =>
-    axiosInstance.get('/admin/grn/', { params: { limit, offset, job_id: jobId } }).then(res => handleResponse(res)),
+  list: (limit = 50, offset = 0, jobId?: number, state?: GRNState, q?: string): Promise<GRN[]> =>
+    axiosInstance.get('/admin/grn/', { params: { limit, offset, job_id: jobId, state, q: q || undefined } }).then(res => handleResponse(res)),
+
+  summary: (): Promise<GRNSummary> =>
+    axiosInstance.get('/admin/grn/summary').then(res => handleResponse(res)),
 
   get: (id: number): Promise<GRN> =>
     axiosInstance.get(`/admin/grn/${id}`).then(res => handleResponse(res)),

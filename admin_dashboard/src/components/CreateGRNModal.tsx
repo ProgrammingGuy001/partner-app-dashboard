@@ -36,21 +36,31 @@ const CreateGRNModal = ({
   const [lookupError, setLookupError] = useState('');
   const [lookingUp, setLookingUp] = useState(false);
 
-  const { data: ipUsers = [] } = useQuery({
+  // The server already limits this list to installers the signed-in admin may use.
+  const { data: approvedInstallers = [] } = useQuery({
     queryKey: ['ip-users', 'approved'],
     queryFn: () => adminAPI.getApprovedIPUsers(),
     staleTime: 1000 * 60 * 5,
   });
-  // Only the free-standing picker needs the job list.
-  const { data: jobs = [] } = useJobs({ limit: 1000 }, { enabled: !lockedJobId });
-  const grnJobs = jobs.filter(job => job.type === 'grn');
+  const ipUsers = approvedInstallers.filter((u, i, all) => all.findIndex(x => x.id === u.id) === i);
+  // Only the free-standing picker needs the job list. The server limits it to the
+  // admin's own jobs, or their supervisors' jobs for city ops.
+  const { data: jobs = [], isLoading: jobsLoading, isError: jobsError, refetch: refetchJobs } = useJobs({ limit: 1000 }, { enabled: !lockedJobId });
+  const liveJobs = jobs.filter(job => job.status !== 'completed' && job.status !== 'creation_rejected');
+
+  const pickJob = (value: string) => {
+    setJobId(value);
+    // Default the receiver to the job's installer, when this admin may use them.
+    const installerId = liveJobs.find(j => String(j.id) === value)?.assigned_ip_id;
+    if (installerId && ipUsers.some(u => u.id === installerId)) setIpUserId(String(installerId));
+  };
 
   const createMutation = useMutation({
     mutationFn: () => grnAPI.create({
       source_document: sourceDoc.trim(),
       ip_user_id: ipUserId === 'self' ? null : Number(ipUserId),
       assign_to_self: ipUserId === 'self',
-      job_id: jobId ? Number(jobId) : null,
+      job_id: Number(jobId),
       picking_ids: selectedPickingIds,
     }),
     onSuccess: (created) => {
@@ -98,7 +108,7 @@ const CreateGRNModal = ({
   };
 
   const selectablePickings = pickings.filter(picking => picking.packages.length > 0);
-  const canCreate = selectedPickingIds.length > 0 && ipUserId && !createMutation.isPending;
+  const canCreate = selectedPickingIds.length > 0 && jobId && ipUserId && !createMutation.isPending;
 
   return (
     <Dialog open={open} onOpenChange={v => !v && handleClose()}>
@@ -106,14 +116,40 @@ const CreateGRNModal = ({
         <DialogHeader>
           <DialogTitle>Add a delivery to receive</DialogTitle>
           <DialogDescription>
-            Step 1: find the delivery. Step 2: choose who will check the packages when they arrive.
+            Choose the job, find the delivery, then choose who will check the packages when they arrive.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 pt-2">
+          {!lockedJobId && (
+            <div className="space-y-1.5">
+              <Label htmlFor="grn-job">Job</Label>
+              <Select value={jobId} onValueChange={pickJob}>
+                <SelectTrigger id="grn-job">
+                  <SelectValue placeholder={jobsLoading ? 'Loading jobs...' : 'Choose the job this delivery is for'} />
+                </SelectTrigger>
+                <SelectContent>
+                  {liveJobs.map(j => (
+                    <SelectItem key={j.id} value={String(j.id)}>
+                      {j.name || `Job ${j.id}`} · #{j.id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {jobsError ? (
+                <p role="alert" className="text-xs text-destructive">
+                  Jobs could not be loaded.{' '}
+                  <button type="button" className="underline" onClick={() => void refetchJobs()}>Try again</button>
+                </p>
+              ) : !jobsLoading && liveJobs.length === 0 ? (
+                <p className="text-xs text-muted-foreground">You have no open jobs to add a delivery to.</p>
+              ) : null}
+            </div>
+          )}
+
           {/* Source document lookup */}
           <div className="space-y-1.5">
-            <Label htmlFor="grn-source">Step 1: Delivery number or sales order (SO) number</Label>
+            <Label htmlFor="grn-source">Delivery number or sales order (SO) number</Label>
             <div className="flex gap-2">
               <Input
                 id="grn-source"
@@ -168,7 +204,7 @@ const CreateGRNModal = ({
                     selectedPickingIds.includes(picking.picking_id) ? 'border-primary bg-primary/5' : 'bg-muted/40'
                   } ${picking.packages.length === 0 ? 'opacity-70' : ''}`}
                 >
-                  <div className="flex items-start gap-3">
+                  <label className="flex min-h-11 cursor-pointer items-start gap-3">
                     <Checkbox
                       checked={selectedPickingIds.includes(picking.picking_id)}
                       disabled={picking.packages.length === 0}
@@ -185,7 +221,7 @@ const CreateGRNModal = ({
                         <p className="text-xs text-muted-foreground">Customer: {picking.partner_name}</p>
                       )}
                     </div>
-                  </div>
+                  </label>
                   <div>
                     <p className="text-xs font-medium mb-1">{picking.packages.length} package{picking.packages.length === 1 ? '' : 's'}:</p>
                     <div className="flex flex-wrap gap-1">
@@ -202,33 +238,9 @@ const CreateGRNModal = ({
             </div>
           )}
 
-          {/* Optional job link — hidden when the caller already pinned the job */}
-          {!lockedJobId && (
-          <details className="space-y-1.5">
-            <summary className="cursor-pointer text-sm text-muted-foreground">More options</summary>
-            <Label className="mt-2">Link to a job (optional)</Label>
-            <Select value={jobId || 'none'} onValueChange={value => setJobId(value === 'none' ? '' : value)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">No job</SelectItem>
-                {grnJobs.map(j => (
-                  <SelectItem key={j.id} value={String(j.id)}>
-                    {j.name || `Job ${j.id}`} {j.type ? `· ${j.type.replace('_', ' ')}` : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              You can link a job later. A job cannot be marked as done until its delivery is checked.
-            </p>
-          </details>
-          )}
-
           {/* Receiver selection */}
           <div className="space-y-1.5">
-            <Label>Step 2: Who will check the packages?</Label>
+            <Label>Who will check the packages?</Label>
             <Select value={ipUserId} onValueChange={setIpUserId}>
               <SelectTrigger>
                 <SelectValue placeholder="Choose a person..." />

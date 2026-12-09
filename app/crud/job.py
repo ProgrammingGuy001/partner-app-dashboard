@@ -512,6 +512,8 @@ def fill_job_roster_defaults(
     else:
         selected_slots = slots[:1]
     start = max(today, job.start_date)
+    if job.paused_on == today:
+        start = max(start, today + timedelta(days=1))
     if end < start:
         return
     existing = (
@@ -1056,6 +1058,54 @@ def start_job(
         db.rollback()
         logger.exception("Error starting job")
         raise HTTPException(status_code=500, detail="Could not start the job.") from e
+
+
+def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
+    """Skip this site today only: drop today's installer and supervisor roster rows.
+
+    The job keeps its status and installer, so tomorrow's roster is untouched and the
+    attendance page stops expecting anyone here today.
+    """
+    today = now_ist().date()
+    if job.status not in {"created", "in_progress", "paused"}:
+        raise HTTPException(status_code=409, detail="Only live sites can be paused for today")
+    today_rows = db.query(JobRosterEntry).filter(
+        JobRosterEntry.job_id == job.id, JobRosterEntry.work_date == today
+    )
+    row_ids = [row.id for row in today_rows]
+    if row_ids and db.query(DailyAttendance.id).filter(DailyAttendance.roster_entry_id.in_(row_ids)).first():
+        raise HTTPException(
+            status_code=409,
+            detail="Someone already checked in here today, so today cannot be paused",
+        )
+    today_rows.delete(synchronize_session=False)
+    db.query(SupervisorRosterEntry).filter(
+        SupervisorRosterEntry.job_id == job.id, SupervisorRosterEntry.work_date == today
+    ).delete(synchronize_session=False)
+    job.paused_on = today
+    db.add(JobStatusLog(
+        job_id=job.id, status=job.status, created_at=datetime.utcnow(),
+        notes="Paused for today", actor_type="admin", actor_id=admin_id,
+    ))
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def resume_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
+    """Undo a pause for today and put back the job's usual roster rows for today."""
+    if job.paused_on != now_ist().date():
+        return job
+    job.paused_on = None
+    db.flush()
+    fill_job_roster_defaults(db, job, admin_id, skip_conflicts=True)
+    db.add(JobStatusLog(
+        job_id=job.id, status=job.status, created_at=datetime.utcnow(),
+        notes="Pause for today undone", actor_type="admin", actor_id=admin_id,
+    ))
+    db.commit()
+    db.refresh(job)
+    return job
 
 
 def pause_job(

@@ -841,13 +841,13 @@ class OdooService:
                 ("active", "=", True),
                 ("purchase_ok", "=", True),
             ]],
-            {"fields": ["id", "name", "uom_po_id"], "limit": 2},
+            {"fields": ["id", "name", "uom_id"], "limit": 2},
         )
         if len(products) != 1:
             raise HTTPException(status_code=422, detail=f"Odoo must contain exactly one active '{product_name}' product")
 
         product = products[0]
-        product_uom = cls.safe_extract_id(product.get("uom_po_id"))
+        product_uom = cls.safe_extract_id(product.get("uom_id"))  # Odoo 19 dropped uom_po_id
         if not product_uom:
             raise HTTPException(status_code=422, detail=f"Odoo product '{product_name}' has no purchase unit of measure")
 
@@ -862,7 +862,7 @@ class OdooService:
                     "product_id": product["id"],
                     "name": product["name"],
                     "product_qty": quantity,
-                    "product_uom": product_uom,
+                    "product_uom_id": product_uom,
                     "price_unit": unit_price,
                     "x_studio_so_no": sales_order,
                 })],
@@ -882,7 +882,7 @@ class OdooService:
             "purchase.order.line",
             "read",
             [order.get("order_line") or []],
-            {"fields": ["product_id", "product_qty", "product_uom", "price_unit", "x_studio_so_no"]},
+            {"fields": ["product_id", "product_qty", "product_uom_id", "price_unit", "x_studio_so_no"]},
         )
         line = lines[0] if len(lines) == 1 else None
         if (
@@ -892,7 +892,7 @@ class OdooService:
             or order.get("x_studio_poc") != poc_name
             or not line
             or cls.safe_extract_id(line.get("product_id")) != product["id"]
-            or cls.safe_extract_id(line.get("product_uom")) != product_uom
+            or cls.safe_extract_id(line.get("product_uom_id")) != product_uom
             or abs(float(line.get("product_qty") or 0) - quantity) > 0.001
             or abs(float(line.get("price_unit") or 0) - unit_price) > 0.001
             or line.get("x_studio_so_no") != sales_order
@@ -950,7 +950,7 @@ class OdooService:
         status = cls.get_purchase_order_billing_status(order_id)
         if status["vendor_bill_id"]:
             return status
-        if status["state"] not in {"purchase", "done"}:
+        if status["state"] != "purchase":  # Odoo 19 has no "done" PO state
             raise HTTPException(status_code=409, detail="Confirm the RFQ as a purchase order in Odoo first")
         if status["invoice_status"] != "to invoice":
             raise HTTPException(status_code=409, detail="This Odoo purchase order has nothing available to bill")

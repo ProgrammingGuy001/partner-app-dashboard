@@ -251,6 +251,7 @@ class JobResponse(BaseModel):
     assigned_ip: Optional[IPSummary] = None
     start_date: Optional[date] = None
     delivery_date: Optional[date] = None
+    paused_on: Optional[date] = None
     # Derived server-side from the customer / the dropped pin; read-only.
     google_map_link: Optional[str] = None
     latitude: Optional[float] = None

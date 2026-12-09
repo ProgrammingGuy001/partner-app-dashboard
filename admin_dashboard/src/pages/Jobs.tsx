@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useEffect, useState, useMemo } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { authAPI, jobAPI, type InvoiceRequest, type Job, type IPUser } from '@/api/services';
 import {
@@ -14,9 +14,10 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, Histo
 // Modals load on first open, so the jobs list does not ship the form (and its map) up front.
 const JobFormModal = lazy(() => import('@/components/JobFormModal'));
 const JobActionsModal = lazy(() => import('@/components/JobActionsModal'));
-import { StatusBadge, type Status } from '@/components/StatusBadge';
+const CloseJobDialog = lazy(() => import('@/components/CloseJobDialog'));
+import { StatusBadge } from '@/components/StatusBadge';
 import { PageHeader } from '@/components/PageHeader';
-import { jobStatusMeta } from '@/lib/jobStatus';
+import { jobStatusLabel } from '@/lib/jobStatus';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,12 +46,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { getApiErrorMessage } from '@/lib/apiError';
 
-// Plain words for the people using this screen; tone still comes from the shared status map.
-const getJobStatusMeta = (status?: string): { status: Status; label: string } => {
-  const { label, tone } = jobStatusMeta(status ?? 'created');
-  return { status: tone, label };
-};
-
 const STATUS_FILTERS = [
   { value: 'all', label: 'All' },
   { value: 'created', label: 'Not started' },
@@ -64,15 +59,6 @@ const formatRate = (rate?: number | string | null) =>
   rate == null || rate === '' ? '—' : `₹${Number(rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 const JOBS_PAGE_SIZE = 25;
-
-// Dates are YYYY-MM-DD, so string compare orders them. Shown as text, not just a dot.
-const lateReason = (job: Job) => {
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-  if (job.status === 'completed' || job.status === 'creation_rejected') return null;
-  if (job.delivery_date && job.delivery_date < today) return 'Past delivery date';
-  if (job.status === 'created' && job.start_date && job.start_date < today) return 'Start date passed';
-  return null;
-};
 
 const JobsEmptyState: React.FC<{
   isFiltered: boolean;
@@ -153,6 +139,7 @@ const Jobs: React.FC = () => {
   const [showCreateModal, setShowCreateModal] = useState(searchParams.get('new') === '1');
   const [editingJob, setEditingJob] = useState<Job | null>(null);
   const [actionJob, setActionJob] = useState<Job | null>(null);
+  const [closingJob, setClosingJob] = useState<Job | null>(null);
   const [actionModalTab, setActionModalTab] = useState<'actions' | 'checklists'>('actions');
   // One confirmation for everything that cannot be undone.
   const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; needsReason?: boolean; run: (reason: string) => Promise<unknown> | void } | null>(null);
@@ -369,6 +356,7 @@ const Jobs: React.FC = () => {
                     job={job}
                     getWorkerName={getWorkerName}
                     onEdit={() => setEditingJob(job)}
+                    onClose={() => setClosingJob(job)}
                     onDelete={() => askDelete(job)}
                   />
                 ))}
@@ -384,7 +372,8 @@ const Jobs: React.FC = () => {
                 <TableHeader className="bg-muted/60">
                   <TableRow>
                     <TableHead>Job</TableHead>
-                    <TableHead>Customer</TableHead>
+                    <TableHead>City</TableHead>
+                    <TableHead>Start date</TableHead>
                     <TableHead>Installer</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="w-[150px] text-right">Actions</TableHead>
@@ -397,6 +386,7 @@ const Jobs: React.FC = () => {
                       job={job}
                       getWorkerName={getWorkerName}
                       onEdit={() => setEditingJob(job)}
+                      onClose={() => setClosingJob(job)}
                       onDelete={() => askDelete(job)}
                     />
                   ))}
@@ -457,6 +447,10 @@ const Jobs: React.FC = () => {
           onSuccess={handleSuccess}
           isSuperadmin={isSuperadmin}
         />
+      )}
+
+      {closingJob && (
+        <CloseJobDialog job={closingJob} onClose={() => setClosingJob(null)} onSuccess={() => { setClosingJob(null); handleSuccess(); }} />
       )}
 
       {actionJob && (
@@ -643,14 +637,18 @@ const TableSkeleton: React.FC = () => (
   </div>
 );
 
-const JobActionsMenu: React.FC<{ job: Job; onEdit: () => void; onDelete: () => void }> = ({ job, onEdit, onDelete }) => (
+const JobActionsMenu: React.FC<{ job: Job; onEdit: () => void; onClose: () => void; onDelete: () => void }> = ({ job, onEdit, onClose, onDelete }) => (
   <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button variant="ghost" size="icon" className="size-9" aria-label={`More actions for ${job.name || 'this job'}`}>
+      <Button variant="ghost" size="icon" className="size-9" onClick={(e) => e.stopPropagation()} aria-label={`More actions for ${job.name || 'this job'}`}>
         <MoreVertical className="size-4" />
       </Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="w-48">
+    <DropdownMenuContent align="end" className="w-48" onClick={(e) => e.stopPropagation()}>
+      {job.status === 'in_progress' && <DropdownMenuItem onClick={onClose}><CheckCircle2 className="mr-2 size-4" />Mark as done</DropdownMenuItem>}
+      {!job.assigned_ip_id && !['completed', 'creation_rejected'].includes(job.status ?? '') && (
+        <DropdownMenuItem asChild><Link to={`/dashboard/jobs/${job.id}?choose=installer`}><User className="mr-2 size-4" />Choose installer</Link></DropdownMenuItem>
+      )}
       <DropdownMenuItem onClick={onEdit}><Pencil className="mr-2 size-4" />Change details</DropdownMenuItem>
       <DropdownMenuItem asChild>
         <Link to={`/dashboard/document-automation?job=${job.id}`}><FileSpreadsheet className="mr-2 size-4" />Create report</Link>
@@ -680,38 +678,32 @@ const InstallerCell: React.FC<{ job: Job; getWorkerName: (id?: number | null) =>
 };
 
 const JobStatusCell: React.FC<{ job: Job }> = ({ job }) => {
-  const statusMeta = getJobStatusMeta(job.status);
-  const late = lateReason(job);
-  return (
-    <span className="flex flex-col items-start gap-1">
-      <StatusBadge status={statusMeta.status}>{statusMeta.label}</StatusBadge>
-      {late && <StatusBadge status="danger">{late}</StatusBadge>}
-    </span>
-  );
+  const { label, tone } = jobStatusLabel(job);
+  return <StatusBadge status={tone}>{label}</StatusBadge>;
 };
-
-const openLabel = (job: Job) => (job.status === 'created' ? 'Start' : job.status === 'paused' ? 'Resume' : 'Open');
 
 const JobMobileCard: React.FC<{
   job: Job;
   getWorkerName: (id?: number | null) => string | null;
   onEdit: () => void;
+  onClose: () => void;
   onDelete: () => void;
-}> = ({ job, getWorkerName, onEdit, onDelete }) => (
+}> = ({ job, getWorkerName, onEdit, onClose, onDelete }) => (
   <article className="space-y-3 p-4">
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
-        <Link to={`/dashboard/jobs/${job.id}`} className="block truncate text-sm font-semibold hover:underline">{job.name || 'Untitled job'}</Link>
+        <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 break-words text-sm font-semibold hover:underline">{job.name || 'Untitled job'}</Link>
         <p className="mt-1 text-xs text-muted-foreground">{job.customer_name || 'No customer name'} · {job.city || 'No city'}</p>
+        <p className="text-xs text-muted-foreground">Starts {job.start_date || 'not set'}</p>
       </div>
-      <JobActionsMenu job={job} onEdit={onEdit} onDelete={onDelete} />
+      <JobActionsMenu job={job} onEdit={onEdit} onClose={onClose} onDelete={onDelete} />
     </div>
     <div className="flex items-center justify-between gap-3">
       <InstallerCell job={job} getWorkerName={getWorkerName} />
       <JobStatusCell job={job} />
     </div>
-    <Button asChild className="w-full" variant={job.status === 'created' || job.status === 'paused' ? 'default' : 'outline'}>
-      <Link to={`/dashboard/jobs/${job.id}`}>{openLabel(job)} job</Link>
+    <Button asChild className="w-full" variant="outline">
+      <Link to={`/dashboard/jobs/${job.id}`}>Open job</Link>
     </Button>
   </article>
 );
@@ -720,28 +712,36 @@ const JobRow: React.FC<{
   job: Job;
   getWorkerName: (id?: number | null) => string | null;
   onEdit: () => void;
+  onClose: () => void;
   onDelete: () => void;
-}> = ({ job, getWorkerName, onEdit, onDelete }) => (
-  <TableRow>
-    <TableCell className="font-medium">
-      <Link to={`/dashboard/jobs/${job.id}`} className="hover:underline">{job.name || 'Untitled job'}</Link>
-      <span className="block font-mono text-xs font-normal text-muted-foreground tabular-nums">#{job.id}</span>
-    </TableCell>
-    <TableCell>
-      {job.customer_name || '—'}
-      <span className="block text-xs text-muted-foreground">{job.city}</span>
-    </TableCell>
-    <TableCell><InstallerCell job={job} getWorkerName={getWorkerName} /></TableCell>
-    <TableCell><JobStatusCell job={job} /></TableCell>
-    <TableCell className="text-right">
-      <div className="flex items-center justify-end gap-1">
-        <Button asChild size="sm" variant={job.status === 'created' || job.status === 'paused' ? 'default' : 'outline'}>
-          <Link to={`/dashboard/jobs/${job.id}`}>{openLabel(job)}</Link>
-        </Button>
-        <JobActionsMenu job={job} onEdit={onEdit} onDelete={onDelete} />
-      </div>
-    </TableCell>
-  </TableRow>
-);
+}> = ({ job, getWorkerName, onEdit, onClose, onDelete }) => {
+  const navigate = useNavigate();
+  const open = () => navigate(`/dashboard/jobs/${job.id}`);
+  return (
+    <TableRow
+      className="cursor-pointer"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }}
+    >
+      <TableCell className="font-medium">
+        {job.customer_name || job.name || 'Untitled job'}
+        <span className="block font-mono text-xs font-normal text-muted-foreground tabular-nums">#{job.id}</span>
+      </TableCell>
+      <TableCell>{job.city || '—'}</TableCell>
+      <TableCell>{job.start_date || '—'}</TableCell>
+      <TableCell><InstallerCell job={job} getWorkerName={getWorkerName} /></TableCell>
+      <TableCell><JobStatusCell job={job} /></TableCell>
+      <TableCell className="text-right">
+        <div className="flex items-center justify-end gap-1">
+          <Button asChild size="sm" variant="outline" onClick={(e) => e.stopPropagation()}>
+            <Link to={`/dashboard/jobs/${job.id}`}>Open</Link>
+          </Button>
+          <JobActionsMenu job={job} onEdit={onEdit} onClose={onClose} onDelete={onDelete} />
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+};
 
 export default Jobs;

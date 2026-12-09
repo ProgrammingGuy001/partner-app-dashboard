@@ -1,19 +1,22 @@
 from app.utils.admin_scope import supervisor_ids, is_global
 import logging
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user
 from app.database import get_db
 from app.model.site_grn import GRNPackage, SiteGRN
 from app.model.user import User
-from app.model.job import Job
+from app.model.ip import ip as IPUser
+from app.model.job import Customer, Job
 from app.schemas.site_grn import (
     GRNCreate,
     GRNResponse,
+    GRNSummary,
     GRNSubmit,
     JobGRNPaperwork,
     OdooPickingInfo,
@@ -205,8 +208,6 @@ def create_grn(
         job = db.query(Job).filter(Job.id == data.job_id).first()
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
-        if job.type != "grn":
-            raise HTTPException(status_code=409, detail="Site GRNs can only be linked to a GRN job")
 
     # Lookup pickings in Odoo — one source document can map to multiple
     pickings = OdooService.get_pickings_by_source_doc(data.source_document)
@@ -284,29 +285,70 @@ def create_grn(
 
 # ─── Admin: list GRNs ─────────────────────────────────────────────────────────
 
+def _scoped_grns(db: Session, current_user: User):
+    query = db.query(SiteGRN)
+    scope = supervisor_ids(db, current_user)
+    if scope is not None:
+        query = query.filter(SiteGRN.job_id.in_(db.query(Job.id).filter(Job.admin_assigned.in_(scope))))
+    return query
+
+
+_STATE_FILTERS = {
+    "pending": lambda: SiteGRN.status == "pending",
+    "checked": lambda: SiteGRN.status == "submitted",
+    "missing": lambda: SiteGRN.has_missing.is_(True),
+    "not_sent": lambda: SiteGRN.odoo_sync_error.isnot(None),
+}
+
+
 @admin_router.get("/", response_model=List[GRNResponse])
 def list_grns(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     job_id: int | None = Query(None, gt=0),
+    state: Literal["pending", "checked", "missing", "not_sent"] | None = Query(None),
+    q: str | None = Query(None, max_length=100),
     db: Session = Depends(get_db),
     current_user: User = Depends(_require_admin),
 ):
-    query = (
-        db.query(SiteGRN)
-        .options(
-            selectinload(SiteGRN.packages),
-            selectinload(SiteGRN.ip_user),
-            selectinload(SiteGRN.created_by),
-            selectinload(SiteGRN.job),
-        )
+    query = _scoped_grns(db, current_user).options(
+        selectinload(SiteGRN.packages),
+        selectinload(SiteGRN.ip_user),
+        selectinload(SiteGRN.created_by),
+        selectinload(SiteGRN.job),
     )
-    scope = supervisor_ids(db, current_user)
-    if scope is not None:
-        query = query.filter(SiteGRN.job_id.in_(db.query(Job.id).filter(Job.admin_assigned.in_(scope))))
     if job_id is not None:
         query = query.filter(SiteGRN.job_id == job_id)
-    return query.order_by(SiteGRN.created_at.desc()).offset(offset).limit(limit).all()
+    if state:
+        query = query.filter(_STATE_FILTERS[state]())
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(or_(
+            SiteGRN.source_document.ilike(like),
+            SiteGRN.odoo_picking_name.ilike(like),
+            SiteGRN.job_id.in_(
+                db.query(Job.id).join(Customer, Job.customer_id == Customer.id).filter(Customer.name.ilike(like))
+            ),
+            SiteGRN.ip_user_id.in_(
+                db.query(IPUser.id).filter(or_(
+                    IPUser.first_name.ilike(like), IPUser.last_name.ilike(like), IPUser.phone_number.ilike(like),
+                ))
+            ),
+        ))
+    return query.order_by(SiteGRN.created_at.desc(), SiteGRN.id.desc()).offset(offset).limit(limit).all()
+
+
+@admin_router.get("/summary", response_model=GRNSummary)
+def grn_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_require_admin),
+):
+    """Whole-list counts, so the tiles are right however many deliveries exist."""
+    base = _scoped_grns(db, current_user).with_entities(SiteGRN.id)
+    return GRNSummary(
+        total=base.count(),
+        **{key: base.filter(cond()).count() for key, cond in _STATE_FILTERS.items()},
+    )
 
 
 @admin_router.get("/job/{job_id}", response_model=JobGRNPaperwork)

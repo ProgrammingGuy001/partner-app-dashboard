@@ -22,6 +22,7 @@ const SiteRequisiteSubmit: React.FC = () => {
     const [detailsLoading, setDetailsLoading] = useState(false);
     const [detailsError, setDetailsError] = useState('');
     const [error, setError] = useState('');
+    const [pocError, setPocError] = useState('');
     const [success, setSuccess] = useState(false);
 
     const formatOrderState = (value?: string) => {
@@ -84,12 +85,13 @@ const SiteRequisiteSubmit: React.FC = () => {
         }
 
         if (!srPoc.trim()) {
-            setError('Type the name of the site contact so the team knows who to call.');
+            setPocError('Type the name of the site contact so the team knows who to call.');
             return;
         }
 
         setLoading(true);
         setError('');
+        setPocError('');
 
         try {
             const resolvedDetails = await fetchSODetails();
@@ -218,7 +220,7 @@ const SiteRequisiteSubmit: React.FC = () => {
                                             <div className="flex items-start gap-3 rounded-lg border bg-muted/30 px-4 py-3">
                                                 <UserCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary/70" />
                                                 <div>
-                                                    <p className="text-xs uppercase tracking-wide text-muted-foreground">Contact on the order</p>
+                                                    <p className="text-xs uppercase tracking-wide text-muted-foreground">Customer reference</p>
                                                     <p className="font-medium text-foreground">{soDetails.client_order_ref || 'N/A'}</p>
                                                 </div>
                                             </div>
@@ -255,10 +257,11 @@ const SiteRequisiteSubmit: React.FC = () => {
                                         id="sr-poc"
                                         type="text"
                                         value={srPoc}
-                                        onChange={(e) => setSrPoc(e.target.value)}
+                                        onChange={(e) => { setSrPoc(e.target.value); setPocError(''); }}
                                         placeholder="Name or email of who to call at the site"
-                                        required
+                                        aria-invalid={!!pocError}
                                     />
+                                    {pocError && <p role="alert" className="text-xs text-destructive">{pocError}</p>}
                                 </div>
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

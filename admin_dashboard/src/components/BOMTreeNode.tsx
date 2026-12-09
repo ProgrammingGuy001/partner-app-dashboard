@@ -15,13 +15,19 @@ const BOMTreeNode: React.FC<Props> = ({ node, depth = 0, selectedProducts, onTog
 
     return (
         <div className="select-none">
-            <div
-                className={`flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 transition-colors hover:bg-secondary ${depth === 0 ? 'bg-primary/5 font-semibold' : ''}`}
+            <label
+                className={`flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 transition-colors hover:bg-secondary ${depth === 0 ? 'bg-primary/5 font-semibold' : ''}`}
                 style={{ paddingLeft: `clamp(0.75rem, ${depth * 1.5 + 0.75}rem, 4rem)` }}
             >
                 <button
-                    onClick={() => hasChildren && setIsExpanded(!isExpanded)}
-                    className={`flex-shrink-0 ${!hasChildren ? 'invisible' : ''}`}
+                    type="button"
+                    onClick={(event) => {
+                        event.preventDefault();
+                        if (hasChildren) setIsExpanded(!isExpanded);
+                    }}
+                    aria-label={isExpanded ? `Collapse ${node.product_name}` : `Expand ${node.product_name}`}
+                    aria-expanded={isExpanded}
+                    className={`flex size-10 flex-shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 ${!hasChildren ? 'invisible' : ''}`}
                 >
                     {isExpanded ? (
                         <ChevronDown className="w-4 h-4 text-muted-foreground" />
@@ -43,10 +49,10 @@ const BOMTreeNode: React.FC<Props> = ({ node, depth = 0, selectedProducts, onTog
                     type="checkbox"
                     checked={selectedProducts.has(node.product_name)}
                     onChange={(event) => onToggle(node, event.target.checked)}
-                    className="h-4 w-4 shrink-0 cursor-pointer accent-primary"
+                    className="size-5 shrink-0 cursor-pointer accent-primary"
                     aria-label={`Select ${node.product_name}`}
                 />
-            </div>
+            </label>
 
             {hasChildren && isExpanded && (
                 <div className="mt-1">
