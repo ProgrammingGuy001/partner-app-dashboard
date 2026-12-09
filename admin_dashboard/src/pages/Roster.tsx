@@ -452,7 +452,7 @@ export default function Roster() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Job roster"
+        title="Weekly roster"
         description={isMobile ? undefined : "Choose which installer works each job, day by day. Installers come from the supervisor's mapping."}
         actions={isMobile ? undefined : (
           <>

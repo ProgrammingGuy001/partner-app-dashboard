@@ -98,7 +98,7 @@ export function LoginForm({
                   Password
                 </FieldLabel>
                 <span className="text-xs font-medium text-muted-foreground">
-                  Forgot it? Ask your admin to reset it.
+                  Forgot your password? Ask a manager to reset it.
                 </span>
               </div>
 

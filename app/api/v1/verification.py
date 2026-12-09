@@ -202,12 +202,8 @@ def check_panel_access(
 ):
     """Check if user has completed all verifications"""
 
-    all_verified = (
-        current_user.is_verified and
-        current_user.is_pan_verified and
-        current_user.is_bank_details_verified and
-        current_user.is_id_verified
-    )
+    # Same rule as get_fully_verified_user: an approved ID opens the jobs.
+    all_verified = bool(current_user.is_id_verified)
 
     # ✅ If verified, fetch jobs assigned to this user only
     if all_verified:

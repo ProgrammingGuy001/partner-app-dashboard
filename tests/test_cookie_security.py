@@ -75,6 +75,11 @@ class CookieBearerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await cookie_bearer(request), "ip-token")
 
+    async def test_partner_routes_ignore_an_admin_session(self):
+        for path in ("/api/v1/auth/me", "/dashboard/roster"):
+            request = make_request(path, {settings.ADMIN_AUTH_COOKIE_NAME: "admin-token"})
+            self.assertIsNone(await cookie_bearer(request), path)
+
     async def test_authorization_header_wins(self):
         request = make_request(
             "/admin/grn/",

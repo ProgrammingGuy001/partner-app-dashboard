@@ -13,7 +13,10 @@ const LEAK_SIGNATURES = [
   /\[sql\b/i,
   /\bparameters:/i,
   /traceback/i,
-  /psycopg|sqlalchemy|asyncpg|xmlrpc|pydantic|odoo/i,
+  /psycopg|sqlalchemy|asyncpg|xmlrpc|pydantic/i,
+  // Raw Odoo faults name their modules ("odoo.exceptions…"); plain "Odoo" in our own advice is fine.
+  /\bodoo\.\w/i,
+  /\w+Error:\s|\bFault\b/,
   /https?:\/\//i,
   /(^|\s)\/(usr|var|home|opt|app|Users)\//,
   /\.py["']?,?\s*line\s*\d+/i,
@@ -68,7 +71,8 @@ export const getApiErrorMessage = (
   const response = (error as ApiErrorShape | null | undefined)?.response;
   const status = response?.status;
   // Show actionable business validation without exposing server diagnostics.
-  if (status && ([400, 409, 422, 503].includes(status) || (preferServerDetail && status === 404)) && isSafeErrorText(response?.data?.detail)) {
+  // 403 too: "Ask another manager" beats a bare "no permission".
+  if (status && ([400, 403, 409, 422, 503].includes(status) || (preferServerDetail && status === 404)) && isSafeErrorText(response?.data?.detail)) {
     return response.data.detail.trim();
   }
   return (status && STATUS_MESSAGES[status]) || fallback;

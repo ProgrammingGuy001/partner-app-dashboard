@@ -149,8 +149,8 @@ export default function Mappings() {
   return (
     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-6">
       <PageHeader
-        title="Mappings"
-        description="A mapping is a rule that decides who can do what: which installers a supervisor can give jobs to, and which checklists each type of job needs."
+        title="Who works where"
+        description="Choose which installers each supervisor can give jobs to, and which checklists each type of job needs."
       />
 
       {failed.map((f) => (

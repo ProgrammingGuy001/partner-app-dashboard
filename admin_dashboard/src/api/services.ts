@@ -408,7 +408,7 @@ export interface PurchaseOrderRequest {
   product_name: string;
   quantity: number;
   unit_price: number;
-  status: 'pending' | 'approved';
+  status: 'pending' | 'approved' | 'rejected';
   requested_at: string;
   requested_by_email?: string | null;
   approved_at?: string | null;
@@ -419,7 +419,7 @@ export interface PurchaseOrderRequest {
   odoo_purchase_order_state?: string | null;
   odoo_invoice_status?: string | null;
   odoo_status_error?: string | null;
-  bill_status: 'not_requested' | 'pending' | 'approved';
+  bill_status: 'not_requested' | 'pending' | 'approved' | 'rejected';
   bill_requested_at?: string | null;
   bill_requested_by_email?: string | null;
   bill_approved_at?: string | null;
@@ -428,6 +428,12 @@ export interface PurchaseOrderRequest {
   odoo_vendor_bill_name?: string | null;
   odoo_vendor_bill_state?: string | null;
   bill_sync_error?: string | null;
+  rejected_at?: string | null;
+  rejected_by_email?: string | null;
+  reject_reason?: string | null;
+  bill_rejected_at?: string | null;
+  bill_rejected_by_email?: string | null;
+  bill_reject_reason?: string | null;
 }
 
 export interface SOLookupResult {
@@ -674,8 +680,8 @@ export const jobAPI = {
     axiosInstance.post('/jobs/resolve-map-url', { url }).then(res => handleResponse(res)),
 
   // Ola Maps through our API, so the key never reaches the browser. 503 = search unavailable.
-  searchPlaces: (q: string): Promise<Place[]> =>
-    axiosInstance.get('/jobs/places/search', { params: { q } }).then(res => handleResponse<{ results: Place[] }>(res).results),
+  searchPlaces: (q: string, signal?: AbortSignal): Promise<Place[]> =>
+    axiosInstance.get('/jobs/places/search', { params: { q }, signal }).then(res => handleResponse<{ results: Place[] }>(res).results),
 
   reversePlace: (lat: number, lng: number): Promise<Place | null> =>
     axiosInstance.get('/jobs/places/reverse', { params: { lat, lng } }).then(res => handleResponse<{ result: Place | null }>(res).result),
@@ -800,8 +806,20 @@ export const jobAPI = {
   },
 };
 
+export interface WaitingCounts {
+  id_checks: number;
+  job_approvals: number | null;
+  invoices: number | null;
+  purchase_orders: number | null;
+  vendor_bills: number | null;
+}
+
 // Admin APIs
 export const adminAPI = {
+  // Null means "not applicable to you" (manager-only counts).
+  getWaitingCounts: (): Promise<WaitingCounts> =>
+    axiosInstance.get('/admin/waiting-counts').then(res => handleResponse(res)),
+
   getIPUsers: (): Promise<IPUser[]> =>
     axiosInstance.get('/admin/ips').then(res => handleResponse(res)),
 
@@ -905,6 +923,12 @@ export const purchaseOrderAPI = {
 
   approveBill: (id: number): Promise<PurchaseOrderRequest> =>
     axiosInstance.post(`/admin/purchase-orders/${id}/bill-request/approve`).then(res => handleResponse(res)),
+
+  reject: (id: number, reason: string): Promise<PurchaseOrderRequest> =>
+    axiosInstance.post(`/admin/purchase-orders/${id}/reject`, { reason }).then(res => handleResponse(res)),
+
+  rejectBill: (id: number, reason: string): Promise<PurchaseOrderRequest> =>
+    axiosInstance.post(`/admin/purchase-orders/${id}/bill-request/reject`, { reason }).then(res => handleResponse(res)),
 };
 
 // Analytics APIs
@@ -1292,6 +1316,26 @@ export const grnAPI = {
 
   submit: (id: number, packages: Array<{ package_id: number; is_received: boolean }>): Promise<GRN> =>
     axiosInstance.post(`/admin/grn/${id}/submit`, { packages }).then(res => handleResponse(res)),
+};
+
+export type TeamRole = 'dev' | 'superadmin' | 'city_ops' | 'supervisor';
+export interface TeamMember {
+  id: number;
+  name: string | null;
+  email: string | null;
+  phone_number: string | null;
+  role: TeamRole;
+  is_active: boolean;
+}
+
+export const teamAPI = {
+  list: (): Promise<TeamMember[]> => axiosInstance.get('/team').then(res => handleResponse(res)),
+  create: (data: { email: string; name: string; phone_number?: string; password: string; role: TeamRole }): Promise<TeamMember> =>
+    axiosInstance.post('/team', data).then(res => handleResponse(res)),
+  setActive: (id: number, is_active: boolean): Promise<TeamMember> =>
+    axiosInstance.patch(`/team/${id}/active`, { is_active }).then(res => handleResponse(res)),
+  resetPassword: (id: number, new_password: string): Promise<{ message: string; email: string }> =>
+    axiosInstance.post(`/team/${id}/reset-password`, { new_password }).then(res => handleResponse(res)),
 };
 
 export interface DevUser {

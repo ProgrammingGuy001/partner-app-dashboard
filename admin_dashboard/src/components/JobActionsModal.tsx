@@ -825,6 +825,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                     billingLoading={billingLoading}
                     billingError={billingError}
                     isManager={isManager}
+                    currentUserEmail={currentUser?.email}
                     onBillingUpdate={(data) => setBillingData(data)}
                   />
                 )}
@@ -867,9 +868,11 @@ const BillingSection: React.FC<{
   billingLoading: boolean;
   billingError: string;
   isManager: boolean;
+  currentUserEmail?: string;
   onBillingUpdate: (data: BillingData) => void;
-}> = ({ job, billingData, billingLoading, billingError, isManager, onBillingUpdate }) => {
+}> = ({ job, billingData, billingLoading, billingError, isManager, currentUserEmail, onBillingUpdate }) => {
   const [actionLoading, setActionLoading] = useState<'request' | 'additional' | 'approve' | 'reject' | null>(null);
+  const [confirmApprove, setConfirmApprove] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [showRejectInput, setShowRejectInput] = useState(false);
   const [showAdditionalInvoice, setShowAdditionalInvoice] = useState(false);
@@ -968,6 +971,10 @@ const BillingSection: React.FC<{
   };
 
   const req: InvoiceRequest | null = billingData?.invoice_request ?? null;
+  // requested_by is the requester's email; the backend refuses self-approval.
+  const askedByMe = Boolean(currentUserEmail && req?.requested_by === currentUserEmail);
+  const rate = Number(billingData?.rate) || 0;
+  const invoiceAmount = rate && billingData?.size ? rate * billingData.size : rate;
 
   return (
     <div className="mt-6 border-t pt-5">
@@ -1046,12 +1053,14 @@ const BillingSection: React.FC<{
               </div>
             </div>
           ) : (
+            <div className="space-y-2">
+              {askedByMe && <p className="text-sm text-muted-foreground">You asked for this. Another manager must approve it.</p>}
             <div className="grid grid-cols-1 gap-2 sm:flex">
               <Button
                 size="sm"
                 className="bg-success hover:bg-success/90"
-                onClick={handleApprove}
-                disabled={!!actionLoading}
+                onClick={() => setConfirmApprove(true)}
+                disabled={!!actionLoading || askedByMe}
               >
                 {actionLoading === 'approve' ? <Loader2 className="animate-spin mr-1 h-3 w-3" /> : <CheckCircle className="mr-1 h-3 w-3" />}
                 Approve
@@ -1064,6 +1073,7 @@ const BillingSection: React.FC<{
               >
                 <XCircle className="mr-1 h-3 w-3" /> Reject
               </Button>
+            </div>
             </div>
           )}
         </div>
@@ -1166,6 +1176,21 @@ const BillingSection: React.FC<{
           </div>
         </div>
       )}
+
+      <AlertDialog open={confirmApprove} onOpenChange={setConfirmApprove}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Approve this invoice?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {invoiceAmount ? `The installer will be paid ₹${invoiceAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} for this job. You cannot undo this.` : 'The installer will be paid for this job. You cannot undo this.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>No, go back</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { setConfirmApprove(false); void handleApprove(); }}>Yes, approve</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

@@ -336,7 +336,7 @@ def _validate_ip_for_supervisor(
     if supervisor_id is None or not is_admin_allowed_for_ip(db, ip_id, supervisor_id):
         raise HTTPException(
             status_code=403,
-            detail="The selected IP is not mapped to this job's supervisor",
+            detail="This installer is not linked to the job's supervisor. Link them in Who works where first.",
         )
     return ip_user
 
@@ -1200,7 +1200,7 @@ def validate_job_completion(
     if db_job.status != "in_progress":
         raise HTTPException(
             status_code=400,
-            detail=f"Only jobs in progress can be finished. Current status: {db_job.status}",
+            detail="This job cannot be handed over now. Check in and start work first." if db_job.status in ("created", "paused") else "This job is already closed.",
         )
 
     # What closes a job depends on its type: installation files handover, NCR and a
@@ -1228,7 +1228,7 @@ def validate_job_completion(
     if "ncr" in attached_documents and db_job.ncr_document_link != supplied["ncr"]:
         raise HTTPException(
             status_code=400,
-            detail="Generate and attach the Level 2 NCR from the admin document form before completion",
+            detail="Your supervisor still needs to add the Level 2 NCR. Ask them, then try again.",
         )
 
     documents = (
@@ -1244,7 +1244,7 @@ def validate_job_completion(
     if documents_by_type != attached_documents:
         raise HTTPException(
             status_code=400,
-            detail="Completion documents must be uploaded for this job in the correct document slots",
+            detail="A document is missing or was added in the wrong place. Upload the Handover Document, Level 2 NCR and Project Report again, then try again.",
         )
 
     # The GRN job is the material-receipt visit, so it is the one that must show a
@@ -1263,7 +1263,7 @@ def validate_job_completion(
         if not has_submitted_grn:
             raise HTTPException(
                 status_code=400,
-                detail="A submitted Site GRN linked to this job is required before a GRN job can be completed",
+                detail="The Site GRN for this job is not submitted yet. Ask your supervisor to submit it, then try again.",
             )
 
     return db_job

@@ -267,7 +267,9 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                           </Button>
                           <Button
                             size="sm" variant="outline" disabled={busy || (isSelf && user.isActive)}
-                            onClick={() => updateMutation.mutate({ id: user.id, data: { isActive: !user.isActive } })}
+                            onClick={() => user.isActive
+                              ? setConfirm({ title: 'Disable this account?', text: `${user.email} will be signed out everywhere and cannot sign in until you enable it again.`, action: 'Disable', run: () => updateMutation.mutate({ id: user.id, data: { isActive: false } }) })
+                              : updateMutation.mutate({ id: user.id, data: { isActive: true } })}
                           >
                             {user.isActive ? 'Deactivate' : 'Activate'}
                           </Button>

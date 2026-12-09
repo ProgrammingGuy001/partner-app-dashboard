@@ -1,6 +1,19 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 
+
+// After a deploy, an open tab asks for page files that no longer exist. One automatic
+// reload fetches the new ones; the timestamp stops a reload loop if the file is truly gone.
+const CHUNK_ERROR = /dynamically imported module|Importing a module script failed|Loading chunk/i;
+const RELOADED_AT = 'chunk-reload-at';
+const reloadOnceForChunkError = (error: Error) => {
+  const last = Number(sessionStorage.getItem(RELOADED_AT) || 0);
+  if (!CHUNK_ERROR.test(String(error?.message)) || Date.now() - last < 30_000) return false;
+  sessionStorage.setItem(RELOADED_AT, String(Date.now()));
+  window.location.reload();
+  return true;
+};
+
 type Props = { children: ReactNode };
 type State = { hasError: boolean };
 
@@ -17,6 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (reloadOnceForChunkError(error)) return;
     if (import.meta.env.DEV) {
       console.error('Unhandled render error', error, info.componentStack);
     }

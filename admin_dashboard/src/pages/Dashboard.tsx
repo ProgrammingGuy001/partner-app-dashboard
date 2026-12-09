@@ -8,7 +8,7 @@ import { getApiErrorMessage } from '@/lib/apiError';
 import { toast } from 'sonner';
 import { useIPUsers } from '@/hooks/useIPUsers';
 import { useAttendance } from '@/hooks/useAttendance';
-import { authAPI, jobAPI, type Job } from '@/api/services';
+import { adminAPI, authAPI, jobAPI, type Job } from '@/api/services';
 import { useIPPerformance, usePayoutReport } from '@/hooks/useAnalytics';
 import { Activity, Briefcase, CheckCircle2, ChevronDown, IndianRupee, Plus, Search, Users } from 'lucide-react';
 import { Card, CardContent } from "@/components/ui/card";
@@ -102,6 +102,13 @@ const Dashboard: React.FC = () => {
   const payoutQuery = usePayoutReport({ period: payoutPeriod }, isSuperadmin);
   const performanceQuery = useIPPerformance(isSuperadmin);
   const pendingJobsQuery = usePendingApprovalJobs(isSuperadmin);
+  // Same key as the sidebar badges, so both share one request.
+  const waitingQuery = useQuery({
+    queryKey: ['admin', 'waiting-counts'],
+    queryFn: () => adminAPI.getWaitingCounts(),
+    enabled: isSuperadmin,
+    refetchInterval: 60 * 1000,
+  });
   // limit 1: only the missing_reports list is used, not the records.
   const attendanceQuery = useAttendance({ date_from: isoDay(-7), date_to: today, limit: 1 });
   const { data: payout, isLoading: payoutLoading } = payoutQuery;
@@ -112,6 +119,7 @@ const Dashboard: React.FC = () => {
     { label: 'Missing visit reports', query: attendanceQuery },
     ...(isSuperadmin ? [
       { label: 'Jobs waiting for approval', query: pendingJobsQuery },
+      { label: 'Invoices, purchase orders and bills waiting', query: waitingQuery },
       { label: 'Payouts', query: payoutQuery },
       { label: 'Installer performance', query: performanceQuery },
     ] : []),
@@ -155,6 +163,10 @@ const Dashboard: React.FC = () => {
   }, [customersQuery.data, siteSearch]);
   const inProgress = useMemo(() => jobs.filter((job) => job.status === 'in_progress'), [jobs]);
   const approvalCount = isSuperadmin ? pendingJobsQuery.data?.length : undefined;
+  const waiting = waitingQuery.data;
+  const invoiceCount = isSuperadmin ? waiting?.invoices ?? undefined : undefined;
+  const orderCount = isSuperadmin ? waiting?.purchase_orders ?? undefined : undefined;
+  const billCount = isSuperadmin ? waiting?.vendor_bills ?? undefined : undefined;
   const missingReports = attendanceQuery.data?.missing_reports?.length;
   const unverifiedInstallers = ipsMissing ? undefined : ips.filter((ip) => !ip.is_id_verified).length;
 
@@ -162,10 +174,13 @@ const Dashboard: React.FC = () => {
   const attention = [
     { count: approvalCount, text: (n: number) => `${n} new job${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/jobs#job-approvals', action: (n: number) => `Review ${n} job${n === 1 ? '' : 's'}` },
     { count: missingReports, text: (n: number) => `${n} visit report${n === 1 ? ' is' : 's are'} missing from the last 7 days`, to: '/dashboard/attendance?filter=report_missing', action: (n: number) => `See ${n} missing report${n === 1 ? '' : 's'}` },
-    { count: unverifiedInstallers, text: (n: number) => `${n} installer${n === 1 ? ' needs' : 's need'} an ID check`, to: '/dashboard/workers', action: (n: number) => `Check ${n} installer ID${n === 1 ? '' : 's'}` },
+    { count: unverifiedInstallers, text: (n: number) => `${n} installer${n === 1 ? ' needs' : 's need'} an ID check`, to: '/dashboard/workers?filter=check', action: (n: number) => `Check ${n} installer ID${n === 1 ? '' : 's'}` },
+    { count: invoiceCount, text: (n: number) => `${n} invoice${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/jobs', action: (n: number) => `Check ${n} invoice${n === 1 ? '' : 's'}` },
+    { count: orderCount, text: (n: number) => `${n} purchase order${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/purchase-orders', action: (n: number) => `Review ${n} purchase order${n === 1 ? '' : 's'}` },
+    { count: billCount, text: (n: number) => `${n} vendor bill${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/purchase-orders#bills', action: (n: number) => `Review ${n} vendor bill${n === 1 ? '' : 's'}` },
   ].filter((item) => item.count);
   const attentionLoading = jobsLoading || ipsLoading || attendanceQuery.isLoading
-    || (isSuperadmin && pendingJobsQuery.isLoading);
+    || (isSuperadmin && (pendingJobsQuery.isLoading || waitingQuery.isLoading));
   const allClear = !attentionLoading && attention.length === 0 && lateJobs.length === 0 && failedQueries.length === 0;
 
   return (
@@ -300,7 +315,9 @@ const Dashboard: React.FC = () => {
                     <TableCell><StatusBadge status={status.tone}>{status.label}</StatusBadge></TableCell>
                     <TableCell className="text-right tabular-nums">{job.start_date ? new Date(job.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</TableCell>
                     <TableCell className="px-5 text-right">
-                      {canStart(job) && !isPausedToday(job) && <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>}
+                      {canStart(job) && !isPausedToday(job) && (!installerName(job) && !job.supervisor_rostered
+                        ? <span className="text-sm text-muted-foreground">Add an installer to start</span>
+                        : <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>)}
                     </TableCell>
                   </TableRow>
                 );
@@ -458,7 +475,9 @@ const Dashboard: React.FC = () => {
                   <Button size="sm" variant="outline" disabled={pausingId === job.id} onClick={() => void togglePauseToday(job)}>
                     {isPausedToday(job) ? 'Undo pause' : 'Pause today'}
                   </Button>
-                  {canStart(job) && !isPausedToday(job) && <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>}
+                  {canStart(job) && !isPausedToday(job) && (!installerName(job)
+                    ? <span className="text-sm text-muted-foreground">Add an installer to start</span>
+                    : <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>)}
                   {job.status === 'in_progress' && <Button size="sm" onClick={() => setClosingJob(job)}>Mark as done</Button>}
                 </li>
               );

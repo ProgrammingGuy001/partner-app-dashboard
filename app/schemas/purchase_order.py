@@ -1,8 +1,8 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class PurchaseOrderRequestCreate(BaseModel):
@@ -12,6 +12,10 @@ class PurchaseOrderRequestCreate(BaseModel):
     service_type: Literal["b2b", "b2c"]
     quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     unit_price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+
+class RejectRequest(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
 class PurchaseVendorResponse(BaseModel):
@@ -30,7 +34,7 @@ class PurchaseOrderRequestResponse(BaseModel):
     product_name: str
     quantity: Decimal
     unit_price: Decimal
-    status: Literal["pending", "approved"]
+    status: Literal["pending", "approved", "rejected"]
     requested_at: datetime
     requested_by_email: str | None = None
     approved_at: datetime | None = None
@@ -41,7 +45,7 @@ class PurchaseOrderRequestResponse(BaseModel):
     odoo_purchase_order_state: str | None = None
     odoo_invoice_status: str | None = None
     odoo_status_error: str | None = None
-    bill_status: Literal["not_requested", "pending", "approved"]
+    bill_status: Literal["not_requested", "pending", "approved", "rejected"]
     bill_requested_at: datetime | None = None
     bill_requested_by_email: str | None = None
     bill_approved_at: datetime | None = None
@@ -50,5 +54,11 @@ class PurchaseOrderRequestResponse(BaseModel):
     odoo_vendor_bill_name: str | None = None
     odoo_vendor_bill_state: str | None = None
     bill_sync_error: str | None = None
+    rejected_at: datetime | None = None
+    rejected_by_email: str | None = None
+    reject_reason: str | None = None
+    bill_rejected_at: datetime | None = None
+    bill_rejected_by_email: str | None = None
+    bill_reject_reason: str | None = None
 
     model_config = ConfigDict(from_attributes=True)

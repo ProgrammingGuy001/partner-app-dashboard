@@ -1,5 +1,5 @@
 from app.utils.admin_scope import is_global, is_manager, supervisor_ids, require_supervisor
-from datetime import datetime, date, time, timedelta
+from datetime import datetime, date, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Path, Query
 from sqlalchemy.orm import Session
@@ -192,6 +192,10 @@ def _ensure_mapping_removal_safe(db: Session, removed_pairs: set[tuple[int, int]
             )
 
 
+def _as_utc(value: datetime | None) -> str | None:
+    return value.replace(tzinfo=timezone.utc).isoformat() if value else None
+
+
 def _serialize_ip_user(ip_user: ip) -> dict:
     return {
         "id": ip_user.id,
@@ -211,8 +215,9 @@ def _serialize_ip_user(ip_user: ip) -> dict:
         "account_number": ip_user.account_number,
         "ifsc_code": ip_user.ifsc_code,
         "account_holder_name": ip_user.account_holder_name,
-        "registered_at": ip_user.registered_at,
-        "verified_at": ip_user.verified_at,
+        # Stored as naive UTC; say so, or browsers read them as local time.
+        "registered_at": _as_utc(ip_user.registered_at),
+        "verified_at": _as_utc(ip_user.verified_at),
         "assigned_admin_ids": [a.admin_id for a in ip_user.admin_assignments],
     }
 
@@ -261,23 +266,32 @@ def verify_ip(
     if request.admin_ids and not getattr(current_user, "is_superadmin", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only a superadmin can change IP admin assignments",
+            detail="Only a superadmin can choose an installer's supervisors",
         )
+
+    # Nothing links a new sign-up to a supervisor, and an unlinked installer is invisible to
+    # every supervisor. So approving one means choosing who they work with.
+    already_linked = db.query(IPAdminAssignment.id).filter(IPAdminAssignment.ip_id == db_ip.id).first()
+    if not already_linked and not request.admin_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Choose the supervisor this installer works with.",
+        )
+
+    supervisors = []
+    for admin_id in request.admin_ids or []:
+        admin = db.query(User).filter(User.id == admin_id).first()
+        if not admin or not admin.is_active:
+            raise HTTPException(status_code=404, detail="That supervisor no longer exists. Refresh and choose again.")
+        if admin.is_superadmin or admin.is_dev:
+            raise HTTPException(status_code=400, detail="Choose a supervisor, not a superadmin.")
+        supervisors.append(admin)
 
     verified_ip = verify_ip_user(db, phone_number)
 
-    # Assign admins if provided
-    if request.admin_ids:
-        # Clear existing assignments
+    if supervisors:
         db.query(IPAdminAssignment).filter(IPAdminAssignment.ip_id == verified_ip.id).delete()
-
-        # Add new assignments
-        for admin_id in request.admin_ids:
-            admin = db.query(User).filter(User.id == admin_id).first()
-            if not admin:
-                raise HTTPException(status_code=404, detail=f"Admin with ID {admin_id} not found")
-            assignment = IPAdminAssignment(ip_id=verified_ip.id, admin_id=admin_id)
-            db.add(assignment)
+        db.add_all(IPAdminAssignment(ip_id=verified_ip.id, admin_id=admin.id) for admin in supervisors)
         db.commit()
 
     # Get assigned admin IDs
@@ -293,6 +307,54 @@ def verify_ip(
         "is_bank_details_verified": verified_ip.is_bank_details_verified,
         "assigned_admin_ids": assigned_admin_ids
     }
+
+
+@router.get("/waiting-counts")
+def get_waiting_counts(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """What is waiting for this user. Manager-only counts are null for everyone else."""
+    from app.model.invoice_request import InvoiceRequest
+    from app.model.purchase_order_request import PurchaseOrderRequest
+
+    visible = [u.id for u in _visible_ip_users(db, current_user) if not u.is_id_verified]
+    id_checks = (
+        db.query(MediaDocument.owner_id)
+        .filter(
+            MediaDocument.owner_type == "ip_user",
+            MediaDocument.status == "id_document_pending_review",
+            MediaDocument.owner_id.in_(visible),
+        )
+        .distinct()
+        .count()
+        if visible
+        else 0
+    )
+    counts = {"id_checks": id_checks, "job_approvals": None, "invoices": None, "purchase_orders": None, "vendor_bills": None}
+    if not is_manager(current_user):
+        return counts
+
+    scope = None if is_global(current_user) else supervisor_ids(db, current_user)
+    jobs = db.query(Job.id).filter(Job.status == "pending_approval")
+    invoices = (
+        db.query(InvoiceRequest.id)
+        .join(Job, InvoiceRequest.job_id == Job.id)
+        .filter(
+            InvoiceRequest.status == "pending",
+            # Nobody approves their own request.
+            (InvoiceRequest.requested_by_id.is_(None)) | (InvoiceRequest.requested_by_id != current_user.id),
+        )
+    )
+    orders = db.query(PurchaseOrderRequest.id)
+    if scope is not None:
+        jobs = jobs.filter(Job.admin_assigned.in_(scope))
+        invoices = invoices.filter(Job.admin_assigned.in_(scope))
+        orders = orders.filter(PurchaseOrderRequest.requested_by_id.in_(scope + [current_user.id]))
+    counts.update(
+        job_approvals=jobs.count(),
+        invoices=invoices.count(),
+        purchase_orders=orders.filter(PurchaseOrderRequest.status == "pending").count(),
+        vendor_bills=orders.filter(PurchaseOrderRequest.bill_status == "pending").count(),
+    )
+    return counts
 
 
 @router.get("/ips")

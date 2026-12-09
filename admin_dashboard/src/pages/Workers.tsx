@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Phone, MapPin, RefreshCw, Search, Users } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { adminAPI, type IPUser } from '@/api/services';
+import { adminAPI, authAPI, type IPUser } from '@/api/services';
 import { useIPUsers, IP_USERS_QUERY_KEY } from '@/hooks/useIPUsers';
 import { getApiErrorMessage } from '@/lib/apiError';
 import { PageHeader } from '@/components/PageHeader';
@@ -10,7 +11,9 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
@@ -36,21 +39,32 @@ const CHECKS = (w: IPUser) => [
 const Workers: React.FC = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<Filter>('all');
+  const [searchParams] = useSearchParams();
+  // Home links here with ?filter=check to open the "Needs checking" list.
+  const [filter, setFilter] = useState<Filter>(searchParams.get('filter') === 'check' ? 'check' : 'all');
   const [openId, setOpenId] = useState<number | null>(null);
   const [verifyId, setVerifyId] = useState<number | null>(null);
+  const [supervisorIds, setSupervisorIds] = useState<number[]>([]);
 
   const { data, isLoading, isError, error, refetch, isFetching } = useIPUsers();
   const workers = data ?? [];
   const opened = workers.find((w) => w.id === openId) ?? null;
   const verifying = workers.find((w) => w.id === verifyId) ?? null;
 
+  const { data: me } = useQuery({ queryKey: ['auth', 'user'], queryFn: authAPI.getCurrentUser, staleTime: 5 * 60 * 1000 });
+  // A new sign-up is linked to nobody, so no supervisor can see them. The superadmin who
+  // approves them chooses who they work with.
+  const needsSupervisor = Boolean(verifying && !verifying.assigned_admin_ids?.length && me?.is_superadmin);
+  const admins = useQuery({ queryKey: ['admin-users'], queryFn: adminAPI.getAdminUsers, enabled: needsSupervisor, staleTime: 5 * 60 * 1000 });
+  const supervisors = (admins.data ?? []).filter((a) => !a.is_superadmin && !a.is_dev && a.isActive !== false);
+
   const verify = useMutation({
-    mutationFn: (w: IPUser) => adminAPI.verifyIPUser(w.phone_number),
+    mutationFn: (w: IPUser) => adminAPI.verifyIPUser(w.phone_number, needsSupervisor ? supervisorIds : undefined),
     onSuccess: (_, w) => {
       queryClient.invalidateQueries({ queryKey: IP_USERS_QUERY_KEY });
       toast.success(`${fullName(w)}'s identity is approved. They can now be given jobs.`);
       setVerifyId(null);
+      setSupervisorIds([]);
       setOpenId(null);
     },
     onError: (err) => toast.error(getApiErrorMessage(err, 'The approval did not go through. Check your connection and try again.')),
@@ -119,7 +133,7 @@ const Workers: React.FC = () => {
           ) : shown.length === 0 ? (
             <div className="py-8 text-center text-muted-foreground">
               <Users className="mx-auto mb-3 size-10 opacity-30" />
-              <p>{workers.length ? 'No installer matches. Clear the search or pick "Everyone".' : isError ? '' : 'No installers have signed up yet.'}</p>
+              <p>{!workers.length ? (isError ? '' : 'No installers have signed up yet.') : search.trim() ? 'No installer matches. Clear the search or pick "Everyone".' : filter === 'check' ? 'Nobody is waiting for an ID check.' : 'No installer is in this list.'}</p>
             </div>
           ) : (
             <ul className="divide-y rounded-md border">
@@ -178,7 +192,7 @@ const Workers: React.FC = () => {
         </Dialog>
       ) : null}
 
-      <Dialog open={verifying !== null} onOpenChange={(open) => !open && setVerifyId(null)}>
+      <Dialog open={verifying !== null} onOpenChange={(open) => { if (!open) { setVerifyId(null); setSupervisorIds([]); } }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Approve {verifying ? fullName(verifying) : 'this installer'}?</DialogTitle>
@@ -197,10 +211,36 @@ const Workers: React.FC = () => {
             ) : (
               <p className="text-muted-foreground">No document has been uploaded. Only approve if you have already confirmed who they are another way.</p>
             )}
+            {needsSupervisor ? (
+              <fieldset className="space-y-2">
+                <legend className="font-medium text-foreground">Which supervisor do they work with?</legend>
+                {admins.isLoading ? <p role="status">Loading supervisors…</p> : admins.isError ? (
+                  <div className="space-y-2">
+                    <p role="alert" className="text-destructive">The supervisor list could not be loaded.</p>
+                    <Button variant="outline" onClick={() => admins.refetch()}>Try again</Button>
+                  </div>
+                ) : supervisors.length === 0 ? (
+                  <p className="text-muted-foreground">There are no supervisor accounts yet. Add one first.</p>
+                ) : (
+                  <div className="max-h-48 space-y-2 overflow-y-auto">
+                    {supervisors.map((a) => (
+                      <div key={a.id} className="flex items-center gap-2">
+                        <Checkbox
+                          id={`approve-sup-${a.id}`}
+                          checked={supervisorIds.includes(a.id)}
+                          onCheckedChange={(on) => setSupervisorIds((ids) => (on ? [...ids, a.id] : ids.filter((id) => id !== a.id)))}
+                        />
+                        <Label htmlFor={`approve-sup-${a.id}`}>{a.name || a.email}</Label>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </fieldset>
+            ) : null}
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setVerifyId(null)}>Not now</Button>
-            <Button onClick={() => verifying && verify.mutate(verifying)} disabled={verify.isPending || documents.isFetching || documents.isError || !verifying}>
+            <Button variant="outline" onClick={() => { setVerifyId(null); setSupervisorIds([]); }}>Not now</Button>
+            <Button onClick={() => verifying && verify.mutate(verifying)} disabled={verify.isPending || documents.isFetching || documents.isError || !verifying || (needsSupervisor && supervisorIds.length === 0)}>
               {verify.isPending ? 'Approving…' : 'Approve identity'}
             </Button>
           </DialogFooter>

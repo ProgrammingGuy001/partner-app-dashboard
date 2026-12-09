@@ -87,20 +87,11 @@ def get_verified_user(current_user: Union[ip, User] = Depends(get_current_user))
 
 
 def get_fully_verified_user(current_user: ip = Depends(get_verified_user)) -> ip:
-    """Dependency to ensure user has completed ALL verifications including admin ID approval"""
-    if not current_user.is_pan_verified:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="PAN not verified. Please complete PAN verification."
-        )
-    if not current_user.is_bank_details_verified:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Bank details not verified. Please complete bank verification."
-        )
+    """Installer whose identity a superadmin approved. PAN and bank details are asked for
+    after approval (they are needed to get paid, not to see jobs or check in)."""
     if not current_user.is_id_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="ID not verified. Please wait for admin approval."
+            detail="Your account is waiting for approval. Ask your supervisor.",
         )
     return current_user

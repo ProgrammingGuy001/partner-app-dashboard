@@ -93,7 +93,7 @@ const Checklists: React.FC = () => {
     <div className="flex flex-col gap-5 sm:gap-6">
       <PageHeader
         title="Checklists"
-        description={canEdit ? 'The steps installers tick off on a job. You can change them here.' : 'The steps installers tick off on a job. Only the head admin can change them.'}
+        description={canEdit ? 'The steps installers tick off on a job. You can change them here.' : 'The steps installers tick off on a job. Only a superadmin can change them.'}
       />
       {canEdit && (
         <Card>

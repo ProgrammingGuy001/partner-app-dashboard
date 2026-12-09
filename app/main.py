@@ -24,6 +24,7 @@ from app.routes.checklist import router as checklist_router
 from app.routes.crm_webhook import router as crm_webhook_router
 from app.routes.interakt_webhook import router as interakt_webhook_router
 from app.routes.dev import router as dev_router
+from app.routes.team import router as team_router
 from app.routes.grn import admin_router as grn_admin_router, ip_router as grn_ip_router
 from app.routes.job import router as job_router
 from app.routes.job_rate import router as job_rate_router
@@ -215,6 +216,7 @@ app.include_router(job_rate_router)
 app.include_router(analytics_router)
 app.include_router(checklist_router)
 app.include_router(dev_router)
+app.include_router(team_router)
 app.include_router(grn_admin_router)
 app.include_router(grn_ip_router)
 app.include_router(purchase_order_router)

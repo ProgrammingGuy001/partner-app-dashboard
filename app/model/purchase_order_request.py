@@ -11,9 +11,9 @@ class PurchaseOrderRequest(Base):
     __tablename__ = "purchase_order_requests"
     __table_args__ = (
         CheckConstraint("service_type IN ('b2b', 'b2c')", name="ck_po_request_service_type"),
-        CheckConstraint("status IN ('pending', 'approved')", name="ck_po_request_status"),
+        CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_po_request_status"),
         CheckConstraint(
-            "bill_status IN ('not_requested', 'pending', 'approved')",
+            "bill_status IN ('not_requested', 'pending', 'approved', 'rejected')",
             name="ck_po_request_bill_status",
         ),
         CheckConstraint("quantity > 0", name="ck_po_request_quantity_positive"),
@@ -47,8 +47,16 @@ class PurchaseOrderRequest(Base):
     odoo_vendor_bill_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     odoo_vendor_bill_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
     bill_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rejected_by_id: Mapped[int | None] = mapped_column(ForeignKey("admin.id"), nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bill_rejected_by_id: Mapped[int | None] = mapped_column(ForeignKey("admin.id"), nullable=True)
+    bill_rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bill_reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     requested_by = relationship("User", foreign_keys=[requested_by_id])
     approved_by = relationship("User", foreign_keys=[approved_by_id])
     bill_requested_by = relationship("User", foreign_keys=[bill_requested_by_id])
     bill_approved_by = relationship("User", foreign_keys=[bill_approved_by_id])
+    rejected_by = relationship("User", foreign_keys=[rejected_by_id])
+    bill_rejected_by = relationship("User", foreign_keys=[bill_rejected_by_id])

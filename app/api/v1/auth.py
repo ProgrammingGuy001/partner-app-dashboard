@@ -130,7 +130,8 @@ def verify_otp(request: Request, otp_data: OTPVerification, response: Response, 
 
     # Update user verification status
     user.is_verified = True
-    user.verified_at = datetime.now(timezone.utc)
+    # Naive UTC, like created_at: an aware value is shifted to IST by the DB session.
+    user.verified_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.commit()
     db.refresh(user)
 

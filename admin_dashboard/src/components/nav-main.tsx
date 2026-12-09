@@ -7,6 +7,7 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
@@ -17,6 +18,8 @@ interface NavGroup {
     title: string
     url: string
     icon?: LucideIcon
+    // Items waiting here: a number, or "?" when the count could not be loaded.
+    badge?: number | "?"
   }[]
 }
 
@@ -57,6 +60,14 @@ export function NavMain({
                       <span>{item.title}</span>
                     </Link>
                   </SidebarMenuButton>
+                  {item.badge !== undefined && item.badge !== 0 && (
+                    <SidebarMenuBadge
+                      title={item.badge === "?" ? "Waiting count unavailable" : `${item.badge} waiting`}
+                      className={item.badge === "?" ? "text-muted-foreground" : "bg-primary text-primary-foreground"}
+                    >
+                      {item.badge}
+                    </SidebarMenuBadge>
+                  )}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>

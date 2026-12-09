@@ -85,10 +85,10 @@ function start() {
   }
 }
 
-export const chosenLang = () => sessionStorage.getItem(KEY);
+export const chosenLang = () => localStorage.getItem(KEY);
 
 export async function applyLanguage(lang: 'en' | 'hi') {
-  sessionStorage.setItem(KEY, lang);
+  localStorage.setItem(KEY, lang);
   if (lang !== 'hi') return;
   const res = await fetch(`${import.meta.env.BASE_URL}hi.json`);
   loadDict(await res.json());
@@ -97,9 +97,9 @@ export async function applyLanguage(lang: 'en' | 'hi') {
 
 // Text is swapped in place, so a reload is the clean way to change language mid-session.
 export function switchLanguage(lang: 'en' | 'hi') {
-  sessionStorage.setItem(KEY, lang);
+  localStorage.setItem(KEY, lang);
   window.location.reload();
 }
 
-// Reload within the same session keeps the choice without asking again.
+// The choice is kept on this device, so the question is asked only once.
 if (typeof document !== 'undefined' && chosenLang() === 'hi') void applyLanguage('hi');

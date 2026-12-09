@@ -142,7 +142,7 @@ const Jobs: React.FC = () => {
   const [closingJob, setClosingJob] = useState<Job | null>(null);
   const [actionModalTab, setActionModalTab] = useState<'actions' | 'checklists'>('actions');
   // One confirmation for everything that cannot be undone.
-  const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; needsReason?: boolean; run: (reason: string) => Promise<unknown> | void } | null>(null);
+  const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; safe?: boolean; needsReason?: boolean; run: (reason: string) => Promise<unknown> | void } | null>(null);
   const [reason, setReason] = useState('');
   const [page, setPage] = useState(1);
 
@@ -295,7 +295,7 @@ const Jobs: React.FC = () => {
             isLoading={pendingLoading || workersLoading}
             getWorkerName={getWorkerName}
             onEdit={(job) => setEditingJob(job)}
-            onApprove={(id) => approveJobMutation.mutate(id)}
+            onApprove={(id) => setConfirm({ title: 'Approve this job?', text: 'The installer can start work on it once you approve.', action: 'Yes, approve', safe: true, run: () => approveJobMutation.mutate(id) })}
             onReject={askRejectJob}
             isMutating={approveJobMutation.isPending || rejectJobMutation.isPending}
           />
@@ -423,7 +423,7 @@ const Jobs: React.FC = () => {
             <AlertDialogAction
               disabled={Boolean(confirm?.needsReason) && !reason.trim()}
               onClick={() => { void confirm?.run(reason); setConfirm(null); setReason(''); }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className={confirm?.safe ? undefined : "bg-destructive text-destructive-foreground hover:bg-destructive/90"}
             >
               {confirm?.action}
             </AlertDialogAction>

@@ -2,7 +2,8 @@ import axios from "axios";
 import axiosRetry from "axios-retry";
 import Cookies from "js-cookie";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "https://adminapi.modula.in";
+// A dev server with no .env talks to the local API, never production.
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? "http://localhost:8000" : "https://adminapi.modula.in");
 
 
 const CSRF_COOKIE_NAMES = ["csrf_token", "csrftoken", "XSRF-TOKEN"];

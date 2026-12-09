@@ -1,5 +1,4 @@
-import { useState } from "react"
-import { CircleUser, EllipsisVertical, KeyRound, Languages, Loader2, LogOut } from "lucide-react"
+import { CircleUser, EllipsisVertical, KeyRound, Languages, LogOut } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -15,17 +14,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -34,7 +22,6 @@ import {
 import { Link, useNavigate } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
 import { authAPI } from "@/api/services"
-import { getApiErrorMessage } from "@/lib/apiError"
 import { chosenLang, switchLanguage } from "@/lib/i18n"
 
 export function NavUser({
@@ -45,16 +32,13 @@ export function NavUser({
     email: string
     is_superadmin?: boolean
     is_dev?: boolean
+    is_city_ops?: boolean
   }
 }>) {
   const { isMobile } = useSidebar()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
-  const [resetOpen, setResetOpen] = useState(false)
-  const [targetEmail, setTargetEmail] = useState("")
-  const [newPassword, setNewPassword] = useState("")
-  const [submitting, setSubmitting] = useState(false)
 
   const handleLogout = async () => {
     try {
@@ -65,25 +49,6 @@ export function NavUser({
     }
     queryClient.clear()
     navigate('/login')
-  }
-
-  const handleResetPassword = async () => {
-    if (!targetEmail.trim() || newPassword.length < 8) {
-      toast.error("Enter the admin's email and a new password with at least 8 characters")
-      return
-    }
-    setSubmitting(true)
-    try {
-      await authAPI.resetPassword(targetEmail.trim(), newPassword)
-      toast.success(`Password reset for ${targetEmail.trim()}`)
-      setResetOpen(false)
-      setTargetEmail("")
-      setNewPassword("")
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, "The password was not changed. Check the email and try again."))
-    } finally {
-      setSubmitting(false)
-    }
   }
 
   return (
@@ -144,11 +109,13 @@ export function NavUser({
               <span translate="no">{chosenLang() === "hi" ? "Switch to English" : "हिंदी में बदलें"}</span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            {(user.is_superadmin || user.is_dev) && (
+            {(user.is_superadmin || user.is_dev || user.is_city_ops) && (
               <>
-                <DropdownMenuItem onClick={() => setResetOpen(true)}>
-                  <KeyRound />
-                  Reset admin password
+                <DropdownMenuItem asChild>
+                  <Link to="/dashboard/team">
+                    <KeyRound />
+                    Reset admin password
+                  </Link>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
               </>
@@ -160,50 +127,6 @@ export function NavUser({
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
-
-      <Dialog open={resetOpen} onOpenChange={setResetOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Reset admin password</DialogTitle>
-            <DialogDescription>
-              Set a new password for another admin. They will need to use it the next time they sign in. Nothing else changes.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 py-2">
-            <div className="grid gap-2">
-              <Label htmlFor="reset-email">Admin email</Label>
-              <Input
-                id="reset-email"
-                type="email"
-                placeholder="admin@ayena.in"
-                value={targetEmail}
-                onChange={(e) => setTargetEmail(e.target.value)}
-                autoComplete="off"
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="reset-password">New password</Label>
-              <Input
-                id="reset-password"
-                type="password"
-                placeholder="At least 8 characters"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                autoComplete="new-password"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setResetOpen(false)} disabled={submitting}>
-              Cancel
-            </Button>
-            <Button onClick={handleResetPassword} disabled={submitting}>
-              {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Reset password
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </SidebarMenu>
   )
 }

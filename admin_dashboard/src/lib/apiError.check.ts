@@ -39,6 +39,15 @@ ok(
 // Status copy beats a vague caller fallback where it genuinely helps.
 ok(getApiErrorMessage(err(429, {}), 'Failed').startsWith('Too many attempts'), '429 gets rate-limit copy');
 ok(getApiErrorMessage(err(403, {}), 'Failed').includes("don't have permission"), '403 gets permission copy');
+ok(
+  getApiErrorMessage(err(403, { detail: 'You cannot approve an invoice request you created. Ask another manager.' }), 'Failed').startsWith('You cannot approve'),
+  '403 reason passes through',
+);
+ok(
+  getApiErrorMessage(err(409, { detail: 'Confirm the RFQ as a purchase order in Odoo first' }), 'Failed').startsWith('Confirm the RFQ'),
+  'business advice that names Odoo passes through',
+);
+ok(!isSafeErrorText('odoo.exceptions.ValidationError: bad uom'), 'raw Odoo faults blocked');
 
 // Endpoints that opt in show their own 404 text; everyone else keeps the generic copy.
 ok(

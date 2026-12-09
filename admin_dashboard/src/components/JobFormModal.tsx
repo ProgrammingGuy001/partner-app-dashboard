@@ -5,9 +5,11 @@ import { toast } from "sonner";
 import {
   type Job,
   type JobUpdate,
+  type Place,
   type SOCompanyMatch,
   type SOLookupResult,
   adminAPI,
+  authAPI,
   jobAPI,
   rosterAPI,
 } from "@/api/services";
@@ -50,9 +52,11 @@ import {
   Check,
 } from "lucide-react";
 import type { ResolvedAddress } from "@/components/LocationPicker";
+import { AddressSuggestions } from "@/components/AddressSuggestions";
+import { usePlaceSearch } from "@/hooks/usePlaceSearch";
 import { Skeleton } from "@/components/ui/skeleton";
 
-// Leaflet is most of this form's weight; load it beside the form instead of before it.
+// The map is most of this form's weight; load it beside the form instead of before it.
 const LocationPicker = lazy(() => import("@/components/LocationPicker"));
 import { getApiErrorMessage } from "@/lib/apiError";
 
@@ -189,6 +193,16 @@ interface JobFormModalProps {
   isSuperadmin?: boolean;
 }
 
+const ODOO_DOWN = "The office system (Odoo) is not answering. Try again in a minute, or fill in the details by hand.";
+
+// 404 means no such order; no answer, a timeout or a 5xx means Odoo is unreachable.
+const salesOrderError = (err: unknown, notFound: string) => {
+  const status = (err as { response?: { status?: number } } | null)?.response?.status;
+  if (status === 404) return notFound;
+  if (!status || status >= 500) return ODOO_DOWN;
+  return getApiErrorMessage(err, ODOO_DOWN);
+};
+
 const JobFormModal: React.FC<JobFormModalProps> = ({
   initialStep,
   initialCustomer,
@@ -227,6 +241,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   // Use React Query hooks instead of direct API calls - enables caching and deduplication
   const { data: ipUsers = [] } = useApprovedIPUsers();
   const { data: customers = [] } = useCustomers();
+  // Rate cards: the backend allows only real superadmins, not dev or city ops.
+  const { data: me } = useQuery({
+    queryKey: ["auth", "user"],
+    queryFn: () => authAPI.getCurrentUser(),
+    staleTime: 1000 * 60 * 5,
+  });
+  const isRateAdmin = Boolean(me?.is_superadmin);
   const { data: admins } = useQuery({
     queryKey: ["admin-users"],
     queryFn: () => adminAPI.getAdminUsers(),
@@ -300,7 +321,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   const latitude = watch("latitude");
   const longitude = watch("longitude");
   const geofenceRadius = watch("geofence_radius");
-  const [address1, city, state, pincode] = watch(["address_line_1", "city", "state", "pincode"]);
+  const pincode = watch("pincode");
   const normalizedJobType = (jobType || "").trim().toLowerCase();
   const jobRateId = watch("job_rate_id");
   const selectedRateCard = useMemo(
@@ -512,7 +533,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
         (match) => match.company_id !== null,
       );
       if (!matches.length) {
-        setSoError(`Sales Order '${soNumber}' was not found in any company`);
+        setSoError(`Sales Order '${soNumber}' was not found`);
         return;
       }
       setSoMatches(matches);
@@ -522,7 +543,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
         await loadSalesOrder(soNumber, companyId);
       }
     } catch (err: unknown) {
-      setSoError(getApiErrorMessage(err, "Could not find that Sales Order"));
+      setSoError(salesOrderError(err, `Sales Order '${soNumber}' was not found`));
     } finally {
       setSoLoading(false);
     }
@@ -536,7 +557,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     try {
       await loadSalesOrder(soLookup.trim(), Number(value));
     } catch (err: unknown) {
-      setSoError(getApiErrorMessage(err, "Could not fetch that Sales Order"));
+      setSoError(salesOrderError(err, "That Sales Order was not found"));
     } finally {
       setSoLoading(false);
     }
@@ -649,7 +670,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       setSubmitError(
         getApiErrorMessage(
           err,
-          "The job was not saved. Check the fields marked in red, then try again.",
+          Object.keys(errors).length
+            ? "The job was not saved. Check the fields marked in red, then try again."
+            : "The job was not saved. Try again in a minute.",
         ),
       );
     }
@@ -671,6 +694,33 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   const isLoading = createJobMutation.isPending || updateJobMutation.isPending;
   const isExistingCustomerSelected = !!selectedCustomerId;
   const customerFieldsReadOnly = isExistingCustomerSelected && !(job && isSuperadmin);
+
+  // Suggestions follow only what the admin types: a value filled in by the sales order,
+  // the customer record or a picked suggestion never triggers a paid search.
+  const [addressSearch, setAddressSearch] = useState("");
+  const [addressOpen, setAddressOpen] = useState(false);
+  const addressSuggest = usePlaceSearch(addressSearch, addressOpen && !customerFieldsReadOnly);
+  const pickAddress = async (place: Place) => {
+    setAddressOpen(false);
+    setAddressSearch("");
+    const picked = place.address;
+    setValue("address_line_1", picked.address_line_1 || place.label, { shouldValidate: true });
+    (["address_line_2", "city", "state", "pincode"] as const).forEach((field) => {
+      const value = picked[field];
+      if (value) setValue(field, value, { shouldValidate: true });
+    });
+    // The suggestion is the exact site: pin it with the tight default radius.
+    setValue("latitude", place.lat, { shouldValidate: true });
+    setValue("longitude", place.lng, { shouldValidate: true });
+    setValue("geofence_radius", 100, { shouldValidate: true });
+    // One extra call only when the suggestion left city, state or pincode unknown.
+    if (picked.city && picked.state && picked.pincode) return;
+    const full = await jobAPI.reversePlace(place.lat, place.lng).catch(() => null);
+    (["city", "state", "pincode"] as const).forEach((field) => {
+      const value = full?.address[field];
+      if (!picked[field] && value) setValue(field, value, { shouldValidate: true });
+    });
+  };
 
   return (
     <Dialog open={true} onOpenChange={onClose}>
@@ -1068,14 +1118,34 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>
               <div className="space-y-2">
                 <Label htmlFor="address_line_1">Street address</Label>
-                <Input
-                  id="address_line_1"
-                  {...register("address_line_1")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.address_line_1}
-                  placeholder="Street, Building, Apartment"
-                />
+                <AddressSuggestions
+                  places={addressSuggest.places}
+                  error={addressSuggest.error}
+                  searched={addressSuggest.searched}
+                  open={addressOpen && !customerFieldsReadOnly}
+                  onPick={pickAddress}
+                  onClose={() => setAddressOpen(false)}
+                >
+                  <div className="relative">
+                    <Input
+                      id="address_line_1"
+                      {...register("address_line_1", {
+                        onChange: (e) => {
+                          setAddressSearch(e.target.value);
+                          setAddressOpen(true);
+                        },
+                      })}
+                      readOnly={customerFieldsReadOnly}
+                      className={customerFieldsReadOnly ? "bg-muted" : "pr-8"}
+                      aria-invalid={!!errors.address_line_1}
+                      autoComplete="off"
+                      placeholder="Start typing: building, street or area"
+                    />
+                    {addressSuggest.searching && (
+                      <Loader2 className="absolute right-2 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
+                    )}
+                  </div>
+                </AddressSuggestions>
                 {errors.address_line_1 && (
                   <p className="text-xs text-destructive">
                     {errors.address_line_1.message}
@@ -1147,7 +1217,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>
               </div>
             </section>
-              {/* Mounted only while visible: Leaflet measures its box once, on mount. */}
+              {/* Mounted only while visible, so the map loads only on this step. */}
               {step === "site" && <div className="space-y-2">
                 <Suspense fallback={<Skeleton className="h-72 w-full" />}>
                 <LocationPicker
@@ -1166,7 +1236,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     });
                   }}
                   onAddress={fillEmptyAddress}
-                  address={[address1, city, state, pincode].filter(Boolean).join(", ")}
                   pincode={pincode}
                 />
                 </Suspense>
@@ -1312,7 +1381,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               <div className="space-y-2 md:col-span-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="job_rate_id">Rate card</Label>
-                  {isSuperadmin && (
+                  {isRateAdmin && (
                     <Button
                       type="button"
                       variant="ghost"

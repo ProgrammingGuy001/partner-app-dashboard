@@ -11,7 +11,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_verified_user
+from app.api.deps import get_fully_verified_user
 from app.core.security import get_current_user
 from app.crud.job import sync_job_roster_defaults
 from app.database import get_db
@@ -864,7 +864,7 @@ def update_roster_slot(
 def get_my_roster(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
-    current_user: ip = Depends(get_verified_user),
+    current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
     start, end = _date_range(date_from, date_to)

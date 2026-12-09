@@ -8,7 +8,7 @@ import logging
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_verified_user
+from app.api.deps import get_fully_verified_user
 from app.crud.job import get_ip_job_by_id, start_job
 from app.database import get_db
 from app.model.attendance import DailyAttendance
@@ -101,7 +101,7 @@ async def record_independent_attendance(
     progress_photos: Annotated[list[UploadFile] | None, File()] = None,
     # Why they are working this Sunday. Only read when the day is flagged for review.
     sunday_reason: Annotated[str | None, Form(max_length=500)] = None,
-    current_user: ip = Depends(get_verified_user),
+    current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
     """Record attendance, optionally against one assigned job."""
@@ -383,12 +383,12 @@ async def record_independent_attendance(
         "job_status": job.status if job else None,
     }
     # Say what is still open rather than refusing the attendance over it.
-    warnings = []
+    warnings = [far_from_site_warning(fence_distance, fence_within)]
     if sunday_check_in:
         warnings.append(
             "Your Sunday work request for today was rejected. Attendance is recorded, but please talk to your supervisor."
             if sunday_request.status == "rejected"
-            else "Sunday work is flagged for superadmin review."
+            else "Sunday work needs approval. Your supervisor will review it."
             if sunday_request.status == "pending"
             else None
         )
@@ -397,20 +397,28 @@ async def record_independent_attendance(
     if attendance_type == "check_out" and job is not None:
         pending = checklist_items_pending(db, [job.id]).get(job.id, 0)
         if pending:
-            warnings.append(
-                f"{pending} checklist item{'s are' if pending > 1 else ' is'} still not approved for this job."
-            )
+            warnings.append(f"Your supervisor still has to check {pending} checklist items.")
     warnings = [warning for warning in warnings if warning]
     if warnings:
+        # One line per warning so each can be translated; "warning" stays for older clients.
+        response["warnings"] = warnings
         response["warning"] = " ".join(warnings)
     return response
+
+
+def far_from_site_warning(distance_meters: float | None, within_geofence: bool | None) -> str | None:
+    """Tell the installer when a check-in or check-out was recorded outside the site fence."""
+    if within_geofence is not False or distance_meters is None:
+        return None
+    distance = f"{distance_meters / 1000:.1f} km" if distance_meters >= 1000 else f"{round(distance_meters)} m"
+    return f"You are {distance} from the site. Your supervisor will see this."
 
 
 @router.get("", response_model=dict)
 def get_independent_attendance(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
-    current_user: ip = Depends(get_verified_user),
+    current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
     """Return attendance history and any job/day with a missing report."""

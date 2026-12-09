@@ -33,7 +33,7 @@ IP_HEADERS = [
     "Distance from site (m)",
     "Inside geofence",
     "Report status",
-    "Recorded at",
+    "Recorded at (IST)",
     "Photo URL",
     "Report URL",
 ]
@@ -48,7 +48,7 @@ SUPERVISOR_HEADERS = [
     "Distance from site (m)",
     "Inside geofence",
     "Notes",
-    "Marked at",
+    "Marked at (IST)",
     "Photo URL",
 ]
 
@@ -62,10 +62,10 @@ DEPLOYMENT_HEADERS = [
     "City",
     "Rostered",
     "Status",
-    "Checked in",
+    "Checked in (IST)",
     "Distance from site (m)",
     "Location check",
-    "Checked out",
+    "Checked out (IST)",
     "Report",
     "Also checked in at",
 ]
@@ -113,7 +113,7 @@ def _write_sheet(sheet, headers: list[str], rows: list[list]) -> None:
     sheet.freeze_panes = "A2"
 
 
-def _ip_rows(
+def _ip_records(
     db: Session,
     *,
     visible_phones: list[str] | None,
@@ -121,11 +121,9 @@ def _ip_rows(
     phone: str | None,
     date_from: date | None,
     date_to: date | None,
-    phone_to_name: dict,
-    report_status,
     time_from: dtime | None = None,
     time_to: dtime | None = None,
-) -> list[list]:
+) -> list[DailyAttendance]:
     query = db.query(DailyAttendance)
     # visible_phones is None for a superadmin (no scoping); an empty list means the
     # caller supervises nobody, which must export nothing rather than everything.
@@ -145,7 +143,10 @@ def _ip_rows(
         query = query.filter(DailyAttendance.attendance_date <= date_to)
 
     query = filter_attendance_time(query, DailyAttendance.recorded_at, time_from, time_to)
-    records = query.order_by(DailyAttendance.recorded_at.desc()).all()
+    return query.order_by(DailyAttendance.recorded_at.desc()).all()
+
+
+def _ip_rows(records: list[DailyAttendance], db: Session, *, phone_to_name: dict, report_status) -> list[list]:
     job_ids = {r.job_id for r in records if r.job_id}
     job_names = {job_id: site[0] for job_id, site in _site_names(db, job_ids).items()}
 
@@ -168,6 +169,40 @@ def _ip_rows(
             r.report_document_url or "",
         ])
     return rows
+
+
+SUMMARY_HEADERS = [
+    "Installer",
+    "Phone",
+    "Days present",
+    "Days with check-out",
+    "Missing reports",
+    "Check-ins outside site area",
+    "Sunday days",
+]
+
+
+def _summary_rows(records: list[DailyAttendance], phone_to_name: dict) -> list[list]:
+    """One row per installer over the whole range. A day counts once however many jobs
+    the installer checked in at; a check-in is outside the site area only when a
+    geofence was measured and failed."""
+    people: dict[str, dict] = {}
+    for r in records:
+        p = people.setdefault(
+            r.phone, {"in": set(), "out": set(), "missing": 0, "outside": 0, "sunday": set()}
+        )
+        if r.attendance_type == "check_in":
+            p["in"].add(r.attendance_date)
+            p["outside"] += r.within_geofence is False
+            if r.attendance_date and r.attendance_date.weekday() == 6:
+                p["sunday"].add(r.attendance_date)
+        elif r.attendance_type == "check_out":
+            p["out"].add(r.attendance_date)
+            p["missing"] += not r.report_document_url
+    return [
+        [phone_to_name.get(phone, ""), phone, len(p["in"]), len(p["out"]), p["missing"], p["outside"], len(p["sunday"])]
+        for phone, p in sorted(people.items(), key=lambda kv: (phone_to_name.get(kv[0], "") or kv[0]).lower())
+    ]
 
 
 def _supervisor_rows(
@@ -244,41 +279,38 @@ def build_attendance_workbook(
     time_to: dtime | None = None,
     deployment: list[list] | None = None,
 ) -> bytes:
-    """Both sheets in one file. Supervisor rows are superadmin-only, matching the
-    permissions on GET /admin/all-attendance — a plain admin gets a header-only sheet."""
+    """Summary, Deployment, Installer attendance and (managers with data only) Supervisor
+    Attendance. All times are IST."""
     workbook = Workbook()
-    ip_sheet = workbook.active
+    first = workbook.active
+    first.title = "Summary"
+    records = _ip_records(
+        db,
+        visible_phones=visible_phones,
+        job_id=job_id,
+        phone=phone,
+        date_from=date_from,
+        date_to=date_to,
+        time_from=time_from,
+        time_to=time_to,
+    )
+    _write_sheet(first, SUMMARY_HEADERS, _summary_rows(records, phone_to_name))
     if deployment is not None:
-        # Who went where comes first: it is what a supervisor opens the file for.
-        ip_sheet.title = "Deployment"
-        _write_sheet(ip_sheet, DEPLOYMENT_HEADERS, deployment)
-        ip_sheet = workbook.create_sheet("IP Attendance")
-    ip_sheet.title = "IP Attendance"
+        # Who went where is what a supervisor opens the file for.
+        _write_sheet(workbook.create_sheet("Deployment"), DEPLOYMENT_HEADERS, deployment)
     _write_sheet(
-        ip_sheet,
+        workbook.create_sheet("Installer attendance"),
         IP_HEADERS,
-        _ip_rows(
-            db,
-            visible_phones=visible_phones,
-            job_id=job_id,
-            phone=phone,
-            date_from=date_from,
-            date_to=date_to,
-            phone_to_name=phone_to_name,
-            report_status=report_status,
-            time_from=time_from,
-            time_to=time_to,
-        ),
+        _ip_rows(records, db, phone_to_name=phone_to_name, report_status=report_status),
     )
 
-    supervisor_sheet = workbook.create_sheet("Supervisor Attendance")
-    _write_sheet(
-        supervisor_sheet,
-        SUPERVISOR_HEADERS,
+    supervisor_rows = (
         _supervisor_rows(db, admin_id=admin_id, date_from=date_from, date_to=date_to, time_from=time_from, time_to=time_to, supervisor_scope=supervisor_scope)
         if include_supervisors
-        else [],
+        else []
     )
+    if supervisor_rows:  # no empty header-only sheet for people with no supervisor data
+        _write_sheet(workbook.create_sheet("Supervisor Attendance"), SUPERVISOR_HEADERS, supervisor_rows)
 
     buffer = io.BytesIO()
     workbook.save(buffer)

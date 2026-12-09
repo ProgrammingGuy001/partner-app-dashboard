@@ -34,6 +34,7 @@ const PurchaseOrders = React.lazy(() => import('@/pages/PurchaseOrders'));
 const DocumentAutomation = React.lazy(() => import('@/pages/DocumentAutomation'));
 const Profile = React.lazy(() => import('@/pages/Profile'));
 const Dev = React.lazy(() => import('@/pages/Dev'));
+const Team = React.lazy(() => import('@/pages/Team'));
 
 // Loading Fallback
 const PageLoader = () => (
@@ -139,6 +140,7 @@ function App() {
               <Route path="document-automation" element={<DocumentAutomation />} />
               <Route path="profile" element={<Profile />} />
               <Route path="dev" element={<Dev />} />
+              <Route path="team" element={<Team />} />
               <Route path="admin" element={<Navigate to="/dashboard/workers" replace />} />
             </Route>
 

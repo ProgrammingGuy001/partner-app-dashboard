@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CalendarCheck, ChevronLeft, ChevronRight, Download, Phone } from 'lucide-react';
-import { toast } from 'sonner';
 import {
   adminAttendanceAPI,
   attendanceAPI,
@@ -33,6 +32,14 @@ const shiftDay = (day: string, by: number) => {
   d.setDate(d.getDate() + by);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+const monthStart = (day: string) => `${day.slice(0, 7)}-01`;
+const lastMonth = (day: string) => {
+  const first = shiftDay(monthStart(day), -1); // last day of the previous month
+  return { from: monthStart(first), to: first };
+};
+const MAX_EXPORT_DAYS = 92;
+const daysBetween = (from: string, to: string) =>
+  Math.round((new Date(`${to}T00:00:00`).getTime() - new Date(`${from}T00:00:00`).getTime()) / 86_400_000) + 1;
 const longDay = (day: string) =>
   new Date(`${day}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 
@@ -168,9 +175,10 @@ export default function Attendance() {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [markOpen, setMarkOpen] = useState(false);
   const [sundayOpen, setSundayOpen] = useState(false);
-  const [exportFrom, setExportFrom] = useState('');
-  const [exportTo, setExportTo] = useState('');
+  const [exportFrom, setExportFrom] = useState(() => monthStart(todayIst()));
+  const [exportTo, setExportTo] = useState(todayIst);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const { data: user, isLoading: userLoading, isError: userError, refetch: refetchUser } = useQuery({
     queryKey: ['auth', 'user'],
@@ -235,12 +243,21 @@ export default function Attendance() {
   ].filter(Boolean) as { what: string; retry: () => unknown; err: unknown }[];
   const allFailed = failures.length > 0 && !people.length && !loading;
 
-  async function download() {
+  const rangeError = !exportFrom || !exportTo
+    ? 'Choose both dates.'
+    : exportFrom > exportTo
+      ? 'The start date must be on or before the end date.'
+      : daysBetween(exportFrom, exportTo) > MAX_EXPORT_DAYS
+        ? `Choose a range of ${MAX_EXPORT_DAYS} days or fewer.`
+        : null;
+
+  async function download(from: string, to: string) {
     setExporting(true);
+    setExportError(null);
     try {
-      await attendanceAPI.exportXlsx({ date_from: exportFrom || day, date_to: exportTo || exportFrom || day });
+      await attendanceAPI.exportXlsx({ date_from: from, date_to: to });
     } catch (error) {
-      toast.error(getApiErrorMessage(error, 'The spreadsheet did not download. Check your connection and try again.'));
+      setExportError(getApiErrorMessage(error, 'The spreadsheet did not download. Check your connection.'));
     } finally {
       setExporting(false);
     }
@@ -264,8 +281,8 @@ export default function Attendance() {
         description="Who checked in, who did not, and what needs your approval."
         actions={(
           <>
-            <Button variant="outline" onClick={download} disabled={exporting}>
-              <Download className="size-4" />{exporting ? 'Preparing…' : 'Download spreadsheet'}
+            <Button variant="outline" onClick={() => download(today, today)} disabled={exporting}>
+              <Download className="size-4" />{exporting ? 'Preparing…' : 'Download today'}
             </Button>
             {!global ? (
               <Button onClick={() => setMarkOpen(true)} variant={markedToday ? 'outline' : 'default'}>
@@ -382,23 +399,47 @@ export default function Attendance() {
         </CardContent>
       </Card>
 
-      <details className="rounded-lg border p-4">
-        <summary className="cursor-pointer text-sm font-medium">More options</summary>
-        <div className="mt-4 flex flex-col gap-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>Download attendance for payroll</CardTitle>
+          <CardDescription>
+            One spreadsheet for the dates you choose: a summary row per installer, who was on which job, and every check-in and check-out. Times are in IST.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
-              <Label htmlFor="export-from">Spreadsheet from</Label>
-              <Input id="export-from" type="date" value={exportFrom || day} onChange={(e) => setExportFrom(e.target.value)} className="w-40" />
+              <Label htmlFor="export-from">From</Label>
+              <Input id="export-from" type="date" value={exportFrom} max={exportTo || undefined} onChange={(e) => setExportFrom(e.target.value)} className="w-40" aria-invalid={Boolean(rangeError)} aria-describedby="export-range-error" />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="export-to">to</Label>
-              <Input id="export-to" type="date" value={exportTo || exportFrom || day} onChange={(e) => setExportTo(e.target.value)} className="w-40" />
+              <Label htmlFor="export-to">To</Label>
+              <Input id="export-to" type="date" value={exportTo} min={exportFrom || undefined} onChange={(e) => setExportTo(e.target.value)} className="w-40" aria-invalid={Boolean(rangeError)} aria-describedby="export-range-error" />
             </div>
-            <p className="pb-2 text-sm text-muted-foreground">Dates for the Download spreadsheet button at the top. Its first sheet, Deployment, shows where each person was rostered and where they actually checked in.</p>
+            <Button variant="outline" size="sm" onClick={() => { setExportFrom(monthStart(today)); setExportTo(today); }}>This month</Button>
+            <Button variant="outline" size="sm" onClick={() => { const m = lastMonth(today); setExportFrom(m.from); setExportTo(m.to); }}>Last month</Button>
+            <Button onClick={() => download(exportFrom, exportTo)} disabled={exporting || Boolean(rangeError)}>
+              <Download className="size-4" />{exporting ? 'Preparing…' : 'Download spreadsheet'}
+            </Button>
           </div>
-          {!global ? <div><Button variant="outline" onClick={() => setSundayOpen(true)}>Ask to work on a Sunday</Button></div> : null}
-        </div>
-      </details>
+          <p id="export-range-error" role={rangeError ? 'alert' : undefined} className="min-h-5 text-sm text-destructive">{rangeError}</p>
+          {exportError ? (
+            <Alert variant="destructive">
+              <AlertDescription className="flex items-center gap-3">
+                {exportError}
+                <Button variant="outline" size="sm" onClick={() => download(exportFrom, exportTo)} disabled={exporting || Boolean(rangeError)}>Try again</Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {!global ? (
+        <details className="rounded-lg border p-4">
+          <summary className="cursor-pointer text-sm font-medium">More options</summary>
+          <div className="mt-4"><Button variant="outline" onClick={() => setSundayOpen(true)}>Ask to work on a Sunday</Button></div>
+        </details>
+      ) : null}
 
       {opened ? (
         <AttendanceDetails

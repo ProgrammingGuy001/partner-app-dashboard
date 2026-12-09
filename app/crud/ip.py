@@ -34,11 +34,11 @@ def get_approved_ips(db: Session, admin_id: int):
 def verify_ip_user(db: Session, phone_number: str):
     db_ip = get_ip_by_phone(db, phone_number)
     if db_ip:
+        # Approval covers identity only; PAN and bank keep their own checked status.
         db_ip.is_id_verified = True
         db_ip.is_verified = True
-        db_ip.is_pan_verified = True
-        db_ip.is_bank_details_verified = True
-        db_ip.verified_at = datetime.now(timezone.utc)
+        # Naive UTC, like created_at: an aware value is shifted to IST by the DB session.
+        db_ip.verified_at = datetime.now(timezone.utc).replace(tzinfo=None)
         if db_ip.financial:
             db_ip.financial.is_verified = True
         db.commit()

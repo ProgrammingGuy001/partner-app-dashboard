@@ -13,12 +13,13 @@ import {
   Package,
   ShieldCheck,
   ShoppingCart,
+  UserCog,
   Users,
 } from "lucide-react";
 
 import { NavMain } from "@/components/nav-main";
 import { NavUser } from "@/components/nav-user";
-import { authAPI } from "@/api/services";
+import { adminAPI, authAPI } from "@/api/services";
 import {
   Sidebar,
   SidebarContent,
@@ -75,13 +76,34 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     avatar: "/avatars/shadcn.jpg",
     is_superadmin: userData?.is_superadmin || false,
     is_dev: userData?.is_dev || false,
+    is_city_ops: userData?.is_city_ops || false,
   };
 
   // Account administration is dev-only, so this group is appended at render time
   // rather than living in the static navGroups above.
-  const groups = userData?.is_dev
+  const isManager = Boolean(userData?.is_dev || userData?.is_superadmin || userData?.is_city_ops);
+  const waiting = useQuery({
+    queryKey: ["admin", "waiting-counts"],
+    queryFn: () => adminAPI.getWaitingCounts(),
+    refetchInterval: 60 * 1000,
+    enabled: Boolean(userData),
+  });
+  // "?" when the count failed, so a broken count never reads as nothing waiting.
+  const sum = (...parts: Array<number | null | undefined>) =>
+    waiting.isError && !waiting.data ? "?" as const : parts.reduce<number>((total, n) => total + (n ?? 0), 0);
+  const badges: Record<string, number | "?"> = {
+    "/dashboard/workers": sum(waiting.data?.id_checks),
+    "/dashboard/jobs": sum(waiting.data?.job_approvals, waiting.data?.invoices),
+    "/dashboard/purchase-orders": sum(waiting.data?.purchase_orders, waiting.data?.vendor_bills),
+  };
+  const peopleGroups = isManager
+    ? navGroups.map((g) => g.label === "People"
+        ? { ...g, items: [...g.items, { title: "Team", url: "/dashboard/team", icon: UserCog }] }
+        : g)
+    : navGroups;
+  const groups = (userData?.is_dev
     ? [
-        ...navGroups,
+        ...peopleGroups,
         {
           label: "Settings",
           items: [
@@ -89,7 +111,8 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           ],
         },
       ]
-    : navGroups;
+    : peopleGroups
+  ).map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, badge: badges[i.url] })) }));
 
   return (
     <Sidebar collapsible="offcanvas" {...props}>

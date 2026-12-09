@@ -14,6 +14,7 @@ from app.schemas.purchase_order import (
     PurchaseOrderRequestCreate,
     PurchaseOrderRequestResponse,
     PurchaseVendorResponse,
+    RejectRequest,
 )
 from app.services.odoo_service import OdooService
 
@@ -67,6 +68,12 @@ def _serialize(
         "odoo_vendor_bill_name": odoo_status.get("vendor_bill_name") or request.odoo_vendor_bill_name,
         "odoo_vendor_bill_state": odoo_status.get("vendor_bill_state"),
         "bill_sync_error": request.bill_sync_error,
+        "rejected_at": request.rejected_at,
+        "rejected_by_email": request.rejected_by.email if request.rejected_by else None,
+        "reject_reason": request.reject_reason,
+        "bill_rejected_at": request.bill_rejected_at,
+        "bill_rejected_by_email": request.bill_rejected_by.email if request.bill_rejected_by else None,
+        "bill_reject_reason": request.bill_reject_reason,
     }
 
 
@@ -80,6 +87,18 @@ def _billing_statuses(requests: list[PurchaseOrderRequest]) -> tuple[dict, str |
         logger.warning("Unable to load Odoo purchase-order billing statuses: %s", exc)
         logger.exception("Could not load Odoo billing status")
         return {}, sync_error_summary(exc, "Unable to load Odoo billing status")
+
+
+def _locked_request(db: Session, request_id: int) -> PurchaseOrderRequest:
+    request = (
+        db.query(PurchaseOrderRequest)
+        .filter(PurchaseOrderRequest.id == request_id)
+        .with_for_update()
+        .first()
+    )
+    if not request:
+        raise HTTPException(status_code=404, detail="Purchase order request not found")
+    return request
 
 
 @router.get("/vendors", response_model=list[PurchaseVendorResponse])
@@ -129,6 +148,8 @@ def list_purchase_order_requests(
         selectinload(PurchaseOrderRequest.approved_by),
         selectinload(PurchaseOrderRequest.bill_requested_by),
         selectinload(PurchaseOrderRequest.bill_approved_by),
+        selectinload(PurchaseOrderRequest.rejected_by),
+        selectinload(PurchaseOrderRequest.bill_rejected_by),
     )
     if not is_global(current_user):
         query = query.filter(PurchaseOrderRequest.requested_by_id.in_(supervisor_ids(db, current_user) + [current_user.id]))
@@ -162,6 +183,8 @@ def approve_purchase_order_request(
     require_supervisor(db, current_user, request.requested_by_id)
     if request.status == "approved":
         return _serialize(request)
+    if request.status != "pending":
+        raise HTTPException(status_code=409, detail="This request was rejected and cannot be approved")
 
     try:
         rfq = OdooService.create_installation_service_rfq(
@@ -188,6 +211,46 @@ def approve_purchase_order_request(
     request.odoo_purchase_order_id = rfq["id"]
     request.odoo_purchase_order_name = rfq["name"]
     request.odoo_sync_error = None
+    db.commit()
+    db.refresh(request)
+    return _serialize(request)
+
+
+@router.post("/{request_id}/reject", response_model=PurchaseOrderRequestResponse)
+def reject_purchase_order_request(
+    request_id: int,
+    body: RejectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_require_superadmin),
+):
+    request = _locked_request(db, request_id)
+    require_supervisor(db, current_user, request.requested_by_id)
+    if request.status != "pending":
+        raise HTTPException(status_code=409, detail="Only a waiting request can be rejected")
+    request.status = "rejected"
+    request.rejected_by_id = current_user.id
+    request.rejected_at = datetime.utcnow()
+    request.reject_reason = body.reason.strip()
+    db.commit()
+    db.refresh(request)
+    return _serialize(request)
+
+
+@router.post("/{request_id}/bill-request/reject", response_model=PurchaseOrderRequestResponse)
+def reject_vendor_bill_request(
+    request_id: int,
+    body: RejectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_require_superadmin),
+):
+    request = _locked_request(db, request_id)
+    require_supervisor(db, current_user, request.requested_by_id)
+    if request.bill_status != "pending":
+        raise HTTPException(status_code=409, detail="Only a waiting bill request can be rejected")
+    request.bill_status = "rejected"
+    request.bill_rejected_by_id = current_user.id
+    request.bill_rejected_at = datetime.utcnow()
+    request.bill_reject_reason = body.reason.strip()
     db.commit()
     db.refresh(request)
     return _serialize(request)
@@ -226,6 +289,7 @@ def request_vendor_bill(
     request.bill_requested_by_id = current_user.id
     request.bill_requested_at = datetime.utcnow()
     request.bill_sync_error = None
+    request.bill_rejected_by_id = request.bill_rejected_at = request.bill_reject_reason = None
     db.commit()
     db.refresh(request)
     return _serialize(request, status)
