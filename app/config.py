@@ -113,7 +113,7 @@ class Settings(BaseSettings):
     SMS_SEND_ENABLED: Optional[bool] = None
 
     # CORS allowed origins (comma-separated in .env)
-    CORS_ORIGINS: str = "http://localhost,http://localhost:3000,http://localhost:5174,http://localhost:5173,https://partner.modula.in,https://partner-app-dashboard-navy.vercel.app"
+    CORS_ORIGINS: str = "http://localhost,http://localhost:3000,http://localhost:5174,http://localhost:5173,https://partner.modula.in,https://partner-app-dashboard-navy.vercel.app,https://modula-admin.vercel.app"
 
     # Trusted Proxy Hosts (comma-separated in .env)
     TRUSTED_PROXY_HOSTS: str = "127.0.0.1"

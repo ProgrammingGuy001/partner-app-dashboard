@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { closestCenter, DndContext, DragOverlay, type DragEndEvent, useDraggable, useDroppable } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Clock3, Download, GripVertical, Plus, Trash2, Users } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock3, Download, Eraser, GripVertical, Plus, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 
-import { authAPI, rosterAPI, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
+import { authAPI, rosterAPI, rosterConflictOf, type RosterConflict, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
 import { StatusBadge, type Status } from "@/components/StatusBadge";
 import { PageHeader } from "@/components/PageHeader";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -254,6 +254,9 @@ export default function Roster() {
   const [phoneDay, setPhoneDay] = useState(todayIst);
   // Phone only: show just the jobs that still need someone on the chosen day.
   const [gapsOnly, setGapsOnly] = useState(false);
+  // An assignment the API refused because the installer is busy elsewhere; the dialog can retry it as a move.
+  const [pendingMove, setPendingMove] = useState<{ message: string; conflict: RosterConflict; target: string; retry: () => void } | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
   const weekEnd = addDays(weekStart, 6);
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart]);
   const { data: user } = useQuery({ queryKey: ["auth", "user"], queryFn: authAPI.getCurrentUser });
@@ -283,22 +286,37 @@ export default function Roster() {
     ? "This job has no supervisor yet. Choose one on the job first."
     : `No installers are mapped to ${personName(job.supervisor_name) || "this job's supervisor"} yet.`;
   const today = todayIst();
+  // Past days cannot change, so clearing starts today at the earliest.
+  const clearFrom = weekStart < today ? today : weekStart;
+  const canClear = Boolean(data && !isError && weekEnd >= today);
+  const clearScope = activeSupervisorId
+    ? personName(data?.admins.find((admin) => String(admin.id) === activeSupervisorId)?.name || "") || "this supervisor"
+    : "every supervisor you manage";
   const exportRoster = useMutation({
     mutationFn: () => rosterAPI.exportXlsx({ admin_id: activeSupervisorId ? Number(activeSupervisorId) : undefined, job_id: jobFilter, date_from: weekStart, date_to: weekEnd }),
     onError: (error) => toast.error(getApiErrorMessage(error, "The spreadsheet did not download. Check your connection and try again.")),
   });
 
   const create = useMutation({
-    mutationFn: (payload: { job_id: number; ip_user_id: number; work_date: string; slot_number: 1 | 2 }) => rosterAPI.create(payload),
+    mutationFn: (payload: { job_id: number; ip_user_id: number; work_date: string; slot_number: 1 | 2; move_from_conflict?: boolean }) => rosterAPI.create(payload),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["roster"] }),
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not assign the installer. Check your connection and try again.")),
   });
   const replace = useMutation({
-    mutationFn: ({ entryId, ipUserId }: { entryId: number; ipUserId: number }) => rosterAPI.replace(entryId, ipUserId),
+    mutationFn: ({ entryId, ipUserId, move }: { entryId: number; ipUserId: number; move?: boolean }) => rosterAPI.replace(entryId, ipUserId, move),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["roster"] });
     },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not change the installer. Check your connection and try again.")),
+  });
+  const clear = useMutation({
+    mutationFn: () => rosterAPI.clear({ date_from: weekStart, date_to: weekEnd, admin_id: activeSupervisorId ? Number(activeSupervisorId) : undefined }),
+    onSuccess: ({ removed, kept, visits_removed }) => {
+      queryClient.invalidateQueries({ queryKey: ["roster"] });
+      queryClient.invalidateQueries({ queryKey: ["supervisor-roster"] });
+      const visitsNote = visits_removed ? ` and ${visits_removed} supervisor ${visits_removed === 1 ? "visit" : "visits"}` : "";
+      const keptNote = kept ? ` ${kept} ${kept === 1 ? "slot was" : "slots were"} kept because the installer already checked in.` : "";
+      toast.success(removed || visits_removed ? `Roster cleared: ${removed} ${removed === 1 ? "slot" : "slots"}${visitsNote} emptied.${keptNote}` : `Nothing to clear from ${formatDay(clearFrom)} on.${keptNote}`);
+    },
+    onError: (error) => toast.error(getApiErrorMessage(error, "The roster was not cleared. Check your connection and try again.")),
   });
   const remove = useMutation({
     mutationFn: rosterAPI.remove,
@@ -341,20 +359,22 @@ export default function Roster() {
     const where = `${jobName}, ${formatDay(day)}, slot ${slotNumber}`;
     const currentEntry = entryId ? data.entries.find((entry) => entry.id === entryId) : undefined;
     if (currentEntry?.ip_user_id === ipId) return;
-    // Only the slot clashes: the same installer may hold both halves of one day on one
-    // job, which is how a full-day job is rostered.
-    const conflict = data.entries.some((entry) => entry.id !== entryId &&
-      entry.work_date === day && entry.ip_user_id === ipId && entry.slot_number === slotNumber
-    );
-    if (conflict) {
-      toast.error(`${ipName} already has a job in slot ${slotNumber} on ${formatDay(day)}. Pick someone else or another slot.`);
-      return;
-    }
-    if (entryId) {
-      replace.mutate({ entryId, ipUserId: ipId }, { onSuccess: () => toast.success(`${ipName} now covers ${where}${currentEntry ? ` instead of ${currentEntry.ip.name}` : ""}`) });
-    } else {
-      create.mutate({ job_id: jobId, ip_user_id: ipId, work_date: day, slot_number: slotNumber as 1 | 2 }, { onSuccess: () => toast.success(`${ipName} assigned to ${where}`) });
-    }
+    // The API checks for a clash with another job in this day and slot (it can see jobs
+    // outside this view too) and the dialog offers to move the installer here.
+    const run = (move: boolean) => {
+      const onError = (error: Error) => {
+        const clash = rosterConflictOf(error);
+        if (clash && !move) setPendingMove({ ...clash, target: jobName, retry: () => run(true) });
+        else toast.error(clash?.message || getApiErrorMessage(error, "Could not assign the installer. Check your connection and try again."));
+      };
+      const moved = (text: string) => toast.success(move ? `${text}. They were taken off their other job for this slot.` : text);
+      if (entryId) {
+        replace.mutate({ entryId, ipUserId: ipId, move }, { onError, onSuccess: () => moved(`${ipName} now covers ${where}${currentEntry ? ` instead of ${currentEntry.ip.name}` : ""}`) });
+      } else {
+        create.mutate({ job_id: jobId, ip_user_id: ipId, work_date: day, slot_number: slotNumber as 1 | 2, move_from_conflict: move }, { onError, onSuccess: () => moved(`${ipName} assigned to ${where}`) });
+      }
+    };
+    run(false);
   };
   const removeEntry = (entry: RosterEntry) =>
     remove.mutate(entry.id, { onSuccess: () => toast.success(`${entry.ip.name} removed from ${data?.jobs.find((job) => job.id === entry.job_id)?.name || "the job"}, ${formatDay(entry.work_date)}, slot ${entry.slot_number}`) });
@@ -418,6 +438,7 @@ export default function Roster() {
         actions={isMobile ? undefined : (
           <>
             <Button variant="outline" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Preparing…" : "Download spreadsheet"}</Button>
+            <Button variant="outline" onClick={() => setConfirmClear(true)} disabled={!canClear || clear.isPending}><Eraser className="size-4" />{clear.isPending ? "Clearing…" : "Clear roster"}</Button>
             <div className="flex items-center gap-2">
               <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
               <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
@@ -532,6 +553,7 @@ export default function Roster() {
             <div className="space-y-3 pt-4">
               {slotHours}
               <Button variant="outline" className="w-full" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Preparing…" : "Download spreadsheet"}</Button>
+              <Button variant="outline" className="w-full" onClick={() => setConfirmClear(true)} disabled={!canClear || clear.isPending}><Eraser className="size-4" />{clear.isPending ? "Clearing…" : "Clear this week's roster"}</Button>
             </div>
           </section>
         ) : (
@@ -581,6 +603,48 @@ export default function Roster() {
           ) : null}
         </DragOverlay>
       </DndContext>
+
+      <AlertDialog open={confirmClear} onOpenChange={setConfirmClear}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear the roster from {formatDay(clearFrom)} to {formatDay(weekEnd)}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Every installer and supervisor visit on these days is removed for {clearScope}. The days stay empty until you assign someone. Slots where an installer already checked in are kept, and jobs keep their usual installer for other weeks.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep the roster</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => clear.mutate()}>Clear roster</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={Boolean(pendingMove)} onOpenChange={(open) => { if (!open) setPendingMove(null); }}>
+        <AlertDialogContent>
+          {pendingMove ? (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {pendingMove.conflict.can_move ? `${pendingMove.conflict.ip_name} is already on ${pendingMove.conflict.job_name}` : `${pendingMove.conflict.ip_name} can't be moved`}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {pendingMove.conflict.can_move
+                    ? `They're booked there on ${formatDay(pendingMove.conflict.work_date)}, slot ${pendingMove.conflict.slot_number}. Move them to ${pendingMove.target}? ${pendingMove.conflict.job_name} will have nobody in that slot until you assign someone.`
+                    : pendingMove.message}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                {pendingMove.conflict.can_move ? (
+                  <>
+                    <AlertDialogCancel>Keep on {pendingMove.conflict.job_name}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => { pendingMove.retry(); setPendingMove(null); }}>Move to {pendingMove.target}</AlertDialogAction>
+                  </>
+                ) : <AlertDialogCancel>OK</AlertDialogCancel>}
+              </AlertDialogFooter>
+            </>
+          ) : null}
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

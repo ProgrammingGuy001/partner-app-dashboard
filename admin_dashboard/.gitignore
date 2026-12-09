@@ -28,3 +28,4 @@ flutter_partner_app/*
 .env
 .env.*
 !.env.example
+.vercel

@@ -27,7 +27,7 @@ from app.model.job import (
 from app.model.attendance import DailyAttendance
 from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
-from app.model.roster import JobRosterEntry, RosterSlotSetting, SupervisorRosterEntry
+from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
 from app.schemas.job import JobCreate, JobUpdate, validate_drawing_required, validate_job_slot
 from app.utils.attendance_policy import now_ist
@@ -415,7 +415,7 @@ def _drop_stale_roster_entries(
 
 
 def sync_job_roster_defaults(
-    db: Session, job: Job, created_by_admin_id: int | None = None
+    db: Session, job: Job, created_by_admin_id: int | None = None, skip_conflicts: bool = False
 ) -> None:
     """Persist the job's default IP schedule so admin and IP rosters read one source."""
     today = now_ist().date()
@@ -451,7 +451,7 @@ def sync_job_roster_defaults(
     for entry in old_defaults:
         db.delete(entry)
     db.flush()
-    fill_job_roster_defaults(db, job, created_by_admin_id, notification_state)
+    fill_job_roster_defaults(db, job, created_by_admin_id, notification_state, skip_conflicts)
 
 
 # Open-ended jobs (no delivery date) are rostered this far ahead; the daily
@@ -532,6 +532,15 @@ def fill_job_roster_defaults(
         for entry in existing
         if entry.job_id == job.id
     }
+    # Slots an admin cleared stay empty until someone is assigned there again.
+    job_overrides |= set(
+        db.query(RosterClearedSlot.work_date, RosterClearedSlot.slot_number)
+        .filter(
+            RosterClearedSlot.job_id == job.id,
+            RosterClearedSlot.work_date.between(start, end),
+        )
+        .all()
+    )
     ip_conflicts = {
         (entry.work_date, entry.slot_number): entry
         for entry in existing

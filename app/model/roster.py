@@ -105,6 +105,20 @@ class JobRosterEntry(Base):
     )
 
 
+class RosterClearedSlot(Base):
+    """A job day/slot an admin emptied on purpose, so default refills leave it empty."""
+
+    __tablename__ = "roster_cleared_slots"
+    __table_args__ = (
+        UniqueConstraint("job_id", "work_date", "slot_number", name="uq_roster_cleared_slot"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), nullable=False, index=True)
+    work_date: Mapped[date] = mapped_column(Date, nullable=False)
+    slot_number: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class SupervisorRosterEntry(Base):
     __tablename__ = "supervisor_roster_entries"
     __table_args__ = (UniqueConstraint("supervisor_id", "work_date", "slot_number", name="uq_supervisor_date_slot"),)

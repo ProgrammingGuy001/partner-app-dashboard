@@ -18,7 +18,7 @@ from app.database import get_db
 from app.model.attendance import DailyAttendance
 from app.model.ip import IPAdminAssignment, ip
 from app.model.job import Job
-from app.model.roster import JobRosterEntry, RosterSlotSetting, SupervisorRosterEntry
+from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
 from app.utils.attendance_policy import now_ist, check_in_window
 from app.utils.ip_assignment import is_admin_allowed_for_ip
@@ -33,10 +33,19 @@ class RosterEntryCreate(BaseModel):
     ip_user_id: int = Field(gt=0)
     work_date: date
     slot_number: int = Field(ge=1, le=2)
+    # Take the IP off whichever other job holds them in this day and slot.
+    move_from_conflict: bool = False
 
 
 class RosterEntryUpdate(BaseModel):
     ip_user_id: int = Field(gt=0)
+    move_from_conflict: bool = False
+
+
+class RosterClear(BaseModel):
+    date_from: date
+    date_to: date
+    admin_id: int | None = Field(default=None, gt=0)
 
 
 class RosterSlotUpdate(BaseModel):
@@ -138,6 +147,75 @@ def _validated_roster_ip(db: Session, job: Job, ip_user_id: int) -> ip:
             detail="The IP is not mapped to this job's supervisor",
         )
     return ip_user
+
+
+def _mark_cleared(db: Session, job_id: int, work_date: date, slot_number: int) -> None:
+    exists = db.query(RosterClearedSlot.id).filter_by(
+        job_id=job_id, work_date=work_date, slot_number=slot_number
+    ).first()
+    if not exists:
+        db.add(RosterClearedSlot(job_id=job_id, work_date=work_date, slot_number=slot_number))
+
+
+def _resolve_ip_conflict(
+    db: Session,
+    current_user: User,
+    ip_user: ip,
+    work_date: date,
+    slot_number: int,
+    *,
+    exclude_entry_id: int | None,
+    move: bool,
+) -> None:
+    """Raise a 409 the admin can act on, or free the IP from the other job when move=True."""
+    query = (
+        db.query(JobRosterEntry)
+        .options(joinedload(JobRosterEntry.job))
+        .filter(
+            JobRosterEntry.ip_user_id == ip_user.id,
+            JobRosterEntry.work_date == work_date,
+            JobRosterEntry.slot_number == slot_number,
+        )
+    )
+    if exclude_entry_id is not None:
+        query = query.filter(JobRosterEntry.id != exclude_entry_id)
+    other = query.first()
+    if not other:
+        return
+    ip_name = _ip_payload(ip_user)["name"]
+    job_name = other.job.name or f"Job #{other.job_id}"
+    in_scope = is_global(current_user) or other.job.admin_assigned in (supervisor_ids(db, current_user) or [])
+    has_attendance = bool(
+        db.query(DailyAttendance.id).filter(DailyAttendance.roster_entry_id == other.id).first()
+    )
+    blocker = (
+        f"{ip_name} has already checked in on {job_name} for this slot."
+        if has_attendance
+        else f"{job_name} belongs to another supervisor. Ask them to free {ip_name} first."
+        if not in_scope
+        else None
+    )
+    if not move or blocker:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": blocker or f"{ip_name} is already on {job_name} in this day and slot.",
+                "conflict": {
+                    "entry_id": other.id,
+                    "job_id": other.job_id,
+                    "job_name": job_name,
+                    "ip_name": ip_name,
+                    "work_date": other.work_date.isoformat(),
+                    "slot_number": other.slot_number,
+                    "can_move": blocker is None,
+                },
+            },
+        )
+    # Leave the other job's slot empty on purpose, so its default schedule does not refill it.
+    if other.is_job_default:
+        _mark_cleared(db, other.job_id, other.work_date, other.slot_number)
+    db.delete(other)
+    db.flush()  # the unique (ip, day, slot) row must be gone before the new one is written
 
 
 def _entry_status(
@@ -530,9 +608,17 @@ def create_roster_entry(
             status_code=409, detail="Roster slot settings are incomplete"
         )
 
+    _resolve_ip_conflict(
+        db, current_user, ip_user, payload.work_date, payload.slot_number,
+        exclude_entry_id=None, move=payload.move_from_conflict,
+    )
+    db.query(RosterClearedSlot).filter_by(
+        job_id=job.id, work_date=payload.work_date, slot_number=payload.slot_number
+    ).delete()
+
     slot_start, slot_end = roster_entry_window(job, slot)
     entry = JobRosterEntry(
-        **payload.model_dump(),
+        **payload.model_dump(exclude={"move_from_conflict"}),
         slot_start=slot_start,
         slot_end=slot_end,
         created_by_admin_id=current_user.id,
@@ -546,7 +632,9 @@ def create_roster_entry(
             ip_user.is_assigned = True
     db.add(entry)
     if assigned_default:
-        sync_job_roster_defaults(db, job, current_user.id)
+        # The first installer becomes the job's default. Days where they are busy on
+        # another job stay open on the roster instead of refusing this assignment.
+        sync_job_roster_defaults(db, job, current_user.id, skip_conflicts=True)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -611,22 +699,11 @@ def replace_roster_entry_ip(
             detail="This slot cannot be swapped after attendance has been recorded",
         )
 
-    _validated_roster_ip(db, entry.job, payload.ip_user_id)
-    conflict = (
-        db.query(JobRosterEntry.id)
-        .filter(
-            JobRosterEntry.id != entry.id,
-            JobRosterEntry.ip_user_id == payload.ip_user_id,
-            JobRosterEntry.work_date == entry.work_date,
-            JobRosterEntry.slot_number == entry.slot_number,
-        )
-        .first()
+    ip_user = _validated_roster_ip(db, entry.job, payload.ip_user_id)
+    _resolve_ip_conflict(
+        db, current_user, ip_user, entry.work_date, entry.slot_number,
+        exclude_entry_id=entry.id, move=payload.move_from_conflict,
     )
-    if conflict:
-        raise HTTPException(
-            status_code=409,
-            detail="That IP is already assigned in this day and slot.",
-        )
 
     entry.ip_user_id = payload.ip_user_id
     entry.is_job_default = False
@@ -688,6 +765,66 @@ def delete_roster_entry(
     # Dropping the last day means "nothing scheduled yet", not "unassigned".
     db.delete(entry)
     db.commit()
+
+
+@admin_router.post("/clear")
+def clear_roster(
+    payload: RosterClear,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Empty every installer slot and supervisor visit in the range, from today onward.
+
+    Jobs keep their default installer; the cleared slots are remembered so the
+    nightly refill leaves them empty. Slots with attendance are kept.
+    """
+    start, end = _date_range(payload.date_from, payload.date_to)
+    start = max(start, now_ist().date())
+    if end < start:
+        return {"removed": 0, "kept": 0, "visits_removed": 0}
+    admin_id = payload.admin_id
+    if not is_manager(current_user):
+        if admin_id is not None and admin_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Admins can only clear their own roster")
+        admin_id = current_user.id
+    job_ids = _job_query(db, current_user).with_entities(Job.id)
+    if admin_id is not None:
+        job_ids = job_ids.filter(Job.admin_assigned == admin_id)
+    job_ids = [row.id for row in job_ids.all()]
+    if not job_ids:
+        return {"removed": 0, "kept": 0, "visits_removed": 0}
+
+    entries = (
+        db.query(JobRosterEntry)
+        .filter(
+            JobRosterEntry.job_id.in_(job_ids),
+            JobRosterEntry.work_date.between(start, end),
+        )
+        .all()
+    )
+    attended = {
+        row.roster_entry_id
+        for row in db.query(DailyAttendance.roster_entry_id)
+        .filter(DailyAttendance.roster_entry_id.in_([e.id for e in entries] or [0]))
+        .all()
+    }
+    removed = 0
+    for entry in entries:
+        if entry.id in attended:
+            continue
+        _mark_cleared(db, entry.job_id, entry.work_date, entry.slot_number)
+        db.delete(entry)
+        removed += 1
+    visits_removed = (
+        db.query(SupervisorRosterEntry)
+        .filter(
+            SupervisorRosterEntry.job_id.in_(job_ids),
+            SupervisorRosterEntry.work_date.between(start, end),
+        )
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"removed": removed, "kept": len(attended), "visits_removed": visits_removed}
 
 
 @admin_router.put("/slots/{slot_number}")
