@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Map, Marker, Source, Layer, type MapRef, type MapLayerMouseEvent, type MarkerDragEvent } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import { setWorkerUrl } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { useTheme } from 'next-themes';
 import { Input } from '@/components/ui/input';
 import { lookupPincode } from '@/lib/geo';
 import { Label } from '@/components/ui/label';
 import { Link2, Loader2, MapPin, Search, X } from 'lucide-react';
 import { jobAPI, type Place } from '@/api/services';
+
+// MapLibre 6 looks for its worker next to its own module; Vite bundles the module but
+// never emits the worker, so the production build got index.html back. Point it at the
+// asset Vite does emit.
+setWorkerUrl(maplibreWorkerUrl);
 
 // OpenFreeMap: free vector tiles, no key, no usage cap. Address search goes through our
 // API to Ola Maps (app/services/ola_maps.py), which holds the key and the monthly budget.
