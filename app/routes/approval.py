@@ -16,7 +16,7 @@ from app.model.attendance import DailyAttendance
 from app.model.job import Customer, Job
 from app.model.admin_attendance import AdminAttendance
 from app.model.roster import JobRosterEntry, SupervisorRosterEntry
-from app.services.attendance_export import build_attendance_workbook, deployment_rows
+from app.services.attendance_export import build_deployment_workbook, deployment_rows
 from app.services.s3_service import async_upload_file_to_s3, presigned_get_url
 from app.services.sunday_attendance import (
     find_request as find_sunday_request,
@@ -652,26 +652,14 @@ def export_attendance_workbook(
     admin_id: Optional[int] = Query(None, gt=0),
     date_from: Optional[date] = Query(None),
     date_to: Optional[date] = Query(None),
-    time_from: Annotated[time | None, Query()] = None,
-    time_to: Annotated[time | None, Query()] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Download attendance as XLSX, including each record's geofence result."""
+    """Download rostered deployment (planned site vs actual check-in) as XLSX."""
     is_superadmin = is_global(current_user)
-    visible_ips = _visible_ip_users(db, current_user, phone=phone)
     # Superadmins are unscoped; everyone else is limited to their own IPs, exactly as
     # GET /admin/attendance already does.
-    visible_phones = (
-        None
-        if is_superadmin
-        else [ip_user.phone_number for ip_user in visible_ips if ip_user.phone_number]
-    )
-    phone_to_name = {
-        ip_user.phone_number: f"{ip_user.first_name or ''} {ip_user.last_name or ''}".strip()
-        for ip_user in visible_ips
-        if ip_user.phone_number
-    }
+    visible_ips = _visible_ip_users(db, current_user, phone=phone)
 
     today = now_ist().date()
     scope = supervisor_ids(db, current_user)
@@ -688,22 +676,7 @@ def export_attendance_workbook(
         today=today,
         job_id=job_id,
     )
-    xlsx_bytes = build_attendance_workbook(
-        db,
-        visible_phones=visible_phones,
-        phone_to_name=phone_to_name,
-        include_supervisors=is_manager(current_user),
-        supervisor_scope=supervisor_ids(db, current_user),
-        report_status=_report_status,
-        job_id=job_id,
-        phone=phone,
-        admin_id=admin_id,
-        date_from=date_from,
-        date_to=date_to,
-        time_from=time_from,
-        time_to=time_to,
-        deployment=deployment,
-    )
+    xlsx_bytes = build_deployment_workbook(deployment)
     filename = (
         f"attendance_{first_day.isoformat()}.xlsx"
         if first_day == last_day

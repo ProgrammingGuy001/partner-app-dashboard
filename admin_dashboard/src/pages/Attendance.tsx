@@ -403,7 +403,7 @@ export default function Attendance() {
         <CardHeader>
           <CardTitle>Download attendance for payroll</CardTitle>
           <CardDescription>
-            One spreadsheet for the dates you choose: a summary row per installer, who was on which job, and every check-in and check-out. Times are in IST.
+            One sheet for the dates you choose: each rostered site, who was rostered there, and whether they checked in. Times are in IST.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

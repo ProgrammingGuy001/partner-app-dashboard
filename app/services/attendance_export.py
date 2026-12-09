@@ -1,8 +1,7 @@
-"""Attendance workbook: one file, one sheet per subject (IPs, supervisors).
+"""Attendance export: one Deployment sheet, rostered sites only.
 
-Carries the geofence columns the check-in paths record, which is the whole point of
-the export — the app never blocks an out-of-fence check-in, so this is where an
-out-of-fence day actually gets seen.
+Carries the geofence columns the check-in paths record — the app never blocks an
+out-of-fence check-in, so this is where an out-of-fence day actually gets seen.
 """
 
 import io
@@ -19,39 +18,7 @@ from app.model.ip import ip
 from app.model.job import Customer, Job
 from app.model.roster import JobRosterEntry, SupervisorRosterEntry
 from app.model.user import User
-from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, filter_attendance_time, to_ist_date
-
-IP_HEADERS = [
-    "Date",
-    "Type",
-    "Name",
-    "Phone",
-    "Job",
-    "Manual location",
-    "Latitude",
-    "Longitude",
-    "Distance from site (m)",
-    "Inside geofence",
-    "Report status",
-    "Recorded at (IST)",
-    "Photo URL",
-    "Report URL",
-]
-
-SUPERVISOR_HEADERS = [
-    "Date",
-    "Supervisor",
-    "Manual location",
-    "Latitude",
-    "Longitude",
-    "Nearest site",
-    "Distance from site (m)",
-    "Inside geofence",
-    "Notes",
-    "Marked at (IST)",
-    "Photo URL",
-]
-
+from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, to_ist_date
 
 DEPLOYMENT_HEADERS = [
     "Date",
@@ -79,10 +46,6 @@ def _ist(value: datetime | None) -> datetime | None:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(ATTENDANCE_TIMEZONE)
-
-
-def _ist_text(value: datetime | None) -> str:
-    return _ist(value).isoformat(timespec="seconds") if value else ""
 
 
 def _hhmm(value: datetime | None) -> str:
@@ -113,205 +76,12 @@ def _write_sheet(sheet, headers: list[str], rows: list[list]) -> None:
     sheet.freeze_panes = "A2"
 
 
-def _ip_records(
-    db: Session,
-    *,
-    visible_phones: list[str] | None,
-    job_id: int | None,
-    phone: str | None,
-    date_from: date | None,
-    date_to: date | None,
-    time_from: dtime | None = None,
-    time_to: dtime | None = None,
-) -> list[DailyAttendance]:
-    query = db.query(DailyAttendance)
-    # visible_phones is None for a superadmin (no scoping); an empty list means the
-    # caller supervises nobody, which must export nothing rather than everything.
-    if visible_phones is not None:
-        if not visible_phones:
-            return []
-        query = query.filter(DailyAttendance.phone.in_(visible_phones))
-    if job_id is not None:
-        query = query.filter(DailyAttendance.job_id == job_id)
-    if phone:
-        query = query.filter(DailyAttendance.phone.ilike(f"%{phone.strip()}%"))
-    # attendance_date is the IST business day the row belongs to, so the range never
-    # depends on the database session's timezone.
-    if date_from:
-        query = query.filter(DailyAttendance.attendance_date >= date_from)
-    if date_to:
-        query = query.filter(DailyAttendance.attendance_date <= date_to)
-
-    query = filter_attendance_time(query, DailyAttendance.recorded_at, time_from, time_to)
-    return query.order_by(DailyAttendance.recorded_at.desc()).all()
-
-
-def _ip_rows(records: list[DailyAttendance], db: Session, *, phone_to_name: dict, report_status) -> list[list]:
-    job_ids = {r.job_id for r in records if r.job_id}
-    job_names = {job_id: site[0] for job_id, site in _site_names(db, job_ids).items()}
-
-    rows = []
-    for r in records:
-        rows.append([
-            r.attendance_date.isoformat() if r.attendance_date else "",
-            "Check out" if r.attendance_type == "check_out" else "Check in",
-            phone_to_name.get(r.phone, ""),
-            r.phone,
-            job_names.get(r.job_id) or (f"Job #{r.job_id}" if r.job_id else "Independent"),
-            r.manual_location or "",
-            r.latitude,
-            r.longitude,
-            r.distance_meters,
-            _fence_label(r.within_geofence),
-            report_status(r) or "",
-            _ist_text(r.recorded_at),
-            r.photo_url or "",
-            r.report_document_url or "",
-        ])
-    return rows
-
-
-SUMMARY_HEADERS = [
-    "Installer",
-    "Phone",
-    "Days present",
-    "Days with check-out",
-    "Missing reports",
-    "Check-ins outside site area",
-    "Sunday days",
-]
-
-
-def _summary_rows(records: list[DailyAttendance], phone_to_name: dict) -> list[list]:
-    """One row per installer over the whole range. A day counts once however many jobs
-    the installer checked in at; a check-in is outside the site area only when a
-    geofence was measured and failed."""
-    people: dict[str, dict] = {}
-    for r in records:
-        p = people.setdefault(
-            r.phone, {"in": set(), "out": set(), "missing": 0, "outside": 0, "sunday": set()}
-        )
-        if r.attendance_type == "check_in":
-            p["in"].add(r.attendance_date)
-            p["outside"] += r.within_geofence is False
-            if r.attendance_date and r.attendance_date.weekday() == 6:
-                p["sunday"].add(r.attendance_date)
-        elif r.attendance_type == "check_out":
-            p["out"].add(r.attendance_date)
-            p["missing"] += not r.report_document_url
-    return [
-        [phone_to_name.get(phone, ""), phone, len(p["in"]), len(p["out"]), p["missing"], p["outside"], len(p["sunday"])]
-        for phone, p in sorted(people.items(), key=lambda kv: (phone_to_name.get(kv[0], "") or kv[0]).lower())
-    ]
-
-
-def _supervisor_rows(
-    db: Session,
-    *,
-    admin_id: int | None,
-    date_from: date | None,
-    date_to: date | None,
-    supervisor_scope: list[int] | None = None,
-    time_from: dtime | None = None,
-    time_to: dtime | None = None,
-) -> list[list]:
-    query = db.query(AdminAttendance)
-    if supervisor_scope is not None:
-        query = query.filter(AdminAttendance.admin_id.in_(supervisor_scope))
-    if admin_id is not None:
-        query = query.filter(AdminAttendance.admin_id == admin_id)
-    # Pad by a day, then keep exact IST days in Python: the DB session timezone is not ours.
-    if date_from:
-        query = query.filter(AdminAttendance.marked_at >= datetime.combine(date_from - timedelta(days=1), dtime.min))
-    if date_to:
-        query = query.filter(AdminAttendance.marked_at <= _end_of_day(date_to + timedelta(days=1)))
-
-    query = filter_attendance_time(query, AdminAttendance.marked_at, time_from, time_to)
-    records = [
-        r
-        for r in query.order_by(AdminAttendance.marked_at.desc()).all()
-        if (date_from is None or to_ist_date(r.marked_at) >= date_from)
-        and (date_to is None or to_ist_date(r.marked_at) <= date_to)
-    ]
-    admin_ids = {r.admin_id for r in records}
-    admins = {
-        row.id: (row.name or row.email)
-        for row in db.query(User.id, User.name, User.email).filter(User.id.in_(admin_ids)).all()
-    } if admin_ids else {}
-    job_ids = {r.matched_job_id for r in records if r.matched_job_id}
-    job_names = {job_id: site[0] for job_id, site in _site_names(db, job_ids).items()}
-
-    rows = []
-    for r in records:
-        nearest = job_names.get(r.matched_job_id) or (
-            f"Job #{r.matched_job_id}" if r.matched_job_id else ""
-        )
-        rows.append([
-            to_ist_date(r.marked_at).isoformat() if r.marked_at else "",
-            admins.get(r.admin_id, f"admin#{r.admin_id}"),
-            r.manual_location or "",
-            r.latitude,
-            r.longitude,
-            nearest,
-            r.distance_meters,
-            _fence_label(r.within_geofence),
-            r.notes or "",
-            _ist_text(r.marked_at),
-            r.photo_url or "",
-        ])
-    return rows
-
-
-def build_attendance_workbook(
-    db: Session,
-    *,
-    visible_phones: list[str] | None,
-    phone_to_name: dict,
-    include_supervisors: bool,
-    report_status,
-    job_id: int | None = None,
-    phone: str | None = None,
-    admin_id: int | None = None,
-    date_from: date | None = None,
-    date_to: date | None = None,
-    supervisor_scope: list[int] | None = None,
-    time_from: dtime | None = None,
-    time_to: dtime | None = None,
-    deployment: list[list] | None = None,
-) -> bytes:
-    """Summary, Deployment, Installer attendance and (managers with data only) Supervisor
-    Attendance. All times are IST."""
+def build_deployment_workbook(rows: list[list]) -> bytes:
+    """One sheet: each rostered person, day and site, and whether they turned up. IST."""
     workbook = Workbook()
-    first = workbook.active
-    first.title = "Summary"
-    records = _ip_records(
-        db,
-        visible_phones=visible_phones,
-        job_id=job_id,
-        phone=phone,
-        date_from=date_from,
-        date_to=date_to,
-        time_from=time_from,
-        time_to=time_to,
-    )
-    _write_sheet(first, SUMMARY_HEADERS, _summary_rows(records, phone_to_name))
-    if deployment is not None:
-        # Who went where is what a supervisor opens the file for.
-        _write_sheet(workbook.create_sheet("Deployment"), DEPLOYMENT_HEADERS, deployment)
-    _write_sheet(
-        workbook.create_sheet("Installer attendance"),
-        IP_HEADERS,
-        _ip_rows(records, db, phone_to_name=phone_to_name, report_status=report_status),
-    )
-
-    supervisor_rows = (
-        _supervisor_rows(db, admin_id=admin_id, date_from=date_from, date_to=date_to, time_from=time_from, time_to=time_to, supervisor_scope=supervisor_scope)
-        if include_supervisors
-        else []
-    )
-    if supervisor_rows:  # no empty header-only sheet for people with no supervisor data
-        _write_sheet(workbook.create_sheet("Supervisor Attendance"), SUPERVISOR_HEADERS, supervisor_rows)
-
+    sheet = workbook.active
+    sheet.title = "Deployment"
+    _write_sheet(sheet, DEPLOYMENT_HEADERS, rows)
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
@@ -429,7 +199,8 @@ def deployment_rows(
             checked_in_at.setdefault((role, person, day), []).append(site_of(role, seen_job_id)[0])
 
     rows = []
-    for key in {*plan, *actual}:
+    # ponytail: rostered sites only; unrostered check-ins still show in "Also checked in at".
+    for key in plan:
         role, person, day, site_job_id = key
         if (role, person) not in people or (job_id is not None and site_job_id != job_id):
             continue
