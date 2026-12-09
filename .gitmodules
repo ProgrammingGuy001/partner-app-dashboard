@@ -1,0 +1,3 @@
+[submodule "partnerfrontend"]
+	path = partnerfrontend
+	url = https://github.com/ProgrammingGuy001/partnerfrontend.git
