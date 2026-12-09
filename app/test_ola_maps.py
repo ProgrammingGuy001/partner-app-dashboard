@@ -48,7 +48,7 @@ def test_search_parses_caches_and_stops_at_the_monthly_cap(db):
         first = ola_maps.search(db, "Koramangala")
         assert first == [{
             "label": "Koramangala, Bengaluru, Karnataka", "lat": 12.93, "lng": 77.62,
-            "address": {"address_line_1": None, "address_line_2": "Koramangala", "city": "Bengaluru",
+            "address": {"address_line_1": "Koramangala", "address_line_2": "Koramangala", "city": "Bengaluru",
                         "state": "Karnataka", "pincode": "560095"},
         }]
         # Same text, different spacing and case: served from cache, no call, no budget.

@@ -8,6 +8,7 @@ Three guards keep us inside Ola's free tier (100,000 calls a month per API):
 Ola does not publish its response schema outside a JS-rendered reference, so the
 parsers accept the Google-style shapes Ola mirrors and skip anything without coordinates.
 """
+import logging
 import re
 import uuid
 from collections import OrderedDict
@@ -25,6 +26,8 @@ from app.utils.attendance_policy import now_ist
 OLA_BASE_URL = "https://api.olamaps.io/places/v1"
 TIMEOUT_SECONDS = 6
 CACHE_SIZE = 1000
+
+logger = logging.getLogger(__name__)
 
 
 class MapsUnavailable(Exception):
@@ -93,8 +96,12 @@ def _get(path: str, params: dict) -> dict:
             headers={"X-Request-Id": str(uuid.uuid4())},
             timeout=TIMEOUT_SECONDS,
         )
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        logger.warning("Ola Maps %s request failed: %s", path, type(exc).__name__)
         raise MapsUnavailable("Could not reach the address search. Tap the map instead.")
+    if not response.ok:
+        # Never log the URL: it carries the API key.
+        logger.warning("Ola Maps %s returned %s: %s", path, response.status_code, response.text[:300])
     if response.status_code == 429:
         raise MapsUnavailable("Address search is busy. Try again in a moment.")
     if not response.ok:
@@ -137,7 +144,12 @@ def _place(item: dict) -> dict | None:
     if point is None:
         return None
     label = item.get("description") or item.get("formatted_address") or item.get("name") or ""
-    return {"label": label, "lat": point[0], "lng": point[1], "address": _address(item)}
+    address = _address(item)
+    # Autocomplete predictions may carry only a label; its first part is the place itself.
+    if not address["address_line_1"]:
+        main = (item.get("structured_formatting") or {}).get("main_text") or label.split(",")[0]
+        address["address_line_1"] = main.strip() or None
+    return {"label": label, "lat": point[0], "lng": point[1], "address": address}
 
 
 def _require_key() -> None:

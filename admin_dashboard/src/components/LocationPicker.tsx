@@ -9,6 +9,8 @@ import { lookupPincode } from '@/lib/geo';
 import { Label } from '@/components/ui/label';
 import { Link2, Loader2, MapPin, Search, X } from 'lucide-react';
 import { jobAPI, type Place } from '@/api/services';
+import { AddressSuggestions } from '@/components/AddressSuggestions';
+import { usePlaceSearch } from '@/hooks/usePlaceSearch';
 
 // MapLibre 6 looks for its worker next to its own module; Vite bundles the module but
 // never emits the worker, so the production build got index.html back. Point it at the
@@ -48,8 +50,6 @@ interface LocationPickerProps {
   onChange: (value: LocationValue) => void;
   /** Called with the address behind a pin dropped from a pasted Maps link. */
   onAddress?: (address: ResolvedAddress) => void;
-  /** The typed address as one line. While no pin is set, it is searched and the pin dropped for them. */
-  address?: string;
   /** The site's 6-digit pincode. With no pin, the pin defaults to its centre with a radius covering it. */
   pincode?: string;
 }
@@ -68,12 +68,6 @@ function toAddress(place: Place): ResolvedAddress {
 async function reverseGeocode(lat: number, lng: number): Promise<ResolvedAddress | null> {
   const place = await jobAPI.reversePlace(lat, lng);
   return place ? toAddress(place) : null;
-}
-
-/** The API's explanation when search is unavailable (no key, monthly limit, Ola down). */
-function searchErrorText(err: unknown): string {
-  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === 'string' ? detail : 'Address search is not working right now. Tap the map instead.';
 }
 
 /** WebGL layers cannot read CSS variables, so resolve a theme token to rgb once per theme. */
@@ -99,21 +93,19 @@ function circlePolygon(lat: number, lng: number, radiusM: number) {
   return { type: 'Feature' as const, properties: {}, geometry: { type: 'Polygon' as const, coordinates: [ring] } };
 }
 
-const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddress, address, pincode }) => {
+const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddress, pincode }) => {
   const { latitude, longitude, geofenceRadius } = value;
   const hasPin = latitude != null && longitude != null;
   const { resolvedTheme } = useTheme();
 
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<Place[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState('');
-  const [flyTarget, setFlyTarget] = useState<{ lat: number; lng: number; key: number } | null>(null);
+  // Open while the admin is searching; picking a place or Escape closes it.
+  const [open, setOpen] = useState(false);
+  const { places, searching, error: searchError, searched } = usePlaceSearch(query, open);
   const [mapUrl, setMapUrl] = useState('');
   const [resolving, setResolving] = useState(false);
   const [urlStatus, setUrlStatus] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
   const mapRef = useRef<MapRef>(null);
-  const searchRef = useRef<HTMLDivElement>(null);
   // The last URL we resolved, so blur-after-Enter doesn't fire a second request.
   const resolvedRef = useRef('');
 
@@ -125,69 +117,18 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
 
   const clearSearch = () => {
     setQuery('');
-    setResults([]);
-    setSearchError('');
+    setOpen(false);
   };
 
-  // Dismiss the suggestion dropdown on outside click or Escape.
-  useEffect(() => {
-    if (results.length === 0) return;
-    const onDown = (e: MouseEvent) => {
-      if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
-        setResults([]);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setResults([]);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [results.length]);
-
-  // Debounced search. Every miss costs one Ola call against the monthly budget, so wait
-  // for a pause in typing; the API caches repeats.
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 3) {
-      setResults([]);
-      setSearchError('');
-      return;
-    }
-    let cancelled = false;
-    setSearching(true);
-    const timer = setTimeout(async () => {
-      try {
-        const places = await jobAPI.searchPlaces(q);
-        if (!cancelled) {
-          setResults(places);
-          setSearchError(places.length ? '' : 'No matches. Try a nearby landmark, or tap the map.');
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setResults([]);
-          setSearchError(searchErrorText(err));
-        }
-      } finally {
-        if (!cancelled) setSearching(false);
-      }
-    }, 500);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [query]);
-
-  // Moves the map when a search result or link is used (decoupled from pin drags).
+  // Bring the pin into view whenever it lands off-screen: a search pick, a pasted link,
+  // the pincode default, or the job form's address suggestions. A drag stays in view.
   useEffect(() => {
     const map = mapRef.current;
-    if (flyTarget && map) {
-      map.flyTo({ center: [flyTarget.lng, flyTarget.lat], zoom: Math.max(map.getZoom(), PINNED_ZOOM) });
+    if (!map || latitude == null || longitude == null) return;
+    if (!map.getBounds().contains([longitude, latitude])) {
+      map.flyTo({ center: [longitude, latitude], zoom: Math.max(map.getZoom(), PINNED_ZOOM) });
     }
-  }, [flyTarget]);
+  }, [latitude, longitude]);
 
   const placePin = useCallback((lat: number, lng: number) => {
     setFromPincode(false);
@@ -207,7 +148,6 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
       const resolved = await jobAPI.resolveMapUrl(url);
       if (resolved.latitude != null && resolved.longitude != null) {
         placePin(resolved.latitude, resolved.longitude);
-        setFlyTarget({ lat: resolved.latitude, lng: resolved.longitude, key: Date.now() });
         setUrlStatus({ kind: 'ok', text: 'Pin dropped from the link — drag it if the site is slightly off.' });
         // Best-effort: the pin is the point of the link, the address is a bonus.
         if (onAddress) {
@@ -218,6 +158,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
       } else if (resolved.place_name) {
         // The link named a place but carried no pin; hand it to the address search.
         setQuery(resolved.place_name);
+        setOpen(true);
         setUrlStatus({
           kind: 'info',
           text: `No coordinates in that link — searching for "${resolved.place_name}". Pick a result or drop the pin.`,
@@ -243,40 +184,20 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
     if (onAddress) reverseGeocode(lat, lng).then((a) => a && onAddress(a)).catch(() => {});
   };
 
-  // No pin yet: an address the admin types is looked up first, for a tight pin. Otherwise
-  // the pin defaults to the pincode's centre with a radius covering the whole pincode, so
-  // anyone checking in inside that pincode counts as on site. The address the form opened
-  // with is never sent for an exact lookup; only its pincode is used.
-  const triedAddress = useRef(address?.trim() ?? '');
+  // No pin yet: default it to the pincode's centre with a radius covering the whole
+  // pincode, so anyone checking in inside it counts as on site. Free (OpenStreetMap), so
+  // it costs nothing from the Ola budget; the job form's address suggestions give a tight pin.
   const triedPincode = useRef('');
   useEffect(() => {
-    const q = address?.trim() ?? '';
     const pin = pincode?.trim() ?? '';
-    const typed = q.length >= 8 && q !== triedAddress.current;
-    if (hasPin || (!typed && (pin === triedPincode.current || !/^\d{6}$/.test(pin)))) return;
+    if (hasPin || pin === triedPincode.current || !/^\d{6}$/.test(pin)) return;
     const timer = setTimeout(async () => {
-      triedAddress.current = q;
       triedPincode.current = pin;
       try {
-        if (typed) {
-          // Search unavailable (no key, monthly limit) falls through to the pincode.
-          const hit = (await jobAPI.searchPlaces(q).catch(() => []))[0];
-          if (hit) {
-            setFromPincode(false);
-            onChange({ latitude: hit.lat, longitude: hit.lng, geofenceRadius: DEFAULT_RADIUS });
-            setFlyTarget({ lat: hit.lat, lng: hit.lng, key: Date.now() });
-            setUrlStatus({ kind: 'info', text: 'Pin dropped from the address. Drag it if the site is slightly off.' });
-            return;
-          }
-        }
         const area = await lookupPincode(pin);
-        if (!area) {
-          if (typed) setUrlStatus({ kind: 'info', text: 'We could not find this address. Tap the site on the map to drop the pin.' });
-          return;
-        }
+        if (!area) return;
         setFromPincode(true);
         onChange({ latitude: area.lat, longitude: area.lng, geofenceRadius: area.radius });
-        setFlyTarget({ lat: area.lat, lng: area.lng, key: Date.now() });
         setUrlStatus({
           kind: 'info',
           text: `Pin set from pincode ${pin}. Check-ins within ${(area.radius / 1000).toFixed(1)} km count as on site. Tap the exact spot for a tighter check.`,
@@ -286,13 +207,12 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
       }
     }, 800);
     return () => clearTimeout(timer);
-  }, [address, pincode, hasPin, onChange]);
+  }, [pincode, hasPin, onChange]);
 
   const handleSelectResult = (place: Place) => {
     placePin(place.lat, place.lng);
-    setFlyTarget({ lat: place.lat, lng: place.lng, key: Date.now() });
     setQuery(place.label);
-    setResults([]);
+    setOpen(false);
     if (onAddress) onAddress(toAddress(place));
   };
 
@@ -354,23 +274,33 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
       )}
 
       {/* Search box — convenience to jump the map near the address */}
-      <div className="relative" ref={searchRef}>
+      <AddressSuggestions
+        places={places}
+        error={searchError}
+        searched={searched}
+        open={open}
+        onPick={handleSelectResult}
+        onClose={() => setOpen(false)}
+      >
         <div className="relative">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setOpen(true);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') e.preventDefault(); // inside the job form
             }}
             placeholder="Search an address in India to jump the map…"
-            aria-describedby={searchError ? 'place-search-error' : undefined}
+            aria-label="Search an address"
             className="pl-8 pr-8"
           />
           {searching ? (
             <Loader2 className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground" />
           ) : (
-            (query || results.length > 0) && (
+            query && (
               <button
                 type="button"
                 onClick={clearSearch}
@@ -382,25 +312,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
             )
           )}
         </div>
-        {searchError && !searching ? (
-          <p id="place-search-error" className="mt-1 text-xs text-muted-foreground">{searchError}</p>
-        ) : null}
-        {results.length > 0 && (
-          <ul className="absolute z-[1000] mt-1 w-full rounded-md border bg-popover text-popover-foreground shadow-md max-h-56 overflow-auto">
-            {results.map((place, i) => (
-              <li key={`${place.lat},${place.lng},${i}`}>
-                <button
-                  type="button"
-                  onClick={() => handleSelectResult(place)}
-                  className="block w-full px-3 py-2 text-left text-sm hover:bg-muted/90"
-                >
-                  {place.label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      </AddressSuggestions>
 
       {/* Map with draggable pin — the primary, always-works method */}
       <div className="h-72 w-full overflow-hidden rounded-md border">
