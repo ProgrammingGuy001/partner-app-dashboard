@@ -28,8 +28,8 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
 
 const loginSchema = z.object({
-  email: z.string().email("Invalid email address"),
-  password: z.string().min(1, "Password is required"),
+  email: z.string().email("Enter your email address, like name@modula.in"),
+  password: z.string().min(1, "Enter your password"),
 })
 
 type LoginValues = z.infer<typeof loginSchema>
@@ -66,7 +66,7 @@ export function LoginForm({
           <div className="space-y-2">
             <CardTitle className="text-2xl font-semibold tracking-tight sm:text-3xl">Welcome back</CardTitle>
             <CardDescription className="max-w-sm text-sm leading-6">
-              Sign in to manage jobs, workers, analytics, and site requisites from one place.
+              Sign in to manage jobs, installers and materials.
             </CardDescription>
           </div>
         </CardHeader>
@@ -75,7 +75,7 @@ export function LoginForm({
           <FieldGroup className="gap-5">
             <Field className="gap-2.5">
               <FieldLabel htmlFor="email" className="text-sm font-medium text-foreground">
-                Work Email
+                Email
               </FieldLabel>
               <div className="relative">
                 <Mail className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -98,7 +98,7 @@ export function LoginForm({
                   Password
                 </FieldLabel>
                 <span className="text-xs font-medium text-muted-foreground">
-                  Contact an admin if access needs to be reset.
+                  Forgot it? Ask your admin to reset it.
                 </span>
               </div>
 
@@ -133,13 +133,10 @@ export function LoginForm({
             )}
 
             <Button type="submit" disabled={loading} className="h-12 w-full rounded-xl text-sm font-semibold shadow-lg shadow-primary/15">
-              {loading ? "Signing you in..." : "Sign in to dashboard"}
+              {loading ? "Signing in…" : "Sign in"}
               {!loading && <ArrowRight className="size-4" />}
             </Button>
 
-            <div className="rounded-2xl bg-muted/55 px-4 py-4 text-sm leading-6 text-muted-foreground">
-              Need an account? Contact your administrator to get access.
-            </div>
           </FieldGroup>
         </CardContent>
       </Card>

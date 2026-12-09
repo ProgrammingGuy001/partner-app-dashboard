@@ -6,6 +6,7 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
 import { IconButton } from '../common/Primitives';
+import { useTheme } from '../../hooks/useTheme';
 import {
   addReportRow,
   emptyProgressRow,
@@ -20,48 +21,59 @@ export const ReportInput = ({
   value,
   placeholder,
   onChangeText,
-  colors,
   maxLength = LIMITS.action,
   keyboardType = 'default',
   multiline = false,
   error,
-}) => (
+  onBlur,
+}) => {
+  const { colors } = useTheme();
+  return (
   <View className="gap-1">
-    {label ? <Text className="text-xs font-medium text-muted-foreground">{label}</Text> : null}
+    {label ? <Text className="text-sm font-medium text-muted-foreground">{label}</Text> : null}
     <TextInput
       accessibilityLabel={label || placeholder}
       value={value}
       placeholder={placeholder}
       placeholderTextColor={colors.textMuted}
       onChangeText={onChangeText}
+      onBlur={onBlur}
       maxLength={maxLength}
       keyboardType={keyboardType}
       multiline={multiline}
       numberOfLines={multiline ? 3 : 1}
       textAlignVertical={multiline ? 'top' : 'center'}
-      className={`rounded-xl border border-border bg-background px-3 text-sm text-foreground ${
-        multiline ? 'min-h-20 py-2' : 'h-11'
+      className={`rounded-xl border border-border bg-background px-3 text-base text-foreground ${
+        multiline ? 'min-h-20 py-2' : 'h-12'
       }`}
       aria-invalid={Boolean(error)}
     />
-    {error ? <Text accessibilityRole="alert" className="text-xs text-destructive">{error}</Text> : null}
+    {error ? <Text accessibilityRole="alert" className="text-sm text-destructive">{error}</Text> : null}
   </View>
-);
+  );
+};
 
 const MANPOWER_ROWS = [
-  ['IPs', 'num_ips', 'ip_in_time', 'ip_out_time'],
+  ['Partners', 'num_ips', 'ip_in_time', 'ip_out_time'],
   ['Helpers', 'num_helpers', 'helper_in_time', 'helper_out_time'],
   ['Labour', 'num_labour', 'labour_in_time', 'labour_out_time'],
 ];
 
-const DailyReportForm = ({
-  reportData,
-  setReportData,
-  colors,
-  progressPhotos,
-  onPickPhotos,
-  onRemovePhoto,
-}) => {
+const Group = ({ title, children }) => (
+  <View className="gap-3">
+    <Text className="text-base font-semibold text-foreground">{title}</Text>
+    {children}
+  </View>
+);
+
+const AddButton = ({ onPress, disabled, children }) => (
+  <Button variant="outline" onPress={onPress} disabled={disabled} className="w-full"><Text>{children}</Text></Button>
+);
+
+// Only "What did you finish today?" is required; everything else sits behind one fold.
+const DailyReportForm = ({ reportData, setReportData, progressPhotos, onPickPhotos, onRemovePhoto }) => {
+  const { colors } = useTheme();
+  const [showMore, setShowMore] = useState(false);
   const [visibleManpowerRows, setVisibleManpowerRows] = useState(() =>
     MANPOWER_ROWS.reduce(
       (visible, [, ...fields], index) => fields.some((field) => reportData[field]) ? index + 1 : visible,
@@ -69,130 +81,92 @@ const DailyReportForm = ({
     )
   );
 
+  const set = (key, value) => setReportData((current) => ({ ...current, [key]: value }));
+  const setRow = (key, index, patch) => setReportData((current) => ({
+    ...current,
+    [key]: current[key].map((item, i) => (i === index ? { ...item, ...patch } : item)),
+  }));
+  const addRow = (key, row) => setReportData((current) => ({ ...current, [key]: addReportRow(current[key], row) }));
+
   return <>
-    <Text className="text-sm font-semibold text-foreground">Key accomplishments</Text>
-    {reportData.accomplishments.map((value, index) => (
-      <ReportInput key={index} colors={colors} value={value}
-        label={index === 0 ? 'Accomplishment 1 (required)' : `Accomplishment ${index + 1}`}
-        placeholder="What was achieved on site today"
-        onChangeText={(text) => setReportData((current) => ({ ...current, accomplishments: current.accomplishments.map((item, i) => i === index ? text : item) }))} />
-    ))}
-    {reportData.accomplishments.length < MAX_REPORT_ROWS ? (
-      <Button
-        variant="outline"
-        onPress={() => setReportData((current) => ({
-          ...current,
-          accomplishments: addReportRow(current.accomplishments, ''),
-        }))}
-        accessibilityLabel="Add accomplishment"
-        className="w-full"
-      >
-        <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
-        <Text className="text-sm font-semibold text-primary">Add accomplishment</Text>
-      </Button>
-    ) : null}
+    <Group title="What did you finish today?">
+      {reportData.accomplishments.map((value, index) => (
+        <ReportInput key={index} value={value}
+          label={index === 0 ? 'Work done' : `More work done ${index + 1}`}
+          placeholder="Example: fitted 4 wall cabinets"
+          onChangeText={(text) => set('accomplishments', reportData.accomplishments.map((item, i) => (i === index ? text : item)))} />
+      ))}
+      {reportData.accomplishments.length < MAX_REPORT_ROWS ? <AddButton onPress={() => addRow('accomplishments', '')}>Add another line</AddButton> : null}
+    </Group>
 
-    <Text className="text-sm font-semibold text-foreground">Completed work</Text>
-    {reportData.completed_work.map((row, index) => (
-      <View key={index} className="gap-2 rounded-lg border border-border p-2">
-        <ReportInput label={`Action item ${index + 1}`} value={row.action_item} placeholder="Work completed" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, completed_work: current.completed_work.map((item, i) => i === index ? { ...item, action_item: text } : item) }))} />
-        <ReportInput label="Date" value={row.date} placeholder="DD/MM/YYYY" maxLength={10} keyboardType="numbers-and-punctuation" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, completed_work: current.completed_work.map((item, i) => i === index ? { ...item, date: text } : item) }))} />
-        <ReportInput label="Challenges faced" value={row.challenges_faced} placeholder="Blockers, delays, rework" maxLength={LIMITS.notes} multiline colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, completed_work: current.completed_work.map((item, i) => i === index ? { ...item, challenges_faced: text } : item) }))} />
-      </View>
-    ))}
-    {reportData.completed_work.length < MAX_REPORT_ROWS ? (
-      <Button
-        variant="outline"
-        onPress={() => setReportData((current) => ({
-          ...current,
-          completed_work: addReportRow(current.completed_work, emptyProgressRow()),
-        }))}
-        accessibilityLabel="Add completed work"
-        className="w-full"
-      >
-        <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
-        <Text className="text-sm font-semibold text-primary">Add completed work</Text>
-      </Button>
-    ) : null}
-
-    <Text className="text-sm font-semibold text-foreground">Manpower</Text>
-    {MANPOWER_ROWS.slice(0, visibleManpowerRows).map(([label, count, inTime, outTime]) => (
-      <View key={label} className="gap-2 rounded-lg border border-border p-2">
-        <Text className="text-xs font-semibold text-foreground">{label}</Text>
-        <ReportInput label="Count" value={reportData[count]} placeholder="0" maxLength={LIMITS.short} keyboardType="number-pad" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, [count]: text }))} />
-        <ReportInput label="In time" value={reportData[inTime]} placeholder="HH:MM" maxLength={5} keyboardType="numbers-and-punctuation" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, [inTime]: text }))} />
-        <ReportInput label="Out time" value={reportData[outTime]} placeholder="HH:MM" maxLength={5} keyboardType="numbers-and-punctuation" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, [outTime]: text }))} />
-      </View>
-    ))}
-    {visibleManpowerRows < MANPOWER_ROWS.length ? (
-      <Button
-        variant="outline"
-        onPress={() => setVisibleManpowerRows((current) => current + 1)}
-        accessibilityLabel="Add manpower row"
-        className="w-full"
-      >
-        <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
-        <Text className="text-sm font-semibold text-primary">Add manpower row</Text>
-      </Button>
-    ) : null}
-    <ReportInput label="Mandays" value={reportData.mandays} placeholder="0" maxLength={LIMITS.short} keyboardType="decimal-pad" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, mandays: text }))} />
-
-    <Text className="text-sm font-semibold text-foreground">Upcoming work for next day</Text>
-    {reportData.upcoming_work.map((row, index) => (
-      <View key={index} className="gap-2 rounded-lg border border-border p-2">
-        <ReportInput label={`Action item ${index + 1}`} value={row.action_item} placeholder="Work planned" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, upcoming_work: current.upcoming_work.map((item, i) => i === index ? { ...item, action_item: text } : item) }))} />
-        <ReportInput label="Date" value={row.date} placeholder="DD/MM/YYYY" maxLength={10} keyboardType="numbers-and-punctuation" colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, upcoming_work: current.upcoming_work.map((item, i) => i === index ? { ...item, date: text } : item) }))} />
-        <ReportInput label="Potential issues" value={row.potential_issues} placeholder="Risks, dependencies, material gaps" maxLength={LIMITS.notes} multiline colors={colors} onChangeText={(text) => setReportData((current) => ({ ...current, upcoming_work: current.upcoming_work.map((item, i) => i === index ? { ...item, potential_issues: text } : item) }))} />
-      </View>
-    ))}
-    {reportData.upcoming_work.length < MAX_REPORT_ROWS ? (
-      <Button
-        variant="outline"
-        onPress={() => setReportData((current) => ({
-          ...current,
-          upcoming_work: addReportRow(current.upcoming_work, emptyUpcomingRow()),
-        }))}
-        accessibilityLabel="Add upcoming work"
-        className="w-full"
-      >
-        <Ionicons name="add-circle-outline" size={18} color={colors.primary} />
-        <Text className="text-sm font-semibold text-primary">Add upcoming work</Text>
-      </Button>
-    ) : null}
-
-    <Text className="text-sm font-semibold text-foreground">
-      Progress photos ({progressPhotos.length}/{MAX_PROGRESS_PHOTOS})
-    </Text>
-    <Text className="text-xs text-muted-foreground">
-      Optional images, maximum 2 MB each, are added after the generated report.
-    </Text>
     <Button
       variant="outline"
-      onPress={onPickPhotos}
-      accessibilityLabel="Choose progress photos"
-      disabled={progressPhotos.length >= MAX_PROGRESS_PHOTOS}
-      className="w-full"
+      onPress={() => setShowMore((current) => !current)}
+      accessibilityState={{ expanded: showMore }}
+      className="w-full justify-between"
     >
-      <Ionicons name="images-outline" size={18} color={colors.primary} />
-      <Text className="text-sm font-semibold text-primary">Choose photos</Text>
+      <Text>Add more details (optional)</Text>
+      <Ionicons name={showMore ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textMuted} />
     </Button>
-    {progressPhotos.length > 0 ? (
-      <View className="flex-row flex-wrap gap-2">
-        {progressPhotos.map((file, index) => (
-          <View key={`${file.uri}-${index}`} className="relative h-24 min-w-24 flex-1 overflow-hidden rounded-lg border border-border">
-            <Image source={{ uri: file.uri }} className="h-full w-full" resizeMode="cover" />
-            <IconButton
-              icon="close"
-              tone="danger"
-              label={`Remove progress photo ${index + 1}`}
-              onPress={() => onRemovePhoto(index)}
-              className="absolute right-1 top-1"
-            />
+
+    {showMore ? <View className="gap-6">
+      <Group title="Work completed">
+        {reportData.completed_work.map((row, index) => (
+          <View key={index} className="gap-3 rounded-xl border border-border p-3">
+            <ReportInput label="Work completed" value={row.action_item} onChangeText={(text) => setRow('completed_work', index, { action_item: text })} />
+            <ReportInput label="Date" value={row.date} placeholder="DD/MM/YYYY" maxLength={10} keyboardType="numbers-and-punctuation" onChangeText={(text) => setRow('completed_work', index, { date: text })} />
+            <ReportInput label="Any problems?" value={row.challenges_faced} placeholder="Delays, blockers, rework" maxLength={LIMITS.notes} multiline onChangeText={(text) => setRow('completed_work', index, { challenges_faced: text })} />
           </View>
         ))}
-      </View>
-    ) : null}
-  </>
+        {reportData.completed_work.length < MAX_REPORT_ROWS ? <AddButton onPress={() => addRow('completed_work', emptyProgressRow())}>Add completed work</AddButton> : null}
+      </Group>
+
+      <Group title="Who worked today">
+        {MANPOWER_ROWS.slice(0, visibleManpowerRows).map(([label, count, inTime, outTime]) => (
+          <View key={label} className="gap-3 rounded-xl border border-border p-3">
+            <Text className="text-base font-medium text-foreground">{label}</Text>
+            <ReportInput label="How many" value={reportData[count]} placeholder="0" maxLength={LIMITS.short} keyboardType="number-pad" onChangeText={(text) => set(count, text)} />
+            <ReportInput label="Came at" value={reportData[inTime]} placeholder="HH:MM" maxLength={5} keyboardType="numbers-and-punctuation" onChangeText={(text) => set(inTime, text)} />
+            <ReportInput label="Left at" value={reportData[outTime]} placeholder="HH:MM" maxLength={5} keyboardType="numbers-and-punctuation" onChangeText={(text) => set(outTime, text)} />
+          </View>
+        ))}
+        {visibleManpowerRows < MANPOWER_ROWS.length ? <AddButton onPress={() => setVisibleManpowerRows((current) => current + 1)}>Add another group</AddButton> : null}
+        <ReportInput label="Total days of work (mandays)" value={reportData.mandays} placeholder="0" maxLength={LIMITS.short} keyboardType="decimal-pad" onChangeText={(text) => set('mandays', text)} />
+      </Group>
+
+      <Group title="Work planned for tomorrow">
+        {reportData.upcoming_work.map((row, index) => (
+          <View key={index} className="gap-3 rounded-xl border border-border p-3">
+            <ReportInput label="Work planned" value={row.action_item} onChangeText={(text) => setRow('upcoming_work', index, { action_item: text })} />
+            <ReportInput label="Date" value={row.date} placeholder="DD/MM/YYYY" maxLength={10} keyboardType="numbers-and-punctuation" onChangeText={(text) => setRow('upcoming_work', index, { date: text })} />
+            <ReportInput label="Possible problems" value={row.potential_issues} placeholder="Missing material, access, other risks" maxLength={LIMITS.notes} multiline onChangeText={(text) => setRow('upcoming_work', index, { potential_issues: text })} />
+          </View>
+        ))}
+        {reportData.upcoming_work.length < MAX_REPORT_ROWS ? <AddButton onPress={() => addRow('upcoming_work', emptyUpcomingRow())}>Add planned work</AddButton> : null}
+      </Group>
+
+      <Group title={`Extra photos (${progressPhotos.length} of ${MAX_PROGRESS_PHOTOS})`}>
+        <Text className="text-sm text-muted-foreground">Up to 2 MB each. They are added to the end of your report.</Text>
+        <AddButton onPress={onPickPhotos} disabled={progressPhotos.length >= MAX_PROGRESS_PHOTOS}>Add extra photos</AddButton>
+        {progressPhotos.length > 0 ? (
+          <View className="flex-row flex-wrap gap-2">
+            {progressPhotos.map((file, index) => (
+              <View key={`${file.uri}-${index}`} className="relative h-24 min-w-24 flex-1 overflow-hidden rounded-lg border border-border">
+                <Image source={{ uri: file.uri }} className="h-full w-full" resizeMode="cover" />
+                <IconButton
+                  icon="close"
+                  tone="danger"
+                  label={`Remove extra photo ${index + 1}`}
+                  onPress={() => onRemovePhoto(index)}
+                  className="absolute right-1 top-1"
+                />
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </Group>
+    </View> : null}
+  </>;
 };
 
 export default DailyReportForm;

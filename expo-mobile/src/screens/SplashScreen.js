@@ -5,6 +5,15 @@ import Loader from "../components/common/Loader";
 import { logger } from "../util/helpers";
 import { radii, spacing } from "../theme/designSystem";
 
+// Splash app icon: a 52px square.
+const LOGO_SIZE = spacing.xl + radii.xl;
+
+// Icon corner radius midway between radii.md and radii.lg (14px).
+const LOGO_RADIUS = (radii.md + radii.lg) / 2;
+
+// Gap between the icon and the loader text (28px).
+const LOGO_BOTTOM_MARGIN = spacing.lg + spacing.xxs;
+
 const SplashScreen = () => {
   const [updateMessage, setUpdateMessage] = useState("Checking for updates...");
 
@@ -53,7 +62,7 @@ const SplashScreen = () => {
     <View className="flex-1 items-center justify-center bg-background px-5">
       <Image
         source={require("../../assets/icon.png")}
-        style={{ width: spacing.xl + radii.xl, height: spacing.xl + radii.xl, borderRadius: (radii.md + radii.lg) / 2, marginBottom: spacing.lg + spacing.xxs }}
+        style={{ width: LOGO_SIZE, height: LOGO_SIZE, borderRadius: LOGO_RADIUS, marginBottom: LOGO_BOTTOM_MARGIN }}
         resizeMode="contain"
       />
       <Loader text={updateMessage} />

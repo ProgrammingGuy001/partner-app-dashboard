@@ -12,6 +12,9 @@ import ScreenHeader from '../../components/common/ScreenHeader';
 import { IconButton, StatusBadge } from '../../components/common/Primitives';
 import { spacing } from '../../theme/designSystem';
 
+// Generous bottom padding so the last card scrolls well clear of the screen edge (128px).
+const LIST_BOTTOM_PADDING = spacing.xl * 4;
+
 /**
  * Review the bucket and submit, in one pass — the mobile counterpart of the web
  * client's /site-requisite/review, which renders its bucket and submit pages
@@ -24,11 +27,12 @@ const ReviewScreen = ({ navigation }) => {
   const [success, setSuccess] = useState(false);
 
   // Nothing to review with an empty bucket. The web page redirects for the same
-  // reason; on a stack, replace so Back does not land here again.
+  // reason; here, pop back to the requisites tab inside the existing MainTabs
+  // route (SITE_REQUISITE is a tab, not a stack screen) so Back stays sane.
   const isEmpty = bucket.length === 0;
   useEffect(() => {
     if (isEmpty && !success) {
-      navigation.replace(ROUTES.SITE_REQUISITE);
+      navigation.popTo(ROUTES.MAIN_TABS, { screen: ROUTES.SITE_REQUISITE });
     }
   }, [isEmpty, navigation, success]);
 
@@ -43,7 +47,7 @@ const ReviewScreen = ({ navigation }) => {
   const renderHeader = () => (
     <>
       <ScreenHeader eyebrow="Site requisite" title="Review Site Requisite" subtitle="Complete each component and submit the request." />
-      <IconButton icon="arrow-back" label="Back to component selection" onPress={() => navigation.navigate(ROUTES.SITE_REQUISITE)} className="mb-4" />
+      <IconButton icon="arrow-back" label="Back to component selection" onPress={() => navigation.popTo(ROUTES.MAIN_TABS, { screen: ROUTES.SITE_REQUISITE })} className="mb-4" />
 
       <View className="flex-row items-center justify-between mb-4">
         <Text className="text-base font-extrabold text-foreground">Components</Text>
@@ -59,14 +63,14 @@ const ReviewScreen = ({ navigation }) => {
           data={bucket}
           keyExtractor={(item) => item.product_name}
           renderItem={({ item, index }) => <BucketItemCard item={item} index={index} />}
-          ListHeaderComponent={renderHeader}
+          ListHeaderComponent={renderHeader()}
           ListFooterComponent={
             <View className="mt-6">
               <RequisiteSubmitForm onSubmitted={() => setSuccess(true)} />
             </View>
           }
           ItemSeparatorComponent={() => <View className="h-4" />}
-          contentContainerStyle={{ paddingHorizontal: px, paddingBottom: spacing.xl * 4 }}
+          contentContainerStyle={{ paddingHorizontal: px, paddingBottom: LIST_BOTTOM_PADDING }}
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"

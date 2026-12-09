@@ -7,6 +7,19 @@ import {
   BreadcrumbPage,
 } from "@/components/ui/breadcrumb"
 
+// Same plain names as the sidebar.
+const LABELS: Record<string, string> = {
+  dashboard: 'Home',
+  workers: 'Installers',
+  mappings: 'Who works where',
+  roster: 'Weekly roster',
+  bom: 'Past material orders',
+  'site-requisite': 'Order materials',
+  'site-grn': 'Materials received',
+  'document-automation': 'Documents',
+  'purchase-orders': 'Purchase orders',
+}
+
 export const BreadcrumbNav = () => {
   const location = useLocation();
   const pathnames = location.pathname.split('/').filter(x => x);
@@ -14,10 +27,9 @@ export const BreadcrumbNav = () => {
   const breadcrumbItems = pathnames.map((name, index) => {
     const routeTo = `/${pathnames.slice(0, index + 1).join('/')}`;
     const isLast = index === pathnames.length - 1;
-    const displayName = name
-      .split('-')
-      .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ');
+    const displayName = /^\d+$/.test(name)
+      ? `Job #${name}`
+      : LABELS[name] ?? name.charAt(0).toUpperCase() + name.slice(1).replaceAll('-', ' ');
 
     if (isLast) {
       return (

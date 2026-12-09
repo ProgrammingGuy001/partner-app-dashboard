@@ -14,8 +14,19 @@ logger = logging.getLogger(__name__)
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
 
 
+class OTPRateLimited(Exception):
+    """Too many codes were sent to this phone number recently."""
+
+
+# A real argon2 hash of a throwaway value, verified against when the phone or code session
+# does not exist, so unknown numbers cost the same time as known ones.
+_DUMMY_HASH = pwd_context.hash("000000")
+
+
 class OTPService:
     LOGIN_PURPOSE = "ip_login"
+    SEND_LIMIT = 3
+    SEND_WINDOW_MINUTES = 10
 
     @staticmethod
     def _mask_phone(phone_number: str) -> str:
@@ -37,12 +48,36 @@ class OTPService:
         if not user:
             raise Exception("User not found")
 
-        # Purge prior sessions for this phone+purpose so otp_sessions keeps at
-        # most one live row per number instead of accumulating used/expired rows.
+        # Keep recent rows: they are the per-phone send count and the failed-attempt
+        # history. Re-requesting a code must not reset either.
+        now = datetime.utcnow()
+        window_start = now - timedelta(minutes=OTPService.SEND_WINDOW_MINUTES)
         db.query(OTPSession).filter(
             OTPSession.purpose == OTPService.LOGIN_PURPOSE,
             OTPSession.phone_number == phone_number,
+            OTPSession.created_at < now - timedelta(days=1),
         ).delete(synchronize_session=False)
+        recent = (
+            db.query(OTPSession)
+            .filter(
+                OTPSession.purpose == OTPService.LOGIN_PURPOSE,
+                OTPSession.phone_number == phone_number,
+                OTPSession.created_at >= window_start,
+            )
+            .with_for_update()
+            .all()
+        )
+        if len(recent) >= OTPService.SEND_LIMIT:
+            db.rollback()
+            raise OTPRateLimited("Too many codes sent. Wait 10 minutes and try again.")
+        # ponytail: carries failures across codes but leaves one try, so a real user is
+        # never locked out of a fresh code; ceiling is ~MAX_ATTEMPTS + SEND_LIMIT guesses per window.
+        carried = min(
+            sum(row.attempt_count or 0 for row in recent),
+            settings.OTP_MAX_ATTEMPTS - 1,
+        )
+        for row in recent:
+            row.is_used = True
 
         db.add(
             OTPSession(
@@ -52,7 +87,7 @@ class OTPService:
                 expires_at=expiry_time,
                 ip_user_id=user.id,
                 is_used=False,
-                attempt_count=0,
+                attempt_count=carried,
             )
         )
         db.commit()
@@ -84,6 +119,7 @@ class OTPService:
         )
 
         if not session:
+            pwd_context.verify(str(otp).strip(), _DUMMY_HASH)
             return False
 
         expiry = session.expires_at
@@ -163,6 +199,11 @@ class OTPService:
         except requests.exceptions.RequestException as e:
             logger.error(f"Error sending SMS: {str(e)}")
             return False
+
+    @staticmethod
+    def burn_verify_time(otp: str) -> None:
+        """Spend the same hashing time as a real check (for unknown phone numbers)."""
+        pwd_context.verify(str(otp).strip(), _DUMMY_HASH)
 
     @staticmethod
     def send_otp(db: Session, phone_number: str, user_name: str = "ip") -> dict:

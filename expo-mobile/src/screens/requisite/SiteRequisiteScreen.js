@@ -19,6 +19,9 @@ import EmptyState from '../../components/common/EmptyState';
 import { getApiErrorMessage, getApiFieldErrors } from '../../api/apiErrors';
 import { spacing, typography } from '../../theme/designSystem';
 
+// Bottom padding so the last card scrolls clear of the floating tab bar (128px).
+const LIST_BOTTOM_PADDING = spacing.xl * 4;
+
 const SiteRequisiteScreen = ({ navigation, route }) => {
   const [salesOrder, setSalesOrder] = useState(route.params?.salesOrder || '');
   const [searchInput, setSearchInput] = useState('');
@@ -164,7 +167,7 @@ const SiteRequisiteScreen = ({ navigation, route }) => {
     <SafeAreaView className="flex-1 bg-background">
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
       <ScrollView
-        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: spacing.xl * 4 }}
+        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: LIST_BOTTOM_PADDING }}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"

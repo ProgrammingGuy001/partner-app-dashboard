@@ -11,6 +11,9 @@ import ScreenHeader from '../../components/common/ScreenHeader';
 import { IconButton } from '../../components/common/Primitives';
 import { spacing } from '../../theme/designSystem';
 
+// Bottom padding so the last bucket card scrolls clear of the screen edge (40px).
+const LIST_BOTTOM_PADDING = spacing.xl + spacing.xs;
+
 const BucketScreen = ({ navigation }) => {
   const bucket = useRequisiteStore((state) => state.bucket);
 
@@ -40,7 +43,7 @@ const BucketScreen = ({ navigation }) => {
           <FlatList
             data={bucket}
             keyExtractor={(item) => item.product_name}
-            contentContainerStyle={{ gap: spacing.md, paddingBottom: spacing.xl + spacing.xs }}
+            contentContainerStyle={{ gap: spacing.md, paddingBottom: LIST_BOTTOM_PADDING }}
             contentInsetAdjustmentBehavior="automatic"
             showsVerticalScrollIndicator={false}
             renderItem={({ item, index }) => <BucketItemCard item={item} index={index} />}

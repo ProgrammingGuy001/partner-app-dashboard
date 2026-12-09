@@ -1,4 +1,4 @@
-from app.utils.admin_scope import supervisor_ids, require_sales_order
+from app.utils.admin_scope import supervisor_ids
 import logging
 from typing import Annotated, List, Literal
 
@@ -15,6 +15,17 @@ from app.model.user import User
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/bom", tags=["BOM"])
+
+
+def require_sales_order(db, user, sales_order):
+    """Non-global users may only touch sales orders on jobs of their supervisors."""
+    from app.model.job import Job
+
+    ids = supervisor_ids(db, user)
+    if ids is None:
+        return
+    if not db.query(Job.id).filter(Job.sales_order == sales_order, Job.admin_assigned.in_(ids)).first():
+        raise HTTPException(status_code=403, detail="This sales order is not on one of your jobs")
 
 # ============================================
 # Static routes MUST come before dynamic ones
@@ -54,7 +65,7 @@ def get_requisite_history(
     """
     try:
         logger.info(f"[BOM History] Fetching history for Admin user: {current_user.email}")
-        history = RequisiteService.get_history(db, limit, offset, admin_ids=supervisor_ids(db, current_user) if getattr(current_user, "is_city_ops", False) else None)
+        history = RequisiteService.get_history(db, limit, offset, admin_ids=supervisor_ids(db, current_user))
         logger.info(f"[BOM History] Admin Returned {len(history)} records")
         return history
     except Exception as e:
@@ -71,7 +82,7 @@ def refresh_requisite_history(
 ):
     """Refresh and return the raw repair.order state from Odoo."""
     try:
-        return RequisiteService.get_history_with_odoo_states(db, limit, offset, admin_ids=supervisor_ids(db, current_user) if getattr(current_user, "is_city_ops", False) else None)
+        return RequisiteService.get_history_with_odoo_states(db, limit, offset, admin_ids=supervisor_ids(db, current_user))
     except HTTPException:
         raise
     except Exception as exc:
@@ -84,7 +95,7 @@ def retry_requisite_sync(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return RequisiteService.retry_odoo_sync(db, so_id, admin_ids=supervisor_ids(db, current_user) if getattr(current_user, "is_city_ops", False) else None)
+    return RequisiteService.retry_odoo_sync(db, so_id, admin_ids=supervisor_ids(db, current_user))
 
 @router.get("/history/by-sales-order/{sales_order}", response_model=List[SODetailResponse])
 def get_requisites_by_sales_order(
@@ -96,7 +107,7 @@ def get_requisites_by_sales_order(
     Get all requisites for a specific sales order (Admin) — may return multiple records
     """
     try:
-        results = RequisiteService.get_history_by_sales_order(db, sales_order, admin_ids=supervisor_ids(db, current_user) if getattr(current_user, "is_city_ops", False) else None)
+        results = RequisiteService.get_history_by_sales_order(db, sales_order, admin_ids=supervisor_ids(db, current_user))
         return results
     except Exception as e:
         logger.exception("Error")
@@ -113,7 +124,7 @@ def update_requisite_status(
     Update site requisite status (Admin)
     """
     try:
-        result = RequisiteService.update_status(db, so_id, status, admin_ids=supervisor_ids(db, current_user) if getattr(current_user, "is_city_ops", False) else None)
+        result = RequisiteService.update_status(db, so_id, status, admin_ids=supervisor_ids(db, current_user))
         if not result:
             raise HTTPException(status_code=404, detail="SO not found")
         return {"message": "Status updated successfully", "data": result}
@@ -135,7 +146,7 @@ def download_repair_order(
     try:
         logger.info(f"[BOM Download Admin] Admin: {current_user.email}, SO ID: {so_id}")
 
-        xlsx_bytes = RequisiteService.generate_repair_order_xlsx(db, so_id, admin_ids=supervisor_ids(db, current_user) if getattr(current_user, "is_city_ops", False) else None)
+        xlsx_bytes = RequisiteService.generate_repair_order_xlsx(db, so_id, admin_ids=supervisor_ids(db, current_user))
 
         filename = f"repair_order_{so_id}.xlsx"
         return Response(
@@ -156,11 +167,13 @@ def download_repair_order(
 @router.get("/so-lookup/{sales_order}")
 def lookup_sales_order(
     sales_order: Annotated[str, Path(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")],
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """
     Fetch SO details from Odoo (customer, project, address) — Admin
     """
+    require_sales_order(db, current_user, sales_order)
     try:
         from app.services.odoo_service import OdooService
         details = OdooService.get_sales_order_details(sales_order)
@@ -181,6 +194,7 @@ def get_bom_items(
     """
     Fetch complete BOM hierarchy from Odoo (Admin)
     """
+    require_sales_order(db, current_user, sales_order)
     try:
         logger.info(f"[BOM API - Admin] Fetching BOM for SO: {sales_order}, Cabinet: {cabinet_position}, Admin User: {current_user.email}")
         bom_data = OdooService.fetch_full_bom_data(sales_order, cabinet_position)

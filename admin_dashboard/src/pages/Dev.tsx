@@ -26,6 +26,10 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { PageHeader } from '@/components/PageHeader';
 import { CalendarPlus, Loader2, MapPin, ShieldAlert, UserPlus, Users } from 'lucide-react';
 import { getApiErrorMessage } from '@/lib/apiError';
@@ -70,7 +74,7 @@ const Dev: React.FC = () => {
     <div className="flex w-full flex-col gap-5 sm:gap-6">
       <PageHeader
         title="Dev"
-        description="Manage accounts and IP profiles, and record attendance somebody could not mark themselves."
+        description="Manage accounts and installer profiles, and record attendance somebody could not mark themselves."
       />
 
       <CreateAccountCard />
@@ -190,9 +194,14 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
     onError: (error) => toast.error(errorMessage(error, 'Failed to update account')),
   });
 
+  // Role changes and sign-outs change what a person can do, so they ask first.
+  const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; run: () => void } | null>(null);
+  const askRole = (user: DevUser, data: Parameters<typeof devAPI.updateUser>[1], title: string, text: string, action: string) =>
+    setConfirm({ title, text: `${user.email}: ${text}`, action, run: () => updateMutation.mutate({ id: user.id, data }) });
+
   const revokeMutation = useMutation({
     mutationFn: (id: number) => devAPI.revokeSessions(id),
-    onSuccess: (result) => { toast.success(`Sessions revoked for ${result.email}`); invalidate(); },
+    onSuccess: (result) => { toast.success(`${result.email} was signed out everywhere`); invalidate(); },
     onError: (error) => toast.error(errorMessage(error, 'Failed to revoke sessions')),
   });
 
@@ -247,7 +256,9 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                         <div className="flex flex-wrap justify-end gap-2">
                           {!user.is_dev && <RemoveAccount type="admin" id={user.id} label={user.email || ""} />}
                           {!user.is_dev && <Button size="sm" variant="outline" disabled={busy}
-                            onClick={() => updateMutation.mutate({ id: user.id, data: { is_superadmin: false, is_city_ops: !user.is_city_ops } })}>
+                            onClick={() => user.is_city_ops
+                              ? askRole(user, { is_superadmin: false, is_city_ops: false }, 'Make this person a supervisor?', 'they will lose City Ops access and only see their own jobs.', 'Make supervisor')
+                              : askRole(user, { is_superadmin: false, is_city_ops: true }, 'Make this person City Ops?', 'they will be able to approve jobs and payouts for their cities.', 'Make City Ops')}>
                             {user.is_city_ops ? 'Make supervisor' : 'Make City Ops'}
                           </Button>}
                           {user.is_city_ops && <CityOpsMapping user={user} users={users ?? []} />}
@@ -270,15 +281,17 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                           )}
                           <Button
                             size="sm" variant="outline" disabled={busy}
-                            onClick={() => updateMutation.mutate({ id: user.id, data: { is_superadmin: !user.is_superadmin, is_city_ops: false } })}
+                            onClick={() => user.is_superadmin
+                              ? askRole(user, { is_superadmin: false, is_city_ops: false }, 'Remove superadmin access?', 'they will no longer see everything or approve payouts.', 'Demote')
+                              : askRole(user, { is_superadmin: true, is_city_ops: false }, 'Make this person a superadmin?', 'they will see and manage everything, including payouts.', 'Promote')}
                           >
                             {user.is_superadmin ? 'Demote' : 'Promote'}
                           </Button>
                           <Button
                             size="sm" variant="outline" disabled={busy}
-                            onClick={() => revokeMutation.mutate(user.id)}
+                            onClick={() => setConfirm({ title: 'Sign this person out everywhere?', text: `${user.email} will have to log in again on every device.`, action: 'Sign out', run: () => revokeMutation.mutate(user.id) })}
                           >
-                            Revoke sessions
+                            Sign out everywhere
                           </Button>
                           <Button size="sm" variant="outline" onClick={() => setResetTarget(user)}>
                             Reset password
@@ -293,6 +306,19 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
           </div>
         )}
       </CardContent>
+
+      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirm?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{confirm?.text}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Go back</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { confirm?.run(); setConfirm(null); }}>{confirm?.action}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <EditAccountDialog target={editTarget} onClose={() => setEditTarget(null)} onDone={invalidate} />
       <ResetPasswordDialog target={resetTarget} onClose={() => setResetTarget(null)} onDone={invalidate} />
@@ -434,7 +460,7 @@ const IPProfilesCard: React.FC = () => {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-xl">
-          <Users className="h-5 w-5" /> IP profiles
+          <Users className="h-5 w-5" /> Installer profiles
         </CardTitle>
         <CardDescription>
           Correct name, phone and location. PAN, bank and education stay behind the verification flow.
@@ -487,7 +513,7 @@ const IPProfilesCard: React.FC = () => {
             </Table>
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">No IP users yet.</p>
+          <p className="text-sm text-muted-foreground">No installers yet.</p>
         )}
       </CardContent>
 
@@ -540,15 +566,15 @@ const EditIPDialog: React.FC<{
       onDone();
       queryClient.invalidateQueries({ queryKey: DEV_AUDIT_KEY });
     },
-    onError: (error) => toast.error(errorMessage(error, 'Failed to update IP profile')),
+    onError: (error) => toast.error(errorMessage(error, 'The installer profile was not updated. Try again.')),
   });
 
   return (
     <Dialog open={Boolean(target)} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Edit IP {target?.phone_number}</DialogTitle>
-          <DialogDescription>Change this IP user&apos;s profile and verification state.</DialogDescription>
+          <DialogTitle>Edit installer {target?.phone_number}</DialogTitle>
+          <DialogDescription>Change this installer&apos;s profile and verification state.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
@@ -717,17 +743,17 @@ const BackfillAttendanceCard: React.FC = () => {
             >
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="ip">IP</SelectItem>
+                <SelectItem value="ip">Installer</SelectItem>
                 <SelectItem value="admin">Supervisor</SelectItem>
               </SelectContent>
             </Select>
           </div>
 
           <div className="space-y-2">
-            <Label>{subjectType === 'ip' ? 'IP' : 'Supervisor'}</Label>
+            <Label>{subjectType === 'ip' ? 'Installer' : 'Supervisor'}</Label>
             <Select value={subjectId} onValueChange={(value) => { setSubjectId(value); setJobId(''); }}>
               <SelectTrigger>
-                <SelectValue placeholder={`Select ${subjectType === 'ip' ? 'an IP' : 'a supervisor'}`} />
+                <SelectValue placeholder={`Select ${subjectType === 'ip' ? 'an installer' : 'a supervisor'}`} />
               </SelectTrigger>
               <SelectContent>
                 {subjectType === 'ip'
@@ -749,7 +775,7 @@ const BackfillAttendanceCard: React.FC = () => {
                 <Label>Job</Label>
                 <Select value={jobId} onValueChange={setJobId} disabled={!subjectId}>
                   <SelectTrigger>
-                    <SelectValue placeholder={subjectId ? 'Select a job' : 'Pick an IP first'} />
+                    <SelectValue placeholder={subjectId ? 'Select a job' : 'Pick an installer first'} />
                   </SelectTrigger>
                   <SelectContent>
                     {jobsForIP.map((job) => (
@@ -760,7 +786,7 @@ const BackfillAttendanceCard: React.FC = () => {
                   </SelectContent>
                 </Select>
                 {subjectId && jobsForIP.length === 0 && (
-                  <p className="text-xs text-muted-foreground">No jobs assigned to this IP.</p>
+                  <p className="text-xs text-muted-foreground">No jobs assigned to this installer.</p>
                 )}
               </div>
 

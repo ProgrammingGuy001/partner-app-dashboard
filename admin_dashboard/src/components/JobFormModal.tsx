@@ -60,24 +60,24 @@ const SLOTLESS_TYPES = new Set(["installation", "grn"]);
 const jobSchema = z
   .object({
     customer_id: z.string().optional(),
-    customer_name: z.string().min(1, "Customer Name is required"),
+    customer_name: z.string().min(1, "Enter the customer's name"),
     customer_phone: z
       .string()
       .optional()
       // Odoo and older customer rows carry "+91 98408 17991"; count digits only, and
       // strip the rest on submit.
       .refine((val) => !val || val.replace(/\D/g, "").length >= 10, {
-        message: "Phone must be at least 10 digits",
+        message: "Enter a phone number with at least 10 digits",
       }),
-    address_line_1: z.string().min(1, "Address Line 1 is required"),
+    address_line_1: z.string().min(1, "Enter the street address"),
     address_line_2: z.string().optional(),
-    city: z.string().min(1, "City is required"),
-    state: z.string().min(1, "State is required"),
+    city: z.string().min(1, "Enter the city"),
+    state: z.string().min(1, "Enter the state"),
     pincode: z
       .string()
-      .min(6, "Pincode must be 6 digits")
-      .max(6, "Pincode must be 6 digits")
-      .regex(/^\d+$/, "Must be numbers"),
+      .min(6, "Enter a 6-digit pincode")
+      .max(6, "Enter a 6-digit pincode")
+      .regex(/^\d+$/, "Pincode can only contain numbers"),
     latitude: z.number().nullable().optional(),
     longitude: z.number().nullable().optional(),
     geofence_radius: z.number().nullable().optional(),
@@ -85,7 +85,7 @@ const jobSchema = z
     job_rate_id: z.string().optional(),
     // Jobs raised from the CRM webhook arrive without one, so it stays editable after creation.
     sales_order: z.string().optional(),
-    type: z.string().min(1, "Type is required"),
+    type: z.string().min(1, "Choose what kind of job this is"),
     // Superadmin-only, like incentive: admins never see the field, and a superadmin can
     // price the job later by editing it.
     rate: z
@@ -112,7 +112,7 @@ const jobSchema = z
     ip_assignee: z.string().optional(),
     external_ip_name: z.string().optional(),
     external_ip_phone: z.string().optional(),
-    start_date: z.string().min(1, "Start Date is required"),
+    start_date: z.string().min(1, "Choose the start date"),
     drawing_document_link: z.string().optional(),
     slot_start: z.string().optional(),
     slot_end: z.string().optional(),
@@ -122,7 +122,7 @@ const jobSchema = z
       if (!values.external_ip_name?.trim()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "External IP name is required",
+          message: "Enter the installer's name",
           path: ["external_ip_name"],
         });
       }
@@ -140,13 +140,13 @@ const jobSchema = z
     if (!slotless && !values.slot_start && !values.slot_end) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "An attendance slot is required for this job type",
+        message: "Enter the visit time (from and to) for this kind of job",
         path: ["slot_start"],
       });
     } else if (Boolean(values.slot_start) !== Boolean(values.slot_end)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Set both a slot start and a slot end, or neither",
+        message: "Enter both a start and an end time",
         path: [values.slot_start ? "slot_end" : "slot_start"],
       });
     } else if (
@@ -157,7 +157,7 @@ const jobSchema = z
       // Zero-padded HH:MM, so a plain string compare is ordered correctly.
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Slot end must be after slot start",
+        message: "The end time must be later than the start time",
         path: ["slot_end"],
       });
     }
@@ -167,7 +167,7 @@ const jobSchema = z
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "A drawing is required upfront for this job type",
+        message: "Upload the drawing before saving",
         path: ["drawing_document_link"],
       });
     }
@@ -263,7 +263,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       ip_assignee: "",
       external_ip_name: "",
       external_ip_phone: "",
-      start_date: "",
+      start_date: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }),
       drawing_document_link: "",
       slot_start: "",
       slot_end: "",
@@ -548,7 +548,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   const onSubmit = async (data: JobFormValues) => {
     setSubmitError("");
     if (!data.assignee) {
-      setSubmitError(`Select ${isSuperadmin ? "a supervisor" : "an Installation Partner"}`);
+      setSubmitError(`Choose ${isSuperadmin ? "a supervisor" : "an installer"} before saving`);
       return;
     }
     try {
@@ -614,7 +614,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       setSubmitError(
         getApiErrorMessage(
           err,
-          "Could not save the job. Check the form and try again.",
+          "The job was not saved. Check the fields marked in red, then try again.",
         ),
       );
     }
@@ -628,11 +628,11 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     <Dialog open={true} onOpenChange={onClose}>
       <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
         <DialogHeader className="shrink-0 border-b p-4 sm:p-6">
-          <DialogTitle>{job ? "Edit Job" : "Create New Job"}</DialogTitle>
+          <DialogTitle>{job ? "Edit job" : "New job"}</DialogTitle>
           <DialogDescription>
             {job
-              ? "Update the customer, schedule and assignment for this job."
-              : "Set up a customer, schedule and assignment for a new job."}
+              ? "Change the details below, then save."
+              : "Fill in what is needed. Everything else is optional."}
           </DialogDescription>
         </DialogHeader>
 
@@ -648,19 +648,180 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </Alert>
             )}
 
-            {/* Saved on the job: GRN creation prefills its source document from it, and
-                jobs raised by the CRM webhook arrive without one. */}
-            <div className="space-y-2">
-              <Label htmlFor="sales_order" className="text-sm font-semibold">
-                Sales Order (SO) number
-              </Label>
-              <Input
-                id="sales_order"
-                placeholder="e.g. S00311"
-                {...register("sales_order")}
-              />
-            </div>
+            {!job && !isSuperadmin && (
+              <Alert>
+                <AlertDescription>
+                  A manager must approve this job before work can start.
+                </AlertDescription>
+              </Alert>
+            )}
+            <section className="space-y-4">
+              <h3 className="text-base font-semibold">What needs doing?</h3>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="type">Kind of job</Label>
+                <Select
+                  value={jobType || ""}
+                  disabled={!!selectedRateCard}
+                  onValueChange={(value) =>
+                    setValue("type", value, { shouldValidate: true })
+                  }
+                >
+                  <SelectTrigger id="type" aria-invalid={!!errors.type}>
+                    <SelectValue placeholder="Choose a kind of job" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="site_validation">
+                      Site validation
+                    </SelectItem>
+                    <SelectItem value="measurement">
+                      Site measurement
+                    </SelectItem>
+                    <SelectItem value="site_readiness">
+                      Site readiness
+                    </SelectItem>
+                    <SelectItem value="grn">Materials received</SelectItem>
+                    <SelectItem value="installation">Installation</SelectItem>
+                  </SelectContent>
+                </Select>
+                {errors.type && (
+                  <p className="text-xs text-destructive">
+                    {errors.type.message}
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Checklists are added automatically for this kind of job.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="start_date">Start date</Label>
+                <Input
+                  id="start_date"
+                  type="date"
+                  {...register("start_date")}
+                  aria-invalid={!!errors.start_date}
+                />
+                {errors.start_date && (
+                  <p className="text-xs text-destructive">
+                    {errors.start_date.message}
+                  </p>
+                )}
+              </div>
+              {normalizedJobType && !SLOTLESS_TYPES.has(normalizedJobType) && (
+                <div className="space-y-2 md:col-span-2">
+                  <Label>
+                    Visit time
+                  </Label>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <Input
+                      id="slot_start"
+                      type="time"
+                      aria-label="Visit starts"
+                      aria-invalid={!!errors.slot_start}
+                      {...register("slot_start")}
+                    />
+                    <span className="text-sm text-muted-foreground">to</span>
+                    <Input
+                      id="slot_end"
+                      type="time"
+                      aria-label="Visit ends"
+                      aria-invalid={!!errors.slot_end}
+                      {...register("slot_end")}
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Planned visit time. Check-in can happen any time on the day.
+                  </p>
+                  {(errors.slot_start || errors.slot_end) && (
+                    <p className="text-xs text-destructive">
+                      {errors.slot_start?.message || errors.slot_end?.message}
+                    </p>
+                  )}
+                  {isOutsideGlobalSlot && (
+                    <div
+                      role="status"
+                      className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning"
+                    >
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <p>
+                        This service time is outside the global roster shifts
+                        {globalSlotSummary ? ` (${globalSlotSummary})` : ""}. Attendance
+                        will use this job time; the roster will place it in the nearest
+                        global slot.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+              {DRAWING_REQUIRED_TYPES.has(normalizedJobType) && (
+                <div className="space-y-2 md:col-span-2">
+                  <Label htmlFor="drawing-upload">
+                    Drawing{" "}
+                    <span className="font-normal text-xs text-muted-foreground">
+                      (required for this kind of job)
+                    </span>
+                  </Label>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <Input
+                      id="drawing-upload"
+                      type="file"
+                      onChange={handleDrawingUpload}
+                      disabled={isUploadingDrawing}
+                      className="cursor-pointer"
+                      aria-label="Upload drawing (PDF, JPG, PNG or DOCX)"
+                      accept=".pdf,.jpg,.jpeg,.png,.docx"
+                    />
+                    {isUploadingDrawing && (
+                      <span className="text-sm text-muted-foreground animate-pulse">
+                        Uploading...
+                      </span>
+                    )}
+                  </div>
 
+                  <input type="hidden" {...register("drawing_document_link")} />
+
+                  {watch("drawing_document_link") && (
+                    <div className="mt-1 flex items-center gap-2 rounded-md border bg-muted p-2">
+                      <span className="text-sm font-medium">Uploaded:</span>
+                      <a
+                        href={watch("drawing_document_link")}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sm text-info hover:underline truncate max-w-full sm:max-w-[300px]"
+                      >
+                        View Drawing
+                      </a>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 w-6 p-0 ml-auto"
+                        onClick={() =>
+                          setValue("drawing_document_link", "", {
+                            shouldValidate: true,
+                          })
+                        }
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  )}
+                  {errors.drawing_document_link && (
+                    <p className="text-xs text-destructive">
+                      {errors.drawing_document_link.message}
+                    </p>
+                  )}
+                </div>
+              )}
+              </div>
+            </section>
+
+            <section className="space-y-4">
+              <h3 className="text-base font-semibold">Customer</h3>
+              {!job && (
+                <details className="rounded-lg border p-4">
+                  <summary className="cursor-pointer text-sm font-medium">Fill in from Odoo (optional)</summary>
+                  <div className="mt-4 space-y-4">
             {!job && <div className="space-y-2 rounded-lg border p-4">
               <Label htmlFor="crm-lead-id">Odoo CRM lead ID or name</Label>
               <div className="flex gap-2">
@@ -681,10 +842,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   ))}
                 </div>
               )}
-              {loadedLeadId && <p role="status" className="text-sm text-primary">Lead #{loadedLeadId} loaded. Complete the job details below.</p>}
+              {loadedLeadId && <p role="status" className="text-sm text-primary">Lead #{loadedLeadId} loaded. Fill in the job details below.</p>}
               {leadError && <p role="alert" className="text-sm text-destructive">{leadError}</p>}
             </div>}
-
             {/* Its own box and its own state: this one searches Odoo, it is not the
                 field above. A hit fills the field above along with the customer. */}
             <div className="rounded-lg border border-dashed border-info/30 bg-info/10 p-4 space-y-3">
@@ -761,19 +921,11 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   </div>
                 )}
               </div>
-
-            {!job && !isSuperadmin && (
-              <Alert>
-                <AlertDescription>
-                  This job will be sent to the superadmin for approval. It will
-                  become an active created job only after approval.
-                </AlertDescription>
-              </Alert>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <input type="hidden" {...register("customer_id")} />
-
+                  </div>
+                </details>
+              )}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <input type="hidden" {...register("customer_id")} />
               <div className="space-y-2">
                 <Label htmlFor="customer_select">Customer</Label>
                 <Select
@@ -781,10 +933,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   onValueChange={handleCustomerChange}
                 >
                   <SelectTrigger id="customer_select">
-                    <SelectValue placeholder="Select existing customer or create new" />
+                    <SelectValue placeholder="Pick a saved customer, or type a new one below" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__new__">+ Use New Customer</SelectItem>
+                    <SelectItem value="__new__">New customer</SelectItem>
                     {customers.map((customer) => (
                       <SelectItem
                         key={customer.id}
@@ -804,9 +956,8 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   </p>
                 )}
               </div>
-
               <div className="space-y-2">
-                <Label htmlFor="customer_name">Customer Name *</Label>
+                <Label htmlFor="customer_name">Customer name</Label>
                 <Input
                   id="customer_name"
                   {...register("customer_name")}
@@ -820,9 +971,8 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   </p>
                 )}
               </div>
-
               <div className="space-y-2">
-                <Label htmlFor="customer_phone">Customer Phone (for OTP)</Label>
+                <Label htmlFor="customer_phone">Customer phone</Label>
                 <Input
                   id="customer_phone"
                   type="tel"
@@ -838,15 +988,228 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  OTP will be sent to this number for job start/complete
+                  The customer gets a code on this number when the job starts and is marked as done.
                 </p>
               </div>
+              <div className="space-y-2">
+                <Label htmlFor="address_line_1">Street address</Label>
+                <Input
+                  id="address_line_1"
+                  {...register("address_line_1")}
+                  readOnly={customerFieldsReadOnly}
+                  className={customerFieldsReadOnly ? "bg-muted" : ""}
+                  aria-invalid={!!errors.address_line_1}
+                  placeholder="Street, Building, Apartment"
+                />
+                {errors.address_line_1 && (
+                  <p className="text-xs text-destructive">
+                    {errors.address_line_1.message}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="city">City</Label>
+                <Input
+                  id="city"
+                  {...register("city")}
+                  readOnly={customerFieldsReadOnly}
+                  className={customerFieldsReadOnly ? "bg-muted" : ""}
+                  aria-invalid={!!errors.city}
+                />
+                {errors.city && (
+                  <p className="text-xs text-destructive">
+                    {errors.city.message}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="state">State</Label>
+                <Input
+                  id="state"
+                  {...register("state")}
+                  readOnly={customerFieldsReadOnly}
+                  className={customerFieldsReadOnly ? "bg-muted" : ""}
+                  aria-invalid={!!errors.state}
+                  placeholder="State"
+                />
+                {errors.state && (
+                  <p className="text-xs text-destructive">
+                    {errors.state.message}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="pincode">Pincode</Label>
+                <Input
+                  id="pincode"
+                  type="number"
+                  {...register("pincode")}
+                  readOnly={customerFieldsReadOnly}
+                  className={customerFieldsReadOnly ? "bg-muted" : ""}
+                  aria-invalid={!!errors.pincode}
+                />
+                {errors.pincode && (
+                  <p className="text-xs text-destructive">
+                    {errors.pincode.message}
+                  </p>
+                )}
+              </div>
+              </div>
+            </section>
+            <section className="space-y-4">
+              <h3 className="text-base font-semibold">Who will do it?</h3>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="assignee">
+                  {isSuperadmin ? "Supervisor" : "Installer"}
+                </Label>
+                <Select
+                  value={assignee}
+                  onValueChange={(value) => {
+                    setValue("assignee", value);
+                    if (isSuperadmin) setValue("ip_assignee", "");
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder={`Choose ${isSuperadmin ? "a supervisor" : "an installer"}`} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {isSuperadmin
+                      ? supervisors.map((admin) => (
+                          <SelectItem
+                            key={`admin:${admin.id}`}
+                            value={`admin:${admin.id}`}
+                          >
+                            {admin.name || admin.email}
+                          </SelectItem>
+                        ))
+                      : ipUsers.map((ipUser) => (
+                          <SelectItem
+                            key={`ip:${ipUser.id}`}
+                            value={`ip:${ipUser.id}`}
+                          >
+                            {ipUser.first_name} {ipUser.last_name}
+                          </SelectItem>
+                        ))}
+                  </SelectContent>
+                </Select>
+                {!isSuperadmin && !ipUsers.length && (
+                  <p className="text-xs text-warning">No installers are linked to you yet. Ask a manager to link one, then reopen this form.</p>
+                )}
+                {!isSuperadmin && ipUsers.length ? (
+                  <p className="text-xs text-muted-foreground">We check they are free when you save.</p>
+                ) : null}
+              </div>
+              {isSuperadmin && (
+                <div className="space-y-2">
+                  <Label htmlFor="ip-assignee">Installer <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                  <Select
+                    value={ipAssignee || ""}
+                    onValueChange={(value) => setValue("ip_assignee", value)}
+                    disabled={!(assignee || "").startsWith("admin:")}
+                  >
+                    <SelectTrigger id="ip-assignee">
+                      <SelectValue placeholder={assignee ? "Choose an installer" : "Choose a supervisor first"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unassigned">Not assigned yet</SelectItem>
+                      <SelectItem value="external">Add an outside installer</SelectItem>
+                      {!mappedIpUsers.length ? (
+                        <SelectItem value="no-mapped-ip" disabled>
+                          No installers linked to this supervisor
+                        </SelectItem>
+                      ) : null}
+                      {mappedIpUsers.map((ipUser) => (
+                        <SelectItem
+                          key={`ip:${ipUser.id}`}
+                          value={`ip:${ipUser.id}`}
+                        >
+                          {ipUser.first_name} {ipUser.last_name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {ipAssignee === "external" && (
+                    <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="external-ip-name">Installer name</Label>
+                        <Input
+                          id="external-ip-name"
+                          placeholder="e.g. Ravi Kumar"
+                          {...register("external_ip_name")}
+                          aria-invalid={!!errors.external_ip_name}
+                        />
+                        {errors.external_ip_name && (
+                          <p className="text-xs text-destructive">
+                            {errors.external_ip_name.message}
+                          </p>
+                        )}
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="external-ip-phone">Phone number</Label>
+                        <Input
+                          id="external-ip-phone"
+                          type="tel"
+                          placeholder="10-digit mobile number"
+                          {...register("external_ip_phone")}
+                          aria-invalid={!!errors.external_ip_phone}
+                        />
+                        {errors.external_ip_phone && (
+                          <p className="text-xs text-destructive">
+                            {errors.external_ip_phone.message}
+                          </p>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground sm:col-span-2">
+                        This installer will be linked to the chosen supervisor and assigned to this job.
+                      </p>
+                    </div>
+                  )}
+                  {ipAssignee !== "external" && (
+                    <p className="text-xs text-muted-foreground">Only verified installers linked to this supervisor are shown. We check they are free when you save.</p>
+                  )}
+                </div>
+              )}
+              </div>
+            </section>
 
+            <details className="rounded-lg border p-4" open={Boolean(job) || Boolean(errors.rate || errors.incentive || errors.size)}>
+              <summary className="cursor-pointer text-sm font-medium">More options (sales order, map pin, pricing)</summary>
+              <div className="mt-4 space-y-4">
+            {/* Saved on the job: GRN creation prefills its source document from it, and
+                jobs raised by the CRM webhook arrive without one. */}
+            <div className="space-y-2">
+              <Label htmlFor="sales_order" className="text-sm font-semibold">
+                Sales Order (SO) number
+              </Label>
+              <Input
+                id="sales_order"
+                placeholder="e.g. S00311"
+                {...register("sales_order")}
+              />
+            </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="address_line_2">Landmark or area (optional)</Label>
+                <Input
+                  id="address_line_2"
+                  {...register("address_line_2")}
+                  readOnly={customerFieldsReadOnly}
+                  className={customerFieldsReadOnly ? "bg-muted" : ""}
+                  aria-invalid={!!errors.address_line_2}
+                  placeholder="Landmark, Area (Optional)"
+                />
+                {errors.address_line_2 && (
+                  <p className="text-xs text-destructive">
+                    {errors.address_line_2.message}
+                  </p>
+                )}
+              </div>
               {/* Commercials are superadmin-only: the card writes both type and rate. */}
               {isSuperadmin && (
               <div className="space-y-2 md:col-span-2">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="job_rate_id">Rate Card</Label>
+                  <Label htmlFor="job_rate_id">Rate card</Label>
                   {isSuperadmin && (
                     <Button
                       type="button"
@@ -956,156 +1319,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 )}
               </div>
               )}
-
-              <div className="space-y-2">
-                <Label htmlFor="type">Type *</Label>
-                <Select
-                  value={jobType || ""}
-                  disabled={!!selectedRateCard}
-                  onValueChange={(value) =>
-                    setValue("type", value, { shouldValidate: true })
-                  }
-                >
-                  <SelectTrigger id="type" aria-invalid={!!errors.type}>
-                    <SelectValue placeholder="Select job type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="site_validation">
-                      Site Validation
-                    </SelectItem>
-                    <SelectItem value="measurement">
-                      Site Measurement
-                    </SelectItem>
-                    <SelectItem value="site_readiness">
-                      Site Readiness
-                    </SelectItem>
-                    <SelectItem value="grn">GRN</SelectItem>
-                    <SelectItem value="installation">Installation</SelectItem>
-                  </SelectContent>
-                </Select>
-                {errors.type && (
-                  <p className="text-xs text-destructive">
-                    {errors.type.message}
-                  </p>
-                )}
-                <p className="text-xs text-muted-foreground">
-                  Checklists are assigned automatically from this job type.
-                </p>
-              </div>
-
-              {normalizedJobType && !SLOTLESS_TYPES.has(normalizedJobType) && (
-                <div className="space-y-2 md:col-span-2">
-                  <Label>
-                    Service slot
-                    <span className="font-normal text-xs text-destructive"> *</span>
-                  </Label>
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <Input
-                      id="slot_start"
-                      type="time"
-                      aria-label="Slot start"
-                      aria-invalid={!!errors.slot_start}
-                      {...register("slot_start")}
-                    />
-                    <span className="text-sm text-muted-foreground">to</span>
-                    <Input
-                      id="slot_end"
-                      type="time"
-                      aria-label="Slot end"
-                      aria-invalid={!!errors.slot_end}
-                      {...register("slot_end")}
-                    />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Slots plan the visit. Attendance can be recorded at any time on the scheduled day.
-                  </p>
-                  {(errors.slot_start || errors.slot_end) && (
-                    <p className="text-xs text-destructive">
-                      {errors.slot_start?.message || errors.slot_end?.message}
-                    </p>
-                  )}
-                  {isOutsideGlobalSlot && (
-                    <div
-                      role="status"
-                      className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning"
-                    >
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                      <p>
-                        This service time is outside the global roster shifts
-                        {globalSlotSummary ? ` (${globalSlotSummary})` : ""}. Attendance
-                        will use this job time; the roster will place it in the nearest
-                        global slot.
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {DRAWING_REQUIRED_TYPES.has(normalizedJobType) && (
-                <div className="space-y-2 md:col-span-2">
-                  <Label htmlFor="drawing-upload">
-                    Drawing *{" "}
-                    <span className="font-normal text-xs text-muted-foreground">
-                      (required upfront for site validation and installation
-                      jobs)
-                    </span>
-                  </Label>
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <Input
-                      id="drawing-upload"
-                      type="file"
-                      onChange={handleDrawingUpload}
-                      disabled={isUploadingDrawing}
-                      className="cursor-pointer"
-                      aria-label="Upload drawing (PDF, JPG, PNG or DOCX)"
-                      accept=".pdf,.jpg,.jpeg,.png,.docx"
-                    />
-                    {isUploadingDrawing && (
-                      <span className="text-sm text-muted-foreground animate-pulse">
-                        Uploading...
-                      </span>
-                    )}
-                  </div>
-
-                  <input type="hidden" {...register("drawing_document_link")} />
-
-                  {watch("drawing_document_link") && (
-                    <div className="mt-1 flex items-center gap-2 rounded-md border bg-muted p-2">
-                      <span className="text-sm font-medium">Uploaded:</span>
-                      <a
-                        href={watch("drawing_document_link")}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-sm text-info hover:underline truncate max-w-full sm:max-w-[300px]"
-                      >
-                        View Drawing
-                      </a>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 w-6 p-0 ml-auto"
-                        onClick={() =>
-                          setValue("drawing_document_link", "", {
-                            shouldValidate: true,
-                          })
-                        }
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                    </div>
-                  )}
-                  {errors.drawing_document_link && (
-                    <p className="text-xs text-destructive">
-                      {errors.drawing_document_link.message}
-                    </p>
-                  )}
-                </div>
-              )}
-
               {isSuperadmin && (
                 <div className="space-y-2">
-                  <Label htmlFor="rate">Rate per Unit</Label>
+                  <Label htmlFor="rate">Rate</Label>
                   <Input
                     id="rate"
                     type="number"
@@ -1128,7 +1344,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   )}
                 </div>
               )}
-
               {isSuperadmin && (
                 <div className="space-y-2">
                   <Label htmlFor="incentive">Incentive</Label>
@@ -1148,113 +1363,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   )}
                 </div>
               )}
-
-              <div className="space-y-2">
-                <Label htmlFor="address_line_1">Address Line 1 *</Label>
-                <Input
-                  id="address_line_1"
-                  {...register("address_line_1")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.address_line_1}
-                  placeholder="Street, Building, Apartment"
-                />
-                {errors.address_line_1 && (
-                  <p className="text-xs text-destructive">
-                    {errors.address_line_1.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="address_line_2">Address Line 2</Label>
-                <Input
-                  id="address_line_2"
-                  {...register("address_line_2")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.address_line_2}
-                  placeholder="Landmark, Area (Optional)"
-                />
-                {errors.address_line_2 && (
-                  <p className="text-xs text-destructive">
-                    {errors.address_line_2.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2 md:col-span-2">
-                <Suspense fallback={<Skeleton className="h-72 w-full" />}>
-                <LocationPicker
-                  value={{
-                    latitude: latitude ?? null,
-                    longitude: longitude ?? null,
-                    geofenceRadius: geofenceRadius ?? null,
-                  }}
-                  onChange={(v) => {
-                    setValue("latitude", v.latitude, { shouldValidate: true });
-                    setValue("longitude", v.longitude, {
-                      shouldValidate: true,
-                    });
-                    setValue("geofence_radius", v.geofenceRadius, {
-                      shouldValidate: true,
-                    });
-                  }}
-                  onAddress={fillEmptyAddress}
-                />
-                </Suspense>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="city">City *</Label>
-                <Input
-                  id="city"
-                  {...register("city")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.city}
-                />
-                {errors.city && (
-                  <p className="text-xs text-destructive">
-                    {errors.city.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="state">State *</Label>
-                <Input
-                  id="state"
-                  {...register("state")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.state}
-                  placeholder="State"
-                />
-                {errors.state && (
-                  <p className="text-xs text-destructive">
-                    {errors.state.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="pincode">Pincode *</Label>
-                <Input
-                  id="pincode"
-                  type="number"
-                  {...register("pincode")}
-                  readOnly={customerFieldsReadOnly}
-                  className={customerFieldsReadOnly ? "bg-muted" : ""}
-                  aria-invalid={!!errors.pincode}
-                />
-                {errors.pincode && (
-                  <p className="text-xs text-destructive">
-                    {errors.pincode.message}
-                  </p>
-                )}
-              </div>
-
               {isSuperadmin && (
                 <div className="space-y-2">
                   <Label htmlFor="size">
@@ -1282,136 +1390,31 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   )}
                 </div>
               )}
-
-              <div className="space-y-2">
-                <Label htmlFor="assignee">
-                  {isSuperadmin ? "Supervisor" : "Installation Partner"} *
-                </Label>
-                <Select
-                  value={assignee}
-                  onValueChange={(value) => {
-                    setValue("assignee", value);
-                    if (isSuperadmin) setValue("ip_assignee", "");
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder={`Select ${isSuperadmin ? "a supervisor" : "a mapped IP"}`} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {isSuperadmin
-                      ? supervisors.map((admin) => (
-                          <SelectItem
-                            key={`admin:${admin.id}`}
-                            value={`admin:${admin.id}`}
-                          >
-                            {admin.name || admin.email}
-                          </SelectItem>
-                        ))
-                      : ipUsers.map((ipUser) => (
-                          <SelectItem
-                            key={`ip:${ipUser.id}`}
-                            value={`ip:${ipUser.id}`}
-                          >
-                            {ipUser.first_name} {ipUser.last_name}
-                          </SelectItem>
-                        ))}
-                  </SelectContent>
-                </Select>
-                {!isSuperadmin && !ipUsers.length && (
-                  <p className="text-xs text-warning">No IP is mapped to you. Ask a superadmin to add the mapping.</p>
-                )}
-                {!isSuperadmin && ipUsers.length ? (
-                  <p className="text-xs text-muted-foreground">Date and slot availability is checked when you save.</p>
-                ) : null}
-              </div>
-
-              {isSuperadmin && (
-                <div className="space-y-2">
-                  <Label htmlFor="ip-assignee">Installation Partner <span className="font-normal text-muted-foreground">(optional)</span></Label>
-                  <Select
-                    value={ipAssignee || ""}
-                    onValueChange={(value) => setValue("ip_assignee", value)}
-                    disabled={!(assignee || "").startsWith("admin:")}
-                  >
-                    <SelectTrigger id="ip-assignee">
-                      <SelectValue placeholder={assignee ? "Select a mapped IP" : "Choose a supervisor first"} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="unassigned">No IP assigned</SelectItem>
-                      <SelectItem value="external">+ Add external IP</SelectItem>
-                      {!mappedIpUsers.length ? (
-                        <SelectItem value="no-mapped-ip" disabled>
-                          No mapped IP available
-                        </SelectItem>
-                      ) : null}
-                      {mappedIpUsers.map((ipUser) => (
-                        <SelectItem
-                          key={`ip:${ipUser.id}`}
-                          value={`ip:${ipUser.id}`}
-                        >
-                          {ipUser.first_name} {ipUser.last_name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {ipAssignee === "external" && (
-                    <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label htmlFor="external-ip-name">External IP name *</Label>
-                        <Input
-                          id="external-ip-name"
-                          placeholder="e.g. Ravi Kumar"
-                          {...register("external_ip_name")}
-                          aria-invalid={!!errors.external_ip_name}
-                        />
-                        {errors.external_ip_name && (
-                          <p className="text-xs text-destructive">
-                            {errors.external_ip_name.message}
-                          </p>
-                        )}
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="external-ip-phone">Contact number *</Label>
-                        <Input
-                          id="external-ip-phone"
-                          type="tel"
-                          placeholder="10-digit mobile number"
-                          {...register("external_ip_phone")}
-                          aria-invalid={!!errors.external_ip_phone}
-                        />
-                        {errors.external_ip_phone && (
-                          <p className="text-xs text-destructive">
-                            {errors.external_ip_phone.message}
-                          </p>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground sm:col-span-2">
-                        This partner will be mapped to the selected supervisor and assigned to this job.
-                      </p>
-                    </div>
-                  )}
-                  {ipAssignee !== "external" && (
-                    <p className="text-xs text-muted-foreground">Only verified, mapped IPs are shown. Date and slot availability is checked when you save.</p>
-                  )}
                 </div>
-              )}
-
-              <div className="space-y-2">
-                <Label htmlFor="start_date">Start Date *</Label>
-                <Input
-                  id="start_date"
-                  type="date"
-                  {...register("start_date")}
-                  aria-invalid={!!errors.start_date}
+              <div className="space-y-2 md:col-span-2">
+                <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+                <LocationPicker
+                  value={{
+                    latitude: latitude ?? null,
+                    longitude: longitude ?? null,
+                    geofenceRadius: geofenceRadius ?? null,
+                  }}
+                  onChange={(v) => {
+                    setValue("latitude", v.latitude, { shouldValidate: true });
+                    setValue("longitude", v.longitude, {
+                      shouldValidate: true,
+                    });
+                    setValue("geofence_radius", v.geofenceRadius, {
+                      shouldValidate: true,
+                    });
+                  }}
+                  onAddress={fillEmptyAddress}
                 />
-                {errors.start_date && (
-                  <p className="text-xs text-destructive">
-                    {errors.start_date.message}
-                  </p>
-                )}
+                </Suspense>
               </div>
+              </div>
+            </details>
 
-            </div>
           </form>
         </div>
 
@@ -1433,10 +1436,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             {isLoading
               ? "Saving..."
               : job
-                ? "Update Job"
+                ? "Save changes"
                 : isSuperadmin
-                  ? "Create Job"
-                  : "Submit for Approval"}
+                  ? "Create job"
+                  : "Send for approval"}
           </Button>
         </DialogFooter>
       </DialogContent>

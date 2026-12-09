@@ -54,21 +54,6 @@ export interface InvoiceRequest {
   job_name?: string | null;
 }
 
-export interface JobApprovalRequest {
-  id: number;
-  job_id: number;
-  action: 'start' | 'finish';
-  status: 'pending' | 'approved' | 'rejected';
-  reason: string;
-  requested_by_id: number | null;
-  requested_at: string | null;
-  reviewed_by_id: number | null;
-  reviewed_at: string | null;
-  review_notes: string | null;
-  job_name: string | null;
-  requested_by_name: string | null;
-}
-
 export interface BillingData {
   job_id: number;
   job_name: string;
@@ -111,7 +96,6 @@ export interface Job {
   supervisor_rostered?: boolean;
   // Write-only: superadmins can create/reuse and assign an external partner atomically.
   external_ip?: ExternalIPCreate;
-  assigned_ip_name?: string;
   assigned_ip?: AssignedIPSummary;
   is_ip_available?: boolean;
   start_date?: string;
@@ -386,6 +370,7 @@ export interface User {
   is_dev: boolean;
   is_city_ops: boolean;
   name?: string | null;
+  phone_number?: string | null;
 }
 
 export interface PurchaseVendor {
@@ -424,11 +409,6 @@ export interface PurchaseOrderRequest {
   odoo_vendor_bill_name?: string | null;
   odoo_vendor_bill_state?: string | null;
   bill_sync_error?: string | null;
-}
-
-export interface OTPResponse {
-  success: boolean;
-  message: string;
 }
 
 export interface SOLookupResult {
@@ -601,7 +581,7 @@ export const authAPI = {
       .post('/auth/admin/reset-password', { email, new_password: newPassword })
       .then(res => handleResponse(res)),
 
-  updateProfile: (data: { name: string }): Promise<User> =>
+  updateProfile: (data: { name: string; phone_number?: string }): Promise<User> =>
     axiosInstance.put('/auth/me', data).then(res => handleResponse(res)),
 };
 
@@ -691,39 +671,6 @@ export const jobAPI = {
 
   finish: (id: number, notes: string | undefined, documents: CompletionDocumentLinks): Promise<ApiResponse> =>
     axiosInstance.post(`/jobs/${id}/finish`, { notes, ...documents }).then(res => handleResponse(res)),
-
-  // OTP-based job start/finish
-  requestStartOTP: (id: number): Promise<OTPResponse> =>
-    axiosInstance.post(`/jobs/${id}/request-start-otp`).then(res => handleResponse(res)),
-
-  verifyStartOTP: (id: number, otp: string, notes?: string): Promise<Job> =>
-    axiosInstance.post(`/jobs/${id}/verify-start-otp`, { otp, notes }).then(res => normalizeJob(handleResponse(res))),
-
-  requestEndOTP: (id: number): Promise<OTPResponse> =>
-    axiosInstance.post(`/jobs/${id}/request-end-otp`).then(res => handleResponse(res)),
-
-  verifyEndOTP: (id: number, otp: string, notes: string | undefined, documents: CompletionDocumentLinks): Promise<Job> =>
-    axiosInstance.post(`/jobs/${id}/verify-end-otp`, { otp, notes, ...documents }).then(res => normalizeJob(handleResponse(res))),
-
-  // Superadmin approval — the fallback when the customer OTP can't be used
-  createApprovalRequest: (
-    id: number,
-    data: { action: 'start' | 'finish'; reason: string } & Partial<CompletionDocumentLinks>,
-  ): Promise<JobApprovalRequest> =>
-    axiosInstance.post(`/jobs/${id}/approval-requests`, data).then(res => handleResponse(res)),
-
-  getApprovalRequests: (id: number): Promise<JobApprovalRequest[]> =>
-    axiosInstance.get(`/jobs/${id}/approval-requests`).then(res => handleResponse(res)),
-
-  getPendingApprovalRequests: (): Promise<JobApprovalRequest[]> =>
-    axiosInstance.get('/jobs/approval-requests/pending').then(res => handleResponse(res)),
-
-  approveApprovalRequest: (requestId: number): Promise<JobApprovalRequest> =>
-    axiosInstance.put(`/jobs/approval-requests/${requestId}/approve`).then(res => handleResponse(res)),
-
-  rejectApprovalRequest: (requestId: number, reason?: string): Promise<JobApprovalRequest> =>
-    axiosInstance.put(`/jobs/approval-requests/${requestId}/reject`, null, { params: { reason: reason || '' } })
-      .then(res => handleResponse(res)),
 
   getHistory: (id: number): Promise<JobStatusLog[]> =>
     axiosInstance.get(`/jobs/${id}/history`).then(res => handleResponse(res)),

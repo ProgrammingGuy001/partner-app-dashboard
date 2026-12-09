@@ -157,7 +157,7 @@ def checklist_pdf_template(checklist_name: str) -> Path | None:
     for canonical_name, aliases, *_rest in CHECKLIST_SPECS:
         if wanted not in {name.casefold() for name in aliases}:
             continue
-        path = Path(__file__).resolve().parents[2] / CHECKLIST_PDF_FILES[canonical_name]
+        path = CHECKLIST_WORKBOOK.parent / "checklists" / CHECKLIST_PDF_FILES[canonical_name]
         return path if path.is_file() else None
     return None
 

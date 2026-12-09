@@ -14,6 +14,9 @@ import { Card, IconButton, StatusBadge } from '../../components/common/Primitive
 import { Button } from '@/components/ui/button';
 import { spacing, typography } from '../../theme/designSystem';
 
+// Generous bottom padding so the last card scrolls well clear of the screen edge (128px).
+const LIST_BOTTOM_PADDING = spacing.xl * 4;
+
 const SubmitScreen = ({ navigation }) => {
   const bucket = useRequisiteStore((state) => state.bucket);
   const { colors } = useTheme();
@@ -76,8 +79,10 @@ const SubmitScreen = ({ navigation }) => {
           data={bucket}
           keyExtractor={(item) => item.product_name}
           renderItem={renderItem}
-          ListHeaderComponent={renderHeader}
-          contentContainerStyle={{ paddingHorizontal: px, paddingBottom: spacing.xl * 4 }}
+          // Rendered element, not the function: a fresh component identity on
+          // every render remounts the subtree and wipes RequisiteSubmitForm's state.
+          ListHeaderComponent={renderHeader()}
+          contentContainerStyle={{ paddingHorizontal: px, paddingBottom: LIST_BOTTOM_PADDING }}
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"

@@ -41,9 +41,6 @@ export const closureDocuments = (jobType) => {
   return slot ? [slot] : ['handover', 'ncr', 'project_report'];
 };
 
-export const closureDocumentLabels = (jobType) =>
-  closureDocuments(jobType).map((slot) => DOCUMENT_LABELS[slot]);
-
 export const completionDocumentLink = (job, slot) =>
   Object.values(SITE_REPORT_SLOTS).includes(slot)
     ? job?.site_report_document_link

@@ -5,7 +5,6 @@ from fastapi import (
     Depends,
     HTTPException,
     status,
-    BackgroundTasks,
     UploadFile,
     File,
     Form,
@@ -14,7 +13,7 @@ from fastapi import (
     Response,
 )
 from botocore.exceptions import BotoCoreError, ClientError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from typing import Annotated, List, Optional
 from datetime import datetime
@@ -28,11 +27,6 @@ from app.schemas.job import (
     JobCreate,
     JobUpdate,
     JobResponse,
-    JobStartWithOTP,
-    JobFinishWithOTP,
-    JobApprovalRequestCreate,
-    JobApprovalRequestResponse,
-    OTPResponse,
     CustomerOptionResponse,
     MonthlyDocumentRequest,
     ProjectDocumentRequest,
@@ -55,8 +49,6 @@ from app.crud.job import (
     pause_job,
     finish_job,
     get_job_status_history,
-    validate_job_start,
-    validate_job_completion,
     approve_job_creation,
     reject_job_creation,
 )
@@ -66,7 +58,6 @@ from app.utils.job_documents import (
     INSTALLATION_CLOSURE_DOCUMENTS,
     SITE_REPORT_SLOTS,
 )
-from app.services.customer_otp_service import CustomerOTPService
 from app.services.s3_service import async_upload_file_to_s3, upload_file_to_s3
 from app.services.upload_service import read_validated_upload
 from app.services.billing_service import BillingService
@@ -82,7 +73,6 @@ from app.services.document_automation_service import (
     generate_ncr_document,
 )
 import app.model as models
-from app.model.job_approval_request import JobApprovalRequest
 from app.model.media_document import MediaDocument
 
 # Every slot an admin may upload a completion document into.
@@ -492,344 +482,7 @@ def delete_existing_job(
     return delete_job(db, job_id, admin_id=current_user.id, is_superadmin=is_superadmin)
 
 
-# ============ OTP Flow Endpoints ============
-
-
-@router.post("/{job_id}/request-start-otp", response_model=OTPResponse)
-def request_start_otp(
-    job_id: Annotated[int, Path(gt=0)],
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Send OTP to customer phone for job start verification"""
-    is_superadmin = is_manager(current_user)
-    job = validate_job_start(
-        db,
-        job_id,
-        admin_id=current_user.id,
-        is_superadmin=is_superadmin,
-    )
-    if not job.customer_phone:
-        raise HTTPException(
-            status_code=400, detail="Customer phone not set for this job"
-        )
-
-    otp = CustomerOTPService.create_start_otp(db, job_id)
-    background_tasks.add_task(
-        CustomerOTPService.send_customer_sms,
-        job.customer_phone,
-        job.customer_name or "Customer",
-        otp,
-        "start",
-    )
-    return OTPResponse(success=True, message="OTP generated and SMS queued")
-
-
-@router.post("/{job_id}/verify-start-otp", response_model=JobResponse)
-def verify_start_otp_and_start(
-    job_id: Annotated[int, Path(gt=0)],
-    otp_data: JobStartWithOTP,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Verify start OTP and start the job"""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    # Skip OTP verification if no customer phone set (backward compatibility)
-    if job.customer_phone:
-        if not CustomerOTPService.verify_start_otp(db, job_id, otp_data.otp):
-            raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-
-    is_superadmin = is_manager(current_user)
-    return start_job(
-        db,
-        job_id,
-        admin_id=current_user.id,
-        is_superadmin=is_superadmin,
-        notes=otp_data.notes,
-    )
-
-
-@router.post("/{job_id}/request-end-otp", response_model=OTPResponse)
-def request_end_otp(
-    job_id: Annotated[int, Path(gt=0)],
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Send OTP to customer phone for job completion verification"""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    if not job.customer_phone:
-        raise HTTPException(
-            status_code=400, detail="Customer phone not set for this job"
-        )
-
-    otp = CustomerOTPService.create_end_otp(db, job_id)
-    background_tasks.add_task(
-        CustomerOTPService.send_customer_sms,
-        job.customer_phone,
-        job.customer_name or "Customer",
-        otp,
-        "complete",
-    )
-    return OTPResponse(success=True, message="OTP generated and SMS queued")
-
-
-@router.post("/{job_id}/verify-end-otp", response_model=JobResponse)
-def verify_end_otp_and_finish(
-    job_id: Annotated[int, Path(gt=0)],
-    otp_data: JobFinishWithOTP,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Verify end OTP and complete the job"""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    # Skip OTP verification if no customer phone set (backward compatibility)
-    if job.customer_phone:
-        validate_job_completion(
-            db,
-            job_id,
-            admin_id=current_user.id,
-            is_superadmin=is_manager(current_user),
-            handover_document_link=otp_data.handover_document_link,
-            ncr_document_link=otp_data.ncr_document_link,
-            project_report_document_link=otp_data.project_report_document_link,
-            site_report_document_link=otp_data.site_report_document_link,
-        )
-        if not CustomerOTPService.verify_end_otp(db, job_id, otp_data.otp):
-            raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-
-    is_superadmin = is_manager(current_user)
-    return finish_job(
-        db,
-        job_id,
-        admin_id=current_user.id,
-        is_superadmin=is_superadmin,
-        notes=otp_data.notes,
-        handover_document_link=otp_data.handover_document_link,
-        ncr_document_link=otp_data.ncr_document_link,
-        project_report_document_link=otp_data.project_report_document_link,
-        site_report_document_link=otp_data.site_report_document_link,
-    )
-
-
-# ============ Superadmin Approval Flow (fallback when the customer OTP can't be used) ============
-
-
-def _require_superadmin(
-    current_user: models.User = Depends(get_current_user),
-) -> models.User:
-    if not is_manager(current_user):
-        raise HTTPException(
-            status_code=403, detail="Only superadmins can review job approval requests"
-        )
-    return current_user
-
-
-def _load_approval_request(db: Session, request_id: int) -> JobApprovalRequest:
-    request = (
-        db.query(JobApprovalRequest)
-        .options(
-            selectinload(JobApprovalRequest.job),
-            selectinload(JobApprovalRequest.requested_by),
-        )
-        .filter(JobApprovalRequest.id == request_id)
-        .first()
-    )
-    if not request:
-        raise HTTPException(status_code=404, detail="Job approval request not found")
-    return request
-
-
-def _execute_approved_request(
-    db: Session, request: JobApprovalRequest, approver: models.User
-) -> None:
-    """Run the transition the request was raised for, as the approving superadmin."""
-    requester = request.requested_by_name or "a supervisor"
-    notes = f"Approved by superadmin (requested by {requester}): {request.reason}"
-    if request.action == "start":
-        start_job(
-            db, request.job_id, admin_id=approver.id, is_superadmin=True, notes=notes
-        )
-    else:
-        finish_job(
-            db,
-            request.job_id,
-            admin_id=approver.id,
-            is_superadmin=True,
-            notes=notes,
-            handover_document_link=request.handover_document_link,
-            ncr_document_link=request.ncr_document_link,
-            project_report_document_link=request.project_report_document_link,
-        )
-
-
-@router.get(
-    "/approval-requests/pending", response_model=List[JobApprovalRequestResponse]
-)
-def list_pending_job_approval_requests(
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(_require_superadmin),
-):
-    """Start/finish approval requests awaiting a superadmin decision."""
-    return (
-        db.query(JobApprovalRequest)
-        .options(
-            selectinload(JobApprovalRequest.job),
-            selectinload(JobApprovalRequest.requested_by),
-        )
-        .join(models.Job, models.Job.id == JobApprovalRequest.job_id)
-        .filter(JobApprovalRequest.status == "pending")
-        .filter(models.Job.admin_assigned.in_(supervisor_ids(db, current_user)) if not is_global(current_user) else True)
-        .order_by(JobApprovalRequest.requested_at.desc())
-        .all()
-    )
-
-
-@router.post("/{job_id}/approval-requests", response_model=JobApprovalRequestResponse)
-def create_job_approval_request(
-    job_id: Annotated[int, Path(gt=0)],
-    data: JobApprovalRequestCreate,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Ask a superadmin to start/finish this job instead of verifying a customer OTP.
-
-    Preconditions are checked now, not at approval time, so a supervisor can't queue a
-    request that could never be approved. A superadmin needs no second approver, so their
-    own request is approved and executed in this same call.
-    """
-    is_superadmin = is_manager(current_user)
-    admin_id = _scoped_admin_id(current_user)
-    if data.action == "start":
-        validate_job_start(db, job_id, admin_id=admin_id, is_superadmin=is_superadmin)
-    else:
-        validate_job_completion(
-            db,
-            job_id,
-            admin_id=admin_id,
-            is_superadmin=is_superadmin,
-            handover_document_link=data.handover_document_link,
-            ncr_document_link=data.ncr_document_link,
-            project_report_document_link=data.project_report_document_link,
-            site_report_document_link=data.site_report_document_link,
-        )
-
-    existing = (
-        db.query(JobApprovalRequest)
-        .filter(
-            JobApprovalRequest.job_id == job_id,
-            JobApprovalRequest.action == data.action,
-            JobApprovalRequest.status == "pending",
-        )
-        .first()
-    )
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"A {data.action} approval request for this job is already pending",
-        )
-
-    request = JobApprovalRequest(
-        job_id=job_id,
-        action=data.action,
-        status="approved" if is_superadmin else "pending",
-        reason=data.reason,
-        requested_by_id=current_user.id,
-        handover_document_link=data.handover_document_link,
-        ncr_document_link=data.ncr_document_link,
-        project_report_document_link=data.project_report_document_link,
-        reviewed_by_id=current_user.id if is_superadmin else None,
-        reviewed_at=datetime.utcnow() if is_superadmin else None,
-    )
-    db.add(request)
-    if is_superadmin:
-        # Flush, don't commit: start_job/finish_job commit the row along with the
-        # transition, and roll it back with them if the transition fails.
-        db.flush()
-        _execute_approved_request(db, request, current_user)
-    else:
-        db.commit()
-    return _load_approval_request(db, request.id)
-
-
-@router.get(
-    "/{job_id}/approval-requests", response_model=List[JobApprovalRequestResponse]
-)
-def list_job_approval_requests(
-    job_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Approval requests raised against one job, newest first."""
-    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    return (
-        db.query(JobApprovalRequest)
-        .options(
-            selectinload(JobApprovalRequest.job),
-            selectinload(JobApprovalRequest.requested_by),
-        )
-        .filter(JobApprovalRequest.job_id == job_id)
-        .order_by(JobApprovalRequest.requested_at.desc())
-        .all()
-    )
-
-
-@router.put(
-    "/approval-requests/{request_id}/approve", response_model=JobApprovalRequestResponse
-)
-def approve_job_approval_request(
-    request_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(_require_superadmin),
-):
-    """Approve the request and perform the start/finish it was raised for."""
-    request = _load_approval_request(db, request_id)
-    get_job_by_id(db, request.job_id, user_id=_scoped_admin_id(current_user))
-    if request.status != "pending":
-        raise HTTPException(
-            status_code=400, detail=f"Request is already {request.status}"
-        )
-
-    # start_job/finish_job re-check the job status, so a job started via OTP in the
-    # meantime raises here and the request stays pending for the superadmin to reject.
-    _execute_approved_request(db, request, current_user)
-
-    request.status = "approved"
-    request.reviewed_by_id = current_user.id
-    request.reviewed_at = datetime.utcnow()
-    db.commit()
-    return _load_approval_request(db, request_id)
-
-
-@router.put(
-    "/approval-requests/{request_id}/reject", response_model=JobApprovalRequestResponse
-)
-def reject_job_approval_request(
-    request_id: Annotated[int, Path(gt=0)],
-    reason: str = Query("", max_length=1000),
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(_require_superadmin),
-):
-    """Reject the request, leaving the job untouched."""
-    request = _load_approval_request(db, request_id)
-    get_job_by_id(db, request.job_id, user_id=_scoped_admin_id(current_user))
-    if request.status != "pending":
-        raise HTTPException(
-            status_code=400, detail=f"Request is already {request.status}"
-        )
-
-    request.status = "rejected"
-    request.review_notes = reason or "Rejected by superadmin"
-    request.reviewed_by_id = current_user.id
-    request.reviewed_at = datetime.utcnow()
-    db.commit()
-    return _load_approval_request(db, request_id)
-
-
-# ============ Legacy Endpoints (without OTP) ============
+# ============ Start / pause / finish ============
 
 
 @router.post("/{job_id}/start", response_model=JobResponse)
@@ -839,14 +492,8 @@ def start_existing_job(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    """Start or resume a job (legacy - no OTP). Use verify-start-otp for OTP flow."""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    # If customer phone is set, require OTP flow
-    if job.customer_phone:
-        raise HTTPException(
-            status_code=400,
-            detail="This job requires OTP verification. Use /request-start-otp then /verify-start-otp",
-        )
+    """Start or resume a job."""
+    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
     is_superadmin = is_manager(current_user)
     return start_job(
         db,
@@ -883,14 +530,8 @@ def finish_existing_job(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    """Finish a job (legacy - no OTP). Use verify-end-otp for OTP flow."""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    # If customer phone is set, require OTP flow
-    if job.customer_phone:
-        raise HTTPException(
-            status_code=400,
-            detail="This job requires OTP verification. Use /request-end-otp then /verify-end-otp",
-        )
+    """Finish a job."""
+    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
     is_superadmin = is_manager(current_user)
     return finish_job(
         db,
@@ -943,6 +584,21 @@ def _serialize_invoice_request(req) -> dict | None:
     return serialize_invoice_request(req)
 
 
+def _bank_number_for(user, number: str | None) -> str | None:
+    """Managers see the full account number; everyone else sees the last 4 digits."""
+    if not number or is_manager(user):
+        return number
+    return "*" * max(len(number) - 4, 0) + number[-4:]
+
+
+def _require_invoice_manager(user) -> None:
+    if not is_manager(user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only a manager can approve or reject invoice requests.",
+        )
+
+
 class CreateInvoiceRequestRequest(BaseModel):
     completion_percentage: int | None = Field(default=None, ge=0, le=100)
     notes: str | None = Field(default=None, max_length=1000)
@@ -982,7 +638,7 @@ def get_job_billing(
             "phone": ip_user.phone_number,
             "city": ip_user.city,
             "pan_number": financial.pan_number if financial else None,
-            "account_number": financial.account_number if financial else None,
+            "account_number": _bank_number_for(current_user, financial.account_number if financial else None),
             "ifsc_code": financial.ifsc_code if financial else None,
             "account_holder_name": financial.account_holder_name if financial else None,
         },
@@ -1053,12 +709,18 @@ def approve_invoice_request(
     """Approve the pending invoice request for a job."""
     from datetime import datetime as dt
 
+    _require_invoice_manager(current_user)
     get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
 
     req = get_pending_invoice_request(db, job_id)
     if not req or req.status != "pending":
         raise HTTPException(
             status_code=404, detail="No pending invoice request found for this job"
+        )
+    if req.requested_by_id == current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="You cannot approve an invoice request you created. Ask another manager.",
         )
 
     req.status = "approved"
@@ -1082,6 +744,7 @@ def reject_invoice_request(
     current_user: models.User = Depends(get_current_user),
 ):
     """Reject the pending invoice request for a job."""
+    _require_invoice_manager(current_user)
     get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
 
     req = get_pending_invoice_request(db, job_id)

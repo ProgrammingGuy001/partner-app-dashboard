@@ -54,12 +54,12 @@ const CreateGRNModal = ({
       picking_ids: selectedPickingIds,
     }),
     onSuccess: (created) => {
-      toast.success(created.length === 1 ? 'GRN created successfully' : `${created.length} GRNs created successfully`);
+      toast.success(created.length === 1 ? 'Delivery added. The receiver can now tick off the packages.' : `${created.length} deliveries added. The receiver can now tick off the packages.`);
       qc.invalidateQueries({ queryKey: ['site-grn'] });
       handleClose();
     },
     onError: (err: unknown) => {
-      toast.error(getErrorDetail(err, 'Failed to create GRN'));
+      toast.error(getErrorDetail(err, 'The delivery was not added. Check the details and press the button again.'));
     },
   });
 
@@ -74,7 +74,7 @@ const CreateGRNModal = ({
       setPickings(info);
       setSelectedPickingIds(info.filter(picking => picking.packages.length > 0).map(picking => picking.picking_id));
     } catch (err: unknown) {
-      setLookupError(getErrorDetail(err, 'Delivery order not found'));
+      setLookupError(getErrorDetail(err, 'We could not find that number. Check it for typos and search again.'));
     } finally {
       setLookingUp(false);
     }
@@ -104,19 +104,20 @@ const CreateGRNModal = ({
     <Dialog open={open} onOpenChange={v => !v && handleClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Create Site GRN</DialogTitle>
+          <DialogTitle>Add a delivery to receive</DialogTitle>
           <DialogDescription>
-            Find an open GRN by SO, delivery order, or repair order and choose who will receive it.
+            Step 1: find the delivery. Step 2: choose who will check the packages when they arrive.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 pt-2">
           {/* Source document lookup */}
           <div className="space-y-1.5">
-            <Label>Delivery Order / Source Document</Label>
+            <Label htmlFor="grn-source">Step 1: Delivery number or sales order (SO) number</Label>
             <div className="flex gap-2">
               <Input
-                placeholder="WH/OUT/00001, WH/RO/00001 or SO-XXXXX"
+                id="grn-source"
+                placeholder="For example WH/OUT/00001 or the SO number"
                 value={sourceDoc}
                 onChange={e => {
                   setSourceDoc(e.target.value);
@@ -128,12 +129,10 @@ const CreateGRNModal = ({
               />
               <Button variant="outline" onClick={handleLookup} disabled={!sourceDoc.trim() || lookingUp}>
                 <Search className="h-4 w-4" />
+                {lookingUp ? 'Searching...' : 'Find'}
               </Button>
             </div>
-            {lookupError && <p className="text-xs text-destructive">{lookupError}</p>}
-            <p className="text-xs text-muted-foreground">
-              An SO lookup also includes open GRNs raised through repair orders linked to that SO.
-            </p>
+            {lookupError && <p role="alert" className="text-xs text-destructive">{lookupError}</p>}
           </div>
 
           {/* Picking previews — only selected delivery orders will become assigned GRNs */}
@@ -141,7 +140,7 @@ const CreateGRNModal = ({
             <div className="space-y-2 max-h-64 overflow-y-auto">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-xs text-muted-foreground">
-                  Select the delivery GRN(s) to assign.
+                  Tick the deliveries to add.
                 </p>
                 {selectablePickings.length > 1 && (
                   <div className="flex gap-2 text-xs">
@@ -183,15 +182,15 @@ const CreateGRNModal = ({
                         <span className="text-xs text-muted-foreground">{picking.origin}</span>
                       </div>
                       {picking.partner_name && (
-                        <p className="text-xs text-muted-foreground">Partner: {picking.partner_name}</p>
+                        <p className="text-xs text-muted-foreground">Customer: {picking.partner_name}</p>
                       )}
                     </div>
                   </div>
                   <div>
-                    <p className="text-xs font-medium mb-1">{picking.packages.length} package(s):</p>
+                    <p className="text-xs font-medium mb-1">{picking.packages.length} package{picking.packages.length === 1 ? '' : 's'}:</p>
                     <div className="flex flex-wrap gap-1">
                       {picking.packages.length === 0 && (
-                        <span className="text-xs text-warning">No packages — this delivery cannot be assigned</span>
+                        <span className="text-xs text-warning">No packages listed, so this delivery cannot be added</span>
                       )}
                       {picking.packages.map((p, i) => (
                         <Badge key={i} variant="secondary" className="text-xs">{p.package_name}</Badge>
@@ -205,8 +204,9 @@ const CreateGRNModal = ({
 
           {/* Optional job link — hidden when the caller already pinned the job */}
           {!lockedJobId && (
-          <div className="space-y-1.5">
-            <Label>GRN job (optional)</Label>
+          <details className="space-y-1.5">
+            <summary className="cursor-pointer text-sm text-muted-foreground">More options</summary>
+            <Label className="mt-2">Link to a job (optional)</Label>
             <Select value={jobId || 'none'} onValueChange={value => setJobId(value === 'none' ? '' : value)}>
               <SelectTrigger>
                 <SelectValue />
@@ -221,20 +221,20 @@ const CreateGRNModal = ({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              You can link this GRN later. A GRN job can be completed only once its linked GRN is submitted.
+              You can link a job later. A job cannot be marked as done until its delivery is checked.
             </p>
-          </div>
+          </details>
           )}
 
           {/* Receiver selection */}
           <div className="space-y-1.5">
-            <Label>Assign receiver</Label>
+            <Label>Step 2: Who will check the packages?</Label>
             <Select value={ipUserId} onValueChange={setIpUserId}>
               <SelectTrigger>
-                <SelectValue placeholder="Select receiver..." />
+                <SelectValue placeholder="Choose a person..." />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="self">Myself (GRN creator)</SelectItem>
+                <SelectItem value="self">Me</SelectItem>
                 {ipUsers.map(u => (
                   <SelectItem key={u.id} value={String(u.id)}>
                     {u.first_name} {u.last_name} · {u.phone_number}
@@ -247,7 +247,7 @@ const CreateGRNModal = ({
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={handleClose}>Cancel</Button>
             <Button onClick={() => createMutation.mutate()} disabled={!canCreate}>
-              {createMutation.isPending ? 'Creating...' : `Create ${selectedPickingIds.length || ''} selected GRN${selectedPickingIds.length === 1 ? '' : 's'}`}
+              {createMutation.isPending ? 'Adding...' : 'Add delivery'}
             </Button>
           </div>
         </div>

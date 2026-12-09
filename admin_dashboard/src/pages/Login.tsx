@@ -22,15 +22,14 @@ const Login: React.FC = () => {
       // A different person may sign in after expiry on this shared device.
       await queryClient.cancelQueries();
       queryClient.clear();
-      toast.success('Logged in successfully');
-      navigate('/dashboard');
+            navigate('/dashboard');
     } catch (err: unknown) {
       // Every credential failure reads the same, whatever the backend says — a
       // distinct "no such user" reply is free account enumeration.
       const status = (err as { response?: { status?: number } })?.response?.status;
       const message = status === 401
-        ? 'Invalid email or password'
-        : getApiErrorMessage(err, 'Could not sign you in. Try again.');
+        ? 'The email or password is not right. Check both and try again.'
+        : getApiErrorMessage(err, 'Could not sign you in. Check your internet connection and try again.');
       setError(message);
       toast.error(message);
     } finally {

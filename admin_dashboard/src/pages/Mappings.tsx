@@ -7,6 +7,7 @@ import { adminAPI, authAPI, checklistAPI, devAPI, jobRateAPI } from "@/api/servi
 import CityOpsMapping from "@/components/CityOpsMapping";
 import { PageHeader } from "@/components/PageHeader";
 import { Link } from "react-router-dom";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -31,7 +32,7 @@ const DEFAULT_JOB_TYPES = [
   ["site_validation", "Site Validation"],
   ["measurement", "Site Measurement"],
   ["site_readiness", "Site Readiness"],
-  ["grn", "GRN"],
+  ["grn", "Materials received"],
   ["installation", "Installation"],
 ] as const;
 
@@ -46,7 +47,7 @@ export default function Mappings() {
     queryFn: authAPI.getCurrentUser,
     staleTime: 5 * 60 * 1000,
   });
-  const { data: admins = [] } = useQuery({
+  const { data: admins = [], isError: adminsError, refetch: refetchAdmins } = useQuery({
     queryKey: ["admin-users"],
     queryFn: adminAPI.getAdminUsers,
     enabled: Boolean(user?.is_superadmin || user?.is_dev || user?.is_city_ops),
@@ -57,7 +58,7 @@ export default function Mappings() {
     queryFn: devAPI.listUsers,
     enabled: Boolean(user?.is_dev),
   });
-  const { data: ips = [] } = useQuery({
+  const { data: ips = [], isLoading: ipsLoading, isError: ipsError, refetch: refetchIps } = useQuery({
     queryKey: IP_USERS_QUERY_KEY,
     queryFn: adminAPI.getIPUsers,
     enabled: Boolean(user),
@@ -68,13 +69,20 @@ export default function Mappings() {
     queryFn: jobRateAPI.getAll,
     staleTime: 5 * 60 * 1000,
   });
-  const { data: jobTypeMappings = [] } = useQuery({
+  const { data: jobTypeMappings = [], isError: mappingsError, refetch: refetchMappings } = useQuery({
     queryKey: ["job-type-checklist-mappings"],
     queryFn: checklistAPI.getJobTypeMappings,
     enabled: Boolean(user),
   });
-  const { data: checklists = [] } = useChecklists();
+  const { data: checklists = [], isError: checklistsError, refetch: refetchChecklists } = useChecklists();
+  const failed = [
+    adminsError && { what: "the supervisor list", retry: refetchAdmins },
+    ipsError && { what: "the installer list", retry: refetchIps },
+    mappingsError && { what: "the saved checklist choices", retry: refetchMappings },
+    checklistsError && { what: "the checklists", retry: refetchChecklists },
+  ].filter(Boolean) as { what: string; retry: () => unknown }[];
 
+  const isManager = Boolean(user?.is_superadmin || user?.is_dev || user?.is_city_ops);
   const supervisors = useMemo(
     () => admins.filter((admin) => !admin.is_superadmin && !admin.is_city_ops && !admin.is_dev),
     [admins],
@@ -82,7 +90,7 @@ export default function Mappings() {
   const verifiedIps = useMemo(() => ips.filter((ip) => ip.is_id_verified), [ips]);
   const activeSupervisorId = supervisorId || String(supervisors[0]?.id || "");
   const mappedIpIds = verifiedIps
-    .filter((ip) => !(user?.is_superadmin || user?.is_dev || user?.is_city_ops) || ip.assigned_admin_ids?.includes(Number(activeSupervisorId)))
+    .filter((ip) => !isManager || ip.assigned_admin_ids?.includes(Number(activeSupervisorId)))
     .map((ip) => ip.id);
   const selectedIpIds = ipDraft?.supervisorId === activeSupervisorId ? ipDraft.ipIds : mappedIpIds;
   const jobTypes = useMemo(() => {
@@ -98,14 +106,16 @@ export default function Mappings() {
     [jobTypeMappings],
   );
 
+  const selectedSupervisor = supervisors.find((admin) => String(admin.id) === activeSupervisorId);
+  const supervisorLabel = selectedSupervisor?.name || selectedSupervisor?.email || "The supervisor";
   const saveIpMapping = useMutation({
     mutationFn: () => adminAPI.assignIPsToAdmin(Number(activeSupervisorId), selectedIpIds),
     onSuccess: async () => {
       setIpDraft(null);
       await queryClient.invalidateQueries({ queryKey: IP_USERS_QUERY_KEY });
-      toast.success("Supervisor IP mapping updated");
+      toast.success(`Saved. ${supervisorLabel} can now give jobs to ${selectedIpIds.length} installer${selectedIpIds.length === 1 ? "" : "s"}.`);
     },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not update the IP mapping")),
+    onError: (error) => toast.error(getApiErrorMessage(error, "Could not save. Check your connection and try again.")),
   });
   const saveChecklistMapping = useMutation({
     mutationFn: ({ jobType, checklistIds }: { jobType: string; checklistIds: number[] }) =>
@@ -118,9 +128,9 @@ export default function Mappings() {
       });
       await queryClient.invalidateQueries({ queryKey: ["job-type-checklist-mappings"] });
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      toast.success(`Job type mapping updated for ${mapping.updated_jobs} existing job${mapping.updated_jobs === 1 ? "" : "s"}`);
+      toast.success(`Saved. ${mapping.updated_jobs} existing job${mapping.updated_jobs === 1 ? "" : "s"} now use these checklists, and new jobs of this type will too.`);
     },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not update the checklist mapping")),
+    onError: (error) => toast.error(getApiErrorMessage(error, "Could not save. Check your connection and try again.")),
   });
 
   const checklistIds = (jobType: string) =>
@@ -140,35 +150,44 @@ export default function Mappings() {
     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-6">
       <PageHeader
         title="Mappings"
-        description="Keep job ownership, available IPs, and required checklists explicit."
+        description="A mapping is a rule that decides who can do what: which installers a supervisor can give jobs to, and which checklists each type of job needs."
       />
+
+      {failed.map((f) => (
+        <Alert key={f.what} variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            Could not load {f.what}. The rest of the page still works.
+            <Button variant="outline" size="sm" onClick={() => f.retry()}>Try again</Button>
+          </AlertDescription>
+        </Alert>
+      ))}
 
       {user?.is_dev && <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-lg"><Users className="size-5" />City Ops and supervisors</CardTitle>
-          <CardDescription>Select Map supervisors beside a City Ops account, choose its supervisors, then save.</CardDescription>
+          <CardDescription>Press "Choose supervisors" next to a City Ops person, tick the supervisors they look after, then save.</CardDescription>
         </CardHeader>
         <CardContent>
           {accountsLoading ? <p role="status" className="text-sm text-muted-foreground">Loading City Ops accounts…</p>
-            : accountsError ? <div role="alert" className="flex items-center gap-3 text-sm">Could not load accounts.<Button variant="outline" onClick={() => refetchAccounts()}>Retry</Button></div>
+            : accountsError ? <div role="alert" className="flex items-center gap-3 text-sm">Could not load the accounts. Check your connection and try again.<Button variant="outline" onClick={() => refetchAccounts()}>Try again</Button></div>
             : accounts.some(account => account.is_city_ops) ? <div className="divide-y">
               {accounts.filter(account => account.is_city_ops).map(account => <div key={account.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div className="min-w-0"><p className="font-medium">{account.name || account.email}</p><p className="text-sm text-muted-foreground">{account.email}</p></div>
                 <CityOpsMapping user={account} users={accounts} />
               </div>)}
-            </div> : <p className="text-sm text-muted-foreground">No City Ops accounts yet. <Link className="font-medium text-primary underline underline-offset-4" to="/dashboard/dev">Set an account’s role to City Ops in Dev</Link>, then return here to map supervisors.</p>}
+            </div> : <p className="text-sm text-muted-foreground">No City Ops accounts yet. <Link className="font-medium text-primary underline underline-offset-4" to="/dashboard/dev">Give someone the City Ops role in Dev</Link>, then come back here.</p>}
         </CardContent>
       </Card>}
 
       <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lg"><Users className="size-5" />{(user?.is_superadmin || user?.is_dev || user?.is_city_ops) ? "Supervisor and IP" : "Your IP mapping"}</CardTitle>
-            <CardDescription>{(user?.is_superadmin || user?.is_dev || user?.is_city_ops) ? "Choose a supervisor first, then select the verified IPs they can assign to jobs." : "These are the verified IPs mapped to you and available for your jobs and roster."}</CardDescription>
+            <CardTitle className="flex items-center gap-2 text-lg"><Users className="size-5" />{isManager ? "Installers for each supervisor" : "Your installers"}</CardTitle>
+            <CardDescription>{isManager ? "Pick a supervisor, tick the installers they can give jobs to, then press Save." : "These verified installers can be given your jobs and appear in your roster."}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
             <div className="space-y-2">
-              <Label>{(user?.is_superadmin || user?.is_dev || user?.is_city_ops) ? "Supervisor" : "Mapped supervisor"}</Label>
-              {(user?.is_superadmin || user?.is_dev || user?.is_city_ops) ? (
+              <Label>{isManager ? "Supervisor" : "Supervisor"}</Label>
+              {isManager ? (
                 <Select value={activeSupervisorId} onValueChange={(value) => { setSupervisorId(value); setIpDraft(null); }}>
                   <SelectTrigger><SelectValue placeholder="Choose a supervisor" /></SelectTrigger>
                   <SelectContent>
@@ -180,7 +199,7 @@ export default function Mappings() {
               ) : (
                 <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm font-medium">{user?.name || user?.email}</div>
               )}
-              <p className="text-xs text-muted-foreground">{selectedIpIds.length} of {verifiedIps.length} verified IPs mapped</p>
+              <p className="text-xs text-muted-foreground">{selectedIpIds.length} of {verifiedIps.length} verified installers ticked</p>
             </div>
             <div className="space-y-4">
               <div className="grid max-h-72 gap-2 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -189,7 +208,7 @@ export default function Mappings() {
                     <Checkbox
                       id={`mapping-ip-${ip.id}`}
                       checked={selectedIpIds.includes(ip.id)}
-                      disabled={!(user?.is_superadmin || user?.is_dev || user?.is_city_ops)}
+                      disabled={!isManager}
                       onCheckedChange={() => setIpDraft({
                         supervisorId: activeSupervisorId,
                         ipIds: selectedIpIds.includes(ip.id)
@@ -203,10 +222,11 @@ export default function Mappings() {
                     </span>
                   </Label>
                 ))}
-                {!verifiedIps.length ? <p className="p-3 text-sm text-muted-foreground">No verified IP personnel available.</p> : null}
+                {ipsLoading ? <p role="status" className="p-3 text-sm text-muted-foreground">Loading installers…</p> : null}
+                {!ipsLoading && !ipsError && !verifiedIps.length ? <p className="p-3 text-sm text-muted-foreground">No verified installers yet. Approve new installers on the Installers page first.</p> : null}
               </div>
-              {(user?.is_superadmin || user?.is_dev || user?.is_city_ops) ? <Button onClick={() => saveIpMapping.mutate()} disabled={!activeSupervisorId || saveIpMapping.isPending}>
-                {saveIpMapping.isPending ? "Saving…" : "Save IP mapping"}
+              {isManager ? <Button onClick={() => saveIpMapping.mutate()} disabled={!activeSupervisorId || !ipDraft || saveIpMapping.isPending}>
+                {saveIpMapping.isPending ? "Saving…" : "Save installers"}
               </Button> : null}
             </div>
           </CardContent>
@@ -215,11 +235,11 @@ export default function Mappings() {
       <Card>
         <CardHeader className="gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <CardTitle className="text-lg">Job type and checklist</CardTitle>
-            <CardDescription className="mt-1">{user?.is_superadmin ? "Choose checklists once per job type. Existing jobs are updated and future jobs inherit the mapping." : "Read-only view of the checklist mapping inherited by each job type."}</CardDescription>
+            <CardTitle className="text-lg">Checklists for each job type</CardTitle>
+            <CardDescription className="mt-1">{user?.is_superadmin ? "Choose the checklists once for each type of job. Jobs that already exist are updated too." : "These are the checklists each type of job uses. Only a superadmin can change them."}</CardDescription>
           </div>
           <Badge variant={missingCount ? "destructive" : "secondary"} className="w-fit">
-            {missingCount ? `${missingCount} types need mapping` : "All types mapped"}
+            {missingCount ? `${missingCount} job type${missingCount === 1 ? "" : "s"} still need checklists` : "All job types have checklists"}
           </Badge>
         </CardHeader>
         <CardContent>
@@ -228,8 +248,8 @@ export default function Mappings() {
               <TableHeader className="bg-muted/60">
                 <TableRow>
                   <TableHead>Job type</TableHead>
-                  <TableHead>Checklist mapping</TableHead>
-                  {user?.is_superadmin ? <TableHead className="text-right">Action</TableHead> : null}
+                  <TableHead>Checklists</TableHead>
+                  {user?.is_superadmin ? <TableHead className="text-right">Save</TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -265,18 +285,18 @@ export default function Mappings() {
                         {selectedChecklists.length ? <div className="flex flex-wrap gap-1.5">{selectedChecklists.map((checklist) => <Badge key={checklist.id} variant="secondary" className="font-normal">{checklist.name}</Badge>)}</div> : null}
                         </div> : selectedChecklists.length ? (
                           <div className="flex flex-wrap gap-1.5">{selectedChecklists.map((checklist) => <Badge key={checklist.id} variant="secondary" className="font-normal">{checklist.name}</Badge>)}</div>
-                        ) : <span className="text-sm text-destructive">Not mapped</span>}
+                        ) : <span className="text-sm text-destructive">None chosen yet</span>}
                       </TableCell>
                       {user?.is_superadmin ? <TableCell className="text-right">
                         {selected.length && !dirty ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-success"><CheckCircle2 className="size-4" />Mapped</span>
+                          <span className="inline-flex items-center gap-1 text-xs text-success"><CheckCircle2 className="size-4" />Saved</span>
                         ) : (
                           <Button
                             size="sm"
                             onClick={() => saveChecklistMapping.mutate({ jobType: key, checklistIds: selected })}
                             disabled={!selected.length || saveChecklistMapping.isPending}
                           >
-                            Save
+                            {saveChecklistMapping.isPending && saveChecklistMapping.variables?.jobType === key ? "Saving…" : "Save"}
                           </Button>
                         )}
                       </TableCell> : null}

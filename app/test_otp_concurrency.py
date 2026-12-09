@@ -15,7 +15,6 @@ from app.model.ip import ip
 from app.model.job import Customer, Job
 from app.model.otp_session import OTPSession
 from app.services.otp_service import OTPService
-from app.services.customer_otp_service import CustomerOTPService
 
 
 @pytest.fixture
@@ -38,9 +37,8 @@ def engine():
         engine.dispose()
 
 
-@pytest.mark.parametrize("purpose", ["ip_login", "job_start", "job_end"])
 @pytest.mark.parametrize("correct", [True, False])
-def test_parallel_otp_attempts_are_serialized(engine, purpose, correct):
+def test_parallel_otp_attempts_are_serialized(engine, correct):
     phone = "919123456789"
     with Session(engine) as db:
         worker = ip(phone_number=phone, first_name="Audit")
@@ -49,8 +47,7 @@ def test_parallel_otp_attempts_are_serialized(engine, purpose, correct):
         db.add_all([worker, job])
         db.commit()
         job_id = job.id
-        otp = (OTPService.generate_and_store_otp(db, phone) if purpose == "ip_login"
-               else CustomerOTPService._generate_and_store(db, job_id, purpose))
+        otp = OTPService.generate_and_store_otp(db, phone)
 
     count = 2 if correct else settings.OTP_MAX_ATTEMPTS + 2
     ready = Barrier(count)
@@ -59,10 +56,7 @@ def test_parallel_otp_attempts_are_serialized(engine, purpose, correct):
     def verify(_):
         with Session(engine) as db:
             ready.wait(timeout=10)
-            if purpose == "ip_login":
-                return OTPService.verify_otp(db, phone, code)
-            return CustomerOTPService._verify(db, job_id, code, purpose,
-                                              "start_otp_verified" if purpose == "job_start" else "end_otp_verified")
+            return OTPService.verify_otp(db, phone, code)
 
     with ThreadPoolExecutor(max_workers=count) as workers:
         results = list(workers.map(verify, range(count)))

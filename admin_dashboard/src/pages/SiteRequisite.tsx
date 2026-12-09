@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search, ShoppingCart, Building2, FolderOpen, MapPin, CircleAlert, UserCircle2, BadgeCheck } from 'lucide-react';
 import { bomAPI, type BOMTreeNode as BOMTreeNodeType, type SOLookupDetails } from '@/api/bom';
@@ -37,15 +37,8 @@ const SiteRequisite: React.FC = () => {
         return labels[normalized] || normalized.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
     };
 
-    const handleFetchBOM = async (e: React.FormEvent) => {
-        e.preventDefault();
-        const so = salesOrderInput.trim();
+    const loadItems = useCallback(async (so: string) => {
         const cab = 'ALL';
-
-        if (!so) {
-            setError('Sales order is required.');
-            return;
-        }
 
         setLoading(true);
         setError('');
@@ -73,12 +66,28 @@ const SiteRequisite: React.FC = () => {
                 setDetailsError(msg);
             }
         } catch (err: unknown) {
-            const msg = getApiErrorMessage(err, 'Failed to fetch BOM data');
-            setError(msg);
+            const msg = getApiErrorMessage(err, 'Could not load the item list.');
+            setError(`${msg} Check the sales order number and try again.`);
         } finally {
             setLoading(false);
         }
+    }, [setSO]);
+
+    const handleFetchBOM = (e: React.FormEvent) => {
+        e.preventDefault();
+        const so = salesOrderInput.trim();
+        if (!so) {
+            setError('Type a sales order number first.');
+            return;
+        }
+        void loadItems(so);
     };
+
+    // Coming back from the next step: reload the item list so the picked items stay visible.
+    useEffect(() => {
+        if (state.salesOrder && state.bucket.length > 0) void loadItems(state.salesOrder);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const filteredBomData = React.useMemo(() => {
         if (!searchInput.trim() || !bomData.length) return bomData;
@@ -118,8 +127,8 @@ const SiteRequisite: React.FC = () => {
     return (
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 sm:gap-6">
             <PageHeader
-                title="Site requisite"
-                description="Search BOM and build requisite requests"
+                title="Order materials"
+                description="Step 1 of 3: Pick items"
                 actions={
                     <Button
                         type="button"
@@ -128,7 +137,7 @@ const SiteRequisite: React.FC = () => {
                         className="relative h-10 px-5"
                     >
                         <ShoppingCart className="size-4 mr-2" />
-                        Review &amp; Continue
+                        Next: check your list
                         {state.bucket.length > 0 && (
                             <Badge className="absolute -top-2 -right-2 h-5 w-5 flex items-center justify-center p-0 text-xs">
                                 {state.bucket.length}
@@ -142,10 +151,10 @@ const SiteRequisite: React.FC = () => {
                 <CardContent className="pt-6">
                     <form onSubmit={handleFetchBOM} className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-end">
                         <div className="flex-1 w-full space-y-2">
-                            <Label htmlFor="salesOrder">Sales Order</Label>
+                            <Label htmlFor="salesOrder">Sales order (SO) number</Label>
                             <Input
                                 id="salesOrder"
-                                placeholder="Enter Sales Order"
+                                placeholder="Type the sales order number"
                                 value={salesOrderInput}
                                 onChange={(e) => setSalesOrderInput(e.target.value)}
                                 required
@@ -153,7 +162,7 @@ const SiteRequisite: React.FC = () => {
                         </div>
                         <Button type="submit" disabled={loading} className="h-10 px-6 w-full sm:w-auto">
                             <Search className="w-4 h-4 mr-2" />
-                            {loading ? 'Fetching...' : 'Fetch BOM'}
+                            {loading ? 'Finding items...' : 'Find items'}
                         </Button>
                     </form>
 
@@ -167,8 +176,8 @@ const SiteRequisite: React.FC = () => {
                         <div className="mt-4 flex items-start gap-3 rounded-md border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
                             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
                             <div>
-                                <p className="font-semibold">BOM loaded, but sales-order details are missing</p>
-                                <p className="mt-1">{detailsError} Fetch the SO details successfully before submitting the site requisite.</p>
+                                <p className="font-semibold">Items found, but customer details are missing</p>
+                                <p className="mt-1">{detailsError} Press Find items again. You need the customer details before you can send the order.</p>
                             </div>
                         </div>
                     )}
@@ -179,7 +188,7 @@ const SiteRequisite: React.FC = () => {
                 <Card>
                     <CardHeader className="bg-muted/30 border-b py-3 px-5">
                         <CardTitle className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
-                            Sales Order Details
+                            Customer and order
                         </CardTitle>
                     </CardHeader>
                     <CardContent className="pt-4 pb-4 px-5">
@@ -206,7 +215,7 @@ const SiteRequisite: React.FC = () => {
                                 <div className="flex items-start gap-2">
                                     <UserCircle2 className="w-4 h-4 text-primary/70 shrink-0 mt-0.5" />
                                     <div>
-                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">SO POC</p>
+                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Contact on the order</p>
                                         <p className="font-medium">{soDetails.client_order_ref}</p>
                                     </div>
                                 </div>
@@ -215,7 +224,7 @@ const SiteRequisite: React.FC = () => {
                                 <div className="flex items-start gap-2">
                                     <BadgeCheck className="w-4 h-4 text-primary/70 shrink-0 mt-0.5" />
                                     <div>
-                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Order Status</p>
+                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Order status</p>
                                         <p className="font-medium">{formatOrderState(soDetails.order_state)}</p>
                                     </div>
                                 </div>
@@ -224,7 +233,7 @@ const SiteRequisite: React.FC = () => {
                                 <div className="flex items-start gap-2">
                                     <MapPin className="w-4 h-4 text-primary/70 shrink-0 mt-0.5" />
                                     <div>
-                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Delivery Address</p>
+                                        <p className="text-xs text-muted-foreground uppercase tracking-wide">Delivery address</p>
                                         <p className="font-medium">
                                             {[soDetails.address_line_1, soDetails.address_line_2, soDetails.city, soDetails.state, soDetails.pincode]
                                                 .filter(Boolean).join(', ')}
@@ -241,12 +250,12 @@ const SiteRequisite: React.FC = () => {
                 <Card className="mb-8">
                     <CardHeader className="bg-muted/30 border-b flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
-                            <CardTitle className="text-lg">BOM Hierarchy</CardTitle>
-                            <p className="mt-1 text-xs text-muted-foreground">Select multiple components, then complete their status and description below.</p>
+                            <CardTitle className="text-lg">Item list</CardTitle>
+                            <p className="mt-1 text-xs text-muted-foreground">Tick every item you need to order. You can fill in the details on the next step.</p>
                         </div>
                         <div className="w-full sm:w-64">
                             <Input
-                                placeholder="Search components..."
+                                placeholder="Search items..."
                                 value={searchInput}
                                 onChange={(e) => setSearchInput(e.target.value)}
                                 className="h-9"
@@ -266,7 +275,7 @@ const SiteRequisite: React.FC = () => {
                                 ))
                             ) : (
                                 <div className="text-center py-6 text-muted-foreground text-sm">
-                                    No components match your search.
+                                    No items match your search. Try a shorter word.
                                 </div>
                             )}
                         </div>
@@ -274,10 +283,10 @@ const SiteRequisite: React.FC = () => {
                     {state.bucket.length > 0 && (
                         <div className="flex items-center justify-between gap-4 border-t bg-muted/20 px-5 py-4">
                             <p className="text-sm font-medium text-muted-foreground">
-                                {state.bucket.length} component{state.bucket.length === 1 ? '' : 's'} selected
+                                {state.bucket.length} item{state.bucket.length === 1 ? '' : 's'} picked
                             </p>
                             <Button type="button" onClick={() => navigate('/dashboard/site-requisite/review')}>
-                                Continue
+                                Next: check your list
                             </Button>
                         </div>
                     )}

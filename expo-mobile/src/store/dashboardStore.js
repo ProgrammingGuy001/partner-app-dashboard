@@ -1,11 +1,15 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import { JOB_STATUS } from '../util/constants';
 
 const JOBS_TTL = 90_000;        // 90 seconds
 const JOB_DETAIL_TTL = 300_000; // 5 minutes
 const MAX_JOB_DETAIL_CACHE = 20;
 
-export const useDashboardStore = create((set, get) => ({
+export const useDashboardStore = create(
+  persist(
+    (set, get) => ({
   jobs: [],
   activeFilter: 'all',
   stats: {
@@ -18,6 +22,12 @@ export const useDashboardStore = create((set, get) => ({
   error: null,
   lastFetched: null,
   jobDetailCache: {}, // { [jobId]: { job, fetchedAt } }
+  // Bumped after a successful attendance submission so roster-driven UI
+  // (e.g. TodayCard) knows its day-state is out of date and refetches.
+  attendanceVersion: 0,
+
+  bumpAttendanceVersion: () =>
+    set((state) => ({ attendanceVersion: state.attendanceVersion + 1 })),
 
   isJobsStale: () => {
     const { lastFetched } = get();
@@ -80,6 +90,23 @@ export const useDashboardStore = create((set, get) => ({
     activeFilter: JOB_STATUS.IN_PROGRESS,
     loading: false,
     error: null,
+    lastFetched: null,
     stats: { completedJobs: 0, inProgressJobs: 0, totalEarnings: 0, totalIncentives: 0 },
   }),
-}));
+}),
+    {
+      name: 'dashboard-cache',
+      storage: createJSONStorage(() => AsyncStorage),
+      // Only the read-cache survives a restart: last-known jobs and job details
+      // with their fetch timestamps (plus the stats derived from those jobs).
+      // Transient flags — loading, error, attendanceVersion, activeFilter — stay
+      // session-only so an offline launch renders cached data, not a stale error.
+      partialize: (state) => ({
+        jobs: state.jobs,
+        lastFetched: state.lastFetched,
+        jobDetailCache: state.jobDetailCache,
+        stats: state.stats,
+      }),
+    }
+  )
+);

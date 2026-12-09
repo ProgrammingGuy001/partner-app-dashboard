@@ -1,20 +1,18 @@
 import React, { useEffect } from "react";
-import { Alert, RefreshControl, ScrollView, View } from "react-native";
+import { RefreshControl, ScrollView, View } from "react-native";
 import * as Haptics from "expo-haptics";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Text } from "@/components/ui";
 import ChecklistItem from "../../components/checklist/ChecklistItem";
 import ChecklistStats from "../../components/checklist/ChecklistStats";
 import ChecklistDocumentUpload from "../../components/checklist/ChecklistDocumentUpload";
-import UnsavedChangesBar from "../../components/checklist/UnsavedChangesBar";
 import Loader from "../../components/common/Loader";
 import EmptyState from "../../components/common/EmptyState";
 import ScreenHeader from "../../components/common/ScreenHeader";
-import { Card, Notice } from "../../components/common/Primitives";
+import { Notice } from "../../components/common/Primitives";
 import { Button } from "@/components/ui/button";
 import useChecklistStore from "../../store/checklistStore";
 import { useTheme } from "../../hooks/useTheme";
-import Ionicons from "@react-native-vector-icons/ionicons";
 import { checklistApi } from "../../api/checklistApi";
 import { getApiErrorMessage } from "../../api/apiErrors";
 import { spacing } from "../../theme/designSystem";
@@ -27,22 +25,23 @@ const ChecklistScreen = ({ navigation, route }) => {
   const items = useChecklistStore((state) => state.items);
   const isLoading = useChecklistStore((state) => state.isLoading);
   const error = useChecklistStore((state) => state.error);
-  const warning = useChecklistStore((state) => state.warning);
+  const jobTitle = useChecklistStore((state) => state.jobTitle);
 
   const fetchChecklist = useChecklistStore((state) => state.fetchChecklist);
   const resetStore = useChecklistStore((state) => state.resetStore);
   const invalidateChecklistCache = useChecklistStore((state) => state.invalidateChecklistCache);
-
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
+  const [exportError, setExportError] = React.useState("");
 
   const handleExport = async () => {
     if (isExporting) return;
+    setExportError("");
     setIsExporting(true);
     try {
       await checklistApi.exportChecklist(Number(jobId), Number(checklistId));
     } catch (err) {
-      Alert.alert("Export failed", getApiErrorMessage(err));
+      setExportError(getApiErrorMessage(err));
     } finally {
       setIsExporting(false);
     }
@@ -86,15 +85,27 @@ const ChecklistScreen = ({ navigation, route }) => {
   }
 
   if (!checklist) {
+    // The copy promises pull-to-refresh, so this branch needs a scrollable
+    // container with a RefreshControl for the gesture to exist at all.
     return (
       <SafeAreaView className="flex-1 bg-background">
-        <View className="flex-1 items-center justify-center">
+        <ScrollView
+          contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: spacing.md }}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+            />
+          }
+        >
           <EmptyState
             icon="checkbox-outline"
             title="No checklist found"
-            subtitle="Pull to refresh or return to the job detail screen."
+            subtitle="Go back to the job and choose a checklist, or pull down to try again."
           />
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -114,48 +125,43 @@ const ChecklistScreen = ({ navigation, route }) => {
           />
         }
       >
-        <UnsavedChangesBar />
-
         <ScreenHeader
-          eyebrow="Job checklist"
           title={checklist.name || "Checklist"}
-          subtitle={checklist.description || "Complete every assigned item"}
-          right={(
-            <Button variant="outline" size="sm" loading={isExporting} onPress={handleExport} accessibilityLabel="Export checklist as PDF">
-              <Ionicons name="download-outline" size={16} color={colors.primary} />
-              <Text>PDF</Text>
-            </Button>
-          )}
+          subtitle={jobTitle || checklist.description}
           className="pt-0"
         />
 
-        {(error || warning) ? <Notice tone={error ? "danger" : "warning"} title={error ? "Checklist update failed" : "Checklist partly updated"} message={error || warning} className="mb-4" /> : null}
-
-        {checklist.completed_by_pdf ? <Notice tone="success" title="Checklist completed" message="The uploaded PDF replaces in-app checklist filling." /> : <>
-        <ChecklistStats />
-        <Card className="mt-6 overflow-hidden" padded={false}>
-          <View className="px-5 bg-card border-b border-border flex-row items-center gap-2 py-3.5">
-            <Ionicons name="list" size={18} color={colors.primary} />
-            <Text className="text-base font-extrabold text-foreground">Task Items</Text>
+        {error ? (
+          <View className="mb-4 gap-2">
+            <Notice tone="danger" title="Could not refresh the checklist" message={error} />
+            <Button variant="outline" size="lg" onPress={handleRefresh}><Text>Reload checklist</Text></Button>
           </View>
-          <View className="p-2.5">
+        ) : null}
+
+        {checklist.completed_by_pdf ? (
+          <Notice tone="success" title="Checklist completed" message="This checklist was completed with an uploaded file." />
+        ) : (
+          <>
+            <ChecklistStats />
             {items.length ? (
               items.map((item) => <ChecklistItem key={String(item.id)} item={item} />)
             ) : (
-              <View className="mt-2">
-                <EmptyState
-                  icon="checkbox-outline"
-                  title="No checklist items"
-                  subtitle="Items for this checklist will appear here once assigned"
-                />
-              </View>
+              <EmptyState
+                icon="checkbox-outline"
+                title="No items yet"
+                subtitle="Ask your supervisor to add items to this checklist."
+              />
             )}
-          </View>
-        </Card>
+          </>
+        )}
 
-        </>}
-        {/* Checklist Document Upload Section */}
-        <ChecklistDocumentUpload checklistId={Number(checklistId)} jobId={Number(jobId)} />
+        <ChecklistDocumentUpload
+          checklistId={Number(checklistId)}
+          jobId={Number(jobId)}
+          onExport={handleExport}
+          exporting={isExporting}
+          exportError={exportError}
+        />
       </ScrollView>
     </SafeAreaView>
   );

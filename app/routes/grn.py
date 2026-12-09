@@ -186,14 +186,15 @@ def create_grn(
     db: Session = Depends(get_db),
     current_user: User = Depends(_require_admin),
 ):
-    if getattr(current_user, "is_city_ops", False):
+    if not is_global(current_user):
         from app.crud.job import get_job_by_id
         from app.utils.ip_assignment import is_admin_allowed_for_ip
-        if not data.job_id:
-            raise HTTPException(status_code=422, detail="City Ops must select a mapped job")
-        get_job_by_id(db, data.job_id, user_id=current_user.id)
+        if getattr(current_user, "is_city_ops", False) and not data.job_id:
+            raise HTTPException(status_code=422, detail="Select one of your jobs for this GRN")
+        if data.job_id:
+            get_job_by_id(db, data.job_id, user_id=current_user.id)
         if data.ip_user_id and not is_admin_allowed_for_ip(db, data.ip_user_id, current_user.id):
-            raise HTTPException(status_code=403, detail="IP is outside your mapped supervisors")
+            raise HTTPException(status_code=403, detail="This IP is not assigned to you")
     if not data.assign_to_self:
         from app.model.ip import ip as IPUser
         if not db.query(IPUser.id).filter(IPUser.id == data.ip_user_id).first():
@@ -300,8 +301,9 @@ def list_grns(
             selectinload(SiteGRN.job),
         )
     )
-    if getattr(current_user, "is_city_ops", False):
-        query = query.filter(SiteGRN.job_id.in_(db.query(Job.id).filter(Job.admin_assigned.in_(supervisor_ids(db, current_user)))))
+    scope = supervisor_ids(db, current_user)
+    if scope is not None:
+        query = query.filter(SiteGRN.job_id.in_(db.query(Job.id).filter(Job.admin_assigned.in_(scope))))
     if job_id is not None:
         query = query.filter(SiteGRN.job_id == job_id)
     return query.order_by(SiteGRN.created_at.desc()).offset(offset).limit(limit).all()
@@ -329,7 +331,7 @@ def get_grn(
     current_user: User = Depends(_require_admin),
 ):
     grn = _load_grn(db, grn_id)
-    if getattr(current_user, "is_city_ops", False):
+    if not is_global(current_user):
         from app.crud.job import get_job_by_id
         if not grn.job_id:
             raise HTTPException(status_code=403, detail="GRN is not linked to a mapped job")
@@ -344,7 +346,7 @@ def retry_grn_sync(
     current_user: User = Depends(_require_admin),
 ):
     grn = _load_grn(db, grn_id)
-    if getattr(current_user, "is_city_ops", False):
+    if not is_global(current_user):
         from app.crud.job import get_job_by_id
         if not grn.job_id:
             raise HTTPException(status_code=403, detail="GRN is not linked to a mapped job")
@@ -364,21 +366,13 @@ def submit_grn_as_supervisor(
     current_user: User = Depends(_require_admin),
 ):
     grn = _load_grn(db, grn_id)
-    if getattr(current_user, "is_city_ops", False):
+    if not is_global(current_user):
         from app.crud.job import get_job_by_id
         if not grn.job_id:
             raise HTTPException(status_code=403, detail="GRN is not linked to a mapped job")
         get_job_by_id(db, grn.job_id, user_id=current_user.id)
     _complete_grn(db, grn, data)
     return _load_grn(db, grn_id)
-
-
-@admin_router.get("/debug/grn-line-fields")
-def probe_grn_line_fields(
-    current_user: User = Depends(_require_admin),
-):
-    """Introspect x_site_grn_line fields to understand types before writeback."""
-    return OdooService.probe_grn_line_fields()
 
 
 # ─── IP: get assigned GRNs ────────────────────────────────────────────────────

@@ -14,6 +14,10 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { getApiErrorMessage, sanitizeErrorText } from '@/lib/apiError';
 
 // ─── Status badge ─────────────────────────────────────────────────────────────
@@ -24,20 +28,20 @@ const StatusBadge = ({ status, hasMissing }: { status: string; hasMissing: boole
   if (status === 'submitted' && hasMissing) {
     return (
       <BaseStatusBadge status="danger" className="gap-1">
-        <AlertTriangle className="h-3 w-3" /> Missing
+        <AlertTriangle className="h-3 w-3" /> Packages missing
       </BaseStatusBadge>
     );
   }
   if (status === 'submitted') {
     return (
       <BaseStatusBadge status="success" className="gap-1">
-        <CheckCircle2 className="h-3 w-3" /> Complete
+        <CheckCircle2 className="h-3 w-3" /> All received
       </BaseStatusBadge>
     );
   }
   return (
     <BaseStatusBadge status="warning" className="gap-1">
-      <Clock className="h-3 w-3" /> Pending
+      <Clock className="h-3 w-3" /> Waiting
     </BaseStatusBadge>
   );
 };
@@ -46,6 +50,7 @@ const StatusBadge = ({ status, hasMissing }: { status: string; hasMissing: boole
 
 const GRNRow = ({ grn }: { grn: GRN }) => {
   const [expanded, setExpanded] = useState(false);
+  const [confirmMissing, setConfirmMissing] = useState(0);
   const [received, setReceived] = useState<Record<number, boolean>>({});
   const queryClient = useQueryClient();
   const assigneeName = getAssignee(grn).name;
@@ -53,9 +58,9 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
     mutationFn: () => grnAPI.retrySync(grn.id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['site-grn'] });
-      toast.success('GRN synchronized with Odoo');
+      toast.success('Sent to the office system');
     },
-    onError: (error) => toast.error(getErrorDetail(error, 'Odoo sync retry failed')),
+    onError: (error) => toast.error(getErrorDetail(error, 'Still not sent. Try again in a few minutes.')),
   });
   const submit = useMutation({
     mutationFn: () => grnAPI.submit(
@@ -67,14 +72,15 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
     ),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['site-grn'] });
-      toast.success('GRN completed');
+      toast.success('Delivery saved');
     },
-    onError: (error) => toast.error(getErrorDetail(error, 'Failed to complete GRN')),
+    onError: (error) => toast.error(getErrorDetail(error, 'The delivery was not saved. Your ticks are still here, so press Save again.')),
   });
 
   const handleSubmit = () => {
     const missingCount = grn.packages.filter(pkg => !(received[pkg.id] ?? pkg.is_received)).length;
-    if (missingCount && !window.confirm(`Complete this GRN with ${missingCount} missing package${missingCount === 1 ? '' : 's'}?`)) {
+    if (missingCount) {
+      setConfirmMissing(missingCount);
       return;
     }
     submit.mutate();
@@ -95,7 +101,7 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
             <StatusBadge status={grn.status} hasMissing={grn.has_missing} />
           </div>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Assigned to: <span className="font-medium">{assigneeName}</span>
+            Receiver: <span className="font-medium">{assigneeName}</span>
             {' · '}
             {grn.packages.length} package{grn.packages.length !== 1 ? 's' : ''}
             {' · '}
@@ -113,7 +119,7 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
 
       {expanded && (
         <div className="border-t bg-muted/20 p-4">
-          <p className="text-xs font-semibold uppercase text-muted-foreground mb-2">Packages</p>
+          <p className="text-sm font-medium mb-2">Tick each package that arrived</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {grn.packages.map(pkg => {
               const isReceived = received[pkg.id] ?? pkg.is_received;
@@ -123,7 +129,7 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
                     <Checkbox
                       checked={isReceived}
                       onCheckedChange={checked => setReceived(current => ({ ...current, [pkg.id]: checked === true }))}
-                      aria-label={`Mark ${pkg.package_name} as received`}
+                      aria-label={`${pkg.package_name} arrived`}
                     />
                   ) : isReceived ? (
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -142,17 +148,17 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
               disabled={submit.isPending}
               onClick={handleSubmit}
             >
-              {submit.isPending ? 'Completing...' : 'Complete GRN'}
+              {submit.isPending ? 'Saving...' : 'Save delivery'}
             </Button>
           )}
           {grn.submitted_at && (
             <p className="text-xs text-muted-foreground mt-3">
-              Submitted: {new Date(grn.submitted_at).toLocaleString()}
+              Saved on: {new Date(grn.submitted_at).toLocaleString()}
             </p>
           )}
           {grn.odoo_sync_error && (
             <div className="mt-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-              <p className="font-semibold">Odoo sync failed</p>
+              <p className="font-semibold">This delivery did not reach the office system</p>
               <p className="mt-1 break-words">{sanitizeErrorText(grn.odoo_sync_error)}</p>
               <Button
                 type="button"
@@ -166,12 +172,26 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
                 }}
               >
                 <RefreshCw className={`h-3 w-3 ${retrySync.isPending ? 'animate-spin' : ''}`} />
-                Retry Odoo sync
+                Send again
               </Button>
             </div>
           )}
         </div>
       )}
+      <AlertDialog open={confirmMissing > 0} onOpenChange={(open) => !open && setConfirmMissing(0)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmMissing} package{confirmMissing === 1 ? '' : 's'} not ticked</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmMissing === 1 ? 'It will be reported as missing.' : 'They will be reported as missing.'} You cannot change this after saving.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Go back and check</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { setConfirmMissing(0); submit.mutate(); }}>Save as missing</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };
@@ -191,7 +211,7 @@ const getAssignee = (grn: GRN) => grn.ip_user ? {
 } : {
   key: `admin:${grn.created_by_admin_id}`,
   name: grn.created_by?.name || grn.created_by?.email || `Supervisor #${grn.created_by_admin_id}`,
-  contact: 'GRN creator',
+  contact: 'Office team',
 };
 
 const groupGRNsByAssignee = (grns: GRN[]) => {
@@ -232,9 +252,9 @@ const GRNAssigneeGroup = ({ group }: { group: GRNGroup }) => {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <Badge variant="outline">{group.grns.length} GRN{group.grns.length !== 1 ? 's' : ''}</Badge>
-          {pendingCount > 0 && <Badge variant="secondary">{pendingCount} pending</Badge>}
-          {missingCount > 0 && <Badge variant="destructive">{missingCount} missing</Badge>}
+          <Badge variant="outline">{group.grns.length} deliver{group.grns.length !== 1 ? 'ies' : 'y'}</Badge>
+          {pendingCount > 0 && <Badge variant="secondary">{pendingCount} waiting</Badge>}
+          {missingCount > 0 && <Badge variant="destructive">{missingCount} with missing packages</Badge>}
         </div>
       </div>
       <div className="space-y-3 p-3 bg-background">
@@ -251,7 +271,7 @@ const SiteGRN: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [search, setSearch] = useState('');
 
-  const { data: grns = [], isLoading } = useQuery<GRN[]>({
+  const { data: grns = [], isLoading, isError, refetch } = useQuery<GRN[]>({
     queryKey: ['site-grn'],
     queryFn: () => grnAPI.list(),
     refetchInterval: 30000,
@@ -263,6 +283,7 @@ const SiteGRN: React.FC = () => {
     (g.ip_user?.first_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
     (g.ip_user?.last_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
     (g.ip_user?.phone_number ?? '').includes(search) ||
+    (g.job?.name ?? '').toLowerCase().includes(search.toLowerCase()) ||
     (g.created_by?.name ?? '').toLowerCase().includes(search.toLowerCase()) ||
     (g.created_by?.email ?? '').toLowerCase().includes(search.toLowerCase())
   );
@@ -273,11 +294,11 @@ const SiteGRN: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Site GRN"
-        description="Goods Receipt Notes for delivery orders"
+        title="Materials received"
+        description="Check that each delivery arrived complete."
         actions={
           <Button onClick={() => setCreateOpen(true)} className="gap-2">
-            <Plus className="size-4" /> New GRN
+            <Plus className="size-4" /> Add a delivery
           </Button>
         }
       />
@@ -285,10 +306,10 @@ const SiteGRN: React.FC = () => {
       {/* Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { label: 'Total', value: grns.length, color: 'text-foreground' },
-          { label: 'Pending', value: grns.filter(g => g.status === 'pending').length, color: 'text-warning' },
-          { label: 'Submitted', value: grns.filter(g => g.status === 'submitted').length, color: 'text-success' },
-          { label: 'Missing', value: missingCount, color: 'text-destructive' },
+          { label: 'All deliveries', value: grns.length, color: 'text-foreground' },
+          { label: 'Waiting', value: grns.filter(g => g.status === 'pending').length, color: 'text-warning' },
+          { label: 'Checked', value: grns.filter(g => g.status === 'submitted').length, color: 'text-success' },
+          { label: 'With missing packages', value: missingCount, color: 'text-destructive' },
         ].map(s => (
           <Card key={s.label}>
             <CardContent className="p-4">
@@ -303,7 +324,8 @@ const SiteGRN: React.FC = () => {
       <div className="relative max-w-sm">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
         <Input
-          placeholder="Search by source doc or IP..."
+          placeholder="Search by delivery number, job or person"
+          aria-label="Search deliveries"
           value={search}
           onChange={e => setSearch(e.target.value)}
           className="pl-9"
@@ -311,12 +333,18 @@ const SiteGRN: React.FC = () => {
       </div>
 
       {/* List */}
+      {isError && (
+        <div role="alert" className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between">
+          <span>{grns.length ? 'The list could not be updated. You are seeing the last list that loaded.' : 'Deliveries could not be loaded. Check your connection, then try again.'}</span>
+          <Button variant="outline" size="sm" onClick={() => void refetch()}>Try again</Button>
+        </div>
+      )}
       {isLoading ? (
-        <div className="flex justify-center py-12 text-muted-foreground">Loading...</div>
+        <div className="flex justify-center py-12 text-muted-foreground">Loading deliveries...</div>
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center py-16 text-muted-foreground gap-2">
           <Package className="h-12 w-12 opacity-30" />
-          <p>{search ? 'No GRNs match your search.' : 'No GRNs yet. Create one to get started.'}</p>
+          <p>{search ? 'No deliveries match your search. Check the spelling or clear the search.' : 'No deliveries yet. Press "Add a delivery" to start.'}</p>
         </div>
       ) : (
         <div className="space-y-3">

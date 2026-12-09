@@ -152,6 +152,8 @@ def update_my_profile(
 ):
     """Let an admin set their own display name (used wherever they're shown as job supervisor)."""
     current_user.name = data.name.strip()
+    if data.phone_number is not None:
+        current_user.phone_number = data.phone_number.strip() or None
     db.commit()
     db.refresh(current_user)
     return current_user

@@ -7,6 +7,11 @@ def test_sales_order_details_use_the_selected_company():
     calls = []
 
     def fake_execute(model, method, args, kwargs=None, context=None):
+        if method == "fields_get":  # _existing_fields probes the partner schema once
+            return {name: {} for name in (
+                "id", "name", "phone", "mobile", "email", "street", "street2", "city",
+                "zip", "state_id", "country_id", "parent_id", "commercial_partner_id",
+            )}
         calls.append((model, method, args, kwargs, context))
         if model == "sale.order":
             return [
@@ -41,7 +46,9 @@ def test_sales_order_details_use_the_selected_company():
             ]
         raise AssertionError(f"Unexpected Odoo call: {model}.{method}")
 
-    with patch.object(OdooService, "_execute_kw", side_effect=fake_execute):
+    with patch.object(OdooService, "_model_fields", {}), patch.object(
+        OdooService, "_execute_kw", side_effect=fake_execute
+    ):
         result = OdooService.get_sales_order_details("S00311", company_id=9)
 
     sale_order_call, partner_call = calls

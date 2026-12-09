@@ -89,39 +89,5 @@ services:
     depends_on:
       - api
 
-  fieldapi:
-    build:
-      context: .
-      dockerfile: app/Dockerfile
-    command: ["uvicorn", "fieldapi.main:app", "--host", "0.0.0.0", "--port", "8001"]
-    env_file:
-      - app/.env.test
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/modulapartner
-      ENVIRONMENT: test
-    ports:
-      - "8001:8001"
-    volumes:
-      - ./fieldapi:/code/fieldapi
-    depends_on:
-      db:
-        condition: service_healthy
-      api:
-        condition: service_healthy   # api runs the Alembic upgrade on boot
-
-  fieldapp:
-    image: node:22-alpine
-    working_dir: /app
-    command: sh -c "npm install && npm run dev -- --host"
-    environment:
-      VITE_API_BASE_URL: http://localhost:8001
-    ports:
-      - "5174:5174"
-    volumes:
-      - ./fieldapp:/app
-      - /app/node_modules
-    depends_on:
-      - fieldapi
-
 volumes:
   postgres_data:

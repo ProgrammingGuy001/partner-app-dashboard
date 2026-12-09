@@ -5,6 +5,20 @@ export type ClientOptions = {
 };
 
 /**
+ * AccountRemoval
+ */
+export type AccountRemoval = {
+    /**
+     * Confirmation
+     */
+    confirmation: string;
+    /**
+     * Reason
+     */
+    reason: string;
+};
+
+/**
  * AdminIPAssignmentUpdate
  */
 export type AdminIpAssignmentUpdate = {
@@ -42,6 +56,14 @@ export type AdminUserResponse = {
      * Is Superadmin
      */
     is_superadmin: boolean;
+    /**
+     * Is City Ops
+     */
+    is_city_ops?: boolean;
+    /**
+     * Is Dev
+     */
+    is_dev?: boolean;
 };
 
 /**
@@ -468,6 +490,10 @@ export type ChecklistWithItemsAndStatusResponse = {
      */
     updated_at: string;
     /**
+     * Completed By Pdf
+     */
+    completed_by_pdf?: boolean;
+    /**
      * Document Link
      */
     document_link?: string | null;
@@ -509,6 +535,30 @@ export type ChecklistWithItemsResponse = {
      * Checklist Items
      */
     checklist_items?: Array<ChecklistItemResponse>;
+};
+
+/**
+ * CityOpsMapping
+ */
+export type CityOpsMapping = {
+    /**
+     * Supervisor Ids
+     */
+    supervisor_ids: Array<number>;
+};
+
+/**
+ * CreateInvoiceRequestRequest
+ */
+export type CreateInvoiceRequestRequest = {
+    /**
+     * Completion Percentage
+     */
+    completion_percentage?: number | null;
+    /**
+     * Notes
+     */
+    notes?: string | null;
 };
 
 /**
@@ -626,6 +676,18 @@ export type DevAttendanceCreate = {
      */
     reason: string;
     /**
+     * Manual Location
+     */
+    manual_location: string;
+    /**
+     * Latitude
+     */
+    latitude: number;
+    /**
+     * Longitude
+     */
+    longitude: number;
+    /**
      * Job Id
      */
     job_id?: number | null;
@@ -633,6 +695,16 @@ export type DevAttendanceCreate = {
      * Attendance Type
      */
     attendance_type?: 'check_in' | 'check_out';
+};
+
+/**
+ * DevAttendanceDelete
+ */
+export type DevAttendanceDelete = {
+    /**
+     * Reason
+     */
+    reason: string;
 };
 
 /**
@@ -756,6 +828,10 @@ export type DevUserCreate = {
      * Is Superadmin
      */
     is_superadmin?: boolean;
+    /**
+     * Is City Ops
+     */
+    is_city_ops?: boolean;
 };
 
 /**
@@ -791,6 +867,10 @@ export type DevUserResponse = {
      */
     is_dev: boolean;
     /**
+     * Is City Ops
+     */
+    is_city_ops: boolean;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -813,6 +893,10 @@ export type DevUserUpdate = {
      */
     is_superadmin?: boolean | null;
     /**
+     * Is City Ops
+     */
+    is_city_ops?: boolean | null;
+    /**
      * Name
      */
     name?: string | null;
@@ -820,6 +904,20 @@ export type DevUserUpdate = {
      * Email
      */
     email?: string | null;
+};
+
+/**
+ * ExternalIPCreate
+ */
+export type ExternalIpCreate = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Phone Number
+     */
+    phone_number: string;
 };
 
 /**
@@ -1058,89 +1156,19 @@ export type IpSummary = {
 };
 
 /**
- * JobApprovalRequestCreate
- *
- * Ask a superadmin to start/finish a job when the customer OTP can't be used.
+ * InteraktCallback
  */
-export type JobApprovalRequestCreate = {
+export type InteraktCallback = {
     /**
-     * Action
+     * Type
      */
-    action: 'start' | 'finish';
+    type?: string | null;
     /**
-     * Reason
+     * Data
      */
-    reason: string;
-    /**
-     * Handover Document Link
-     */
-    handover_document_link?: string | null;
-    /**
-     * Ncr Document Link
-     */
-    ncr_document_link?: string | null;
-    /**
-     * Project Report Document Link
-     */
-    project_report_document_link?: string | null;
-    /**
-     * Site Report Document Link
-     */
-    site_report_document_link?: string | null;
-};
-
-/**
- * JobApprovalRequestResponse
- */
-export type JobApprovalRequestResponse = {
-    /**
-     * Id
-     */
-    id: number;
-    /**
-     * Job Id
-     */
-    job_id: number;
-    /**
-     * Action
-     */
-    action: string;
-    /**
-     * Status
-     */
-    status: string;
-    /**
-     * Reason
-     */
-    reason: string;
-    /**
-     * Requested By Id
-     */
-    requested_by_id?: number | null;
-    /**
-     * Requested At
-     */
-    requested_at?: string | null;
-    /**
-     * Reviewed By Id
-     */
-    reviewed_by_id?: number | null;
-    /**
-     * Reviewed At
-     */
-    reviewed_at?: string | null;
-    /**
-     * Review Notes
-     */
-    review_notes?: string | null;
-    /**
-     * Job Name
-     */
-    job_name?: string | null;
-    /**
-     * Requested By Name
-     */
-    requested_by_name?: string | null;
+    data?: {
+        [key: string]: unknown;
+    };
 };
 
 /**
@@ -1345,6 +1373,7 @@ export type JobCreate = {
      * Assigned Ip Id
      */
     assigned_ip_id?: number | null;
+    external_ip?: ExternalIpCreate | null;
     /**
      * Admin Assigned
      */
@@ -1364,7 +1393,7 @@ export type JobCreate = {
     /**
      * Delivery Date
      */
-    delivery_date: string;
+    delivery_date?: string | null;
     /**
      * Latitude
      */
@@ -1398,6 +1427,10 @@ export type JobCreate = {
      */
     slot_end?: string | null;
     /**
+     * Crm Lead Id
+     */
+    crm_lead_id?: number | null;
+    /**
      * Checklist Ids
      */
     checklist_ids?: Array<number> | null;
@@ -1415,36 +1448,6 @@ export type JobFinish = {
      * Notes
      */
     notes?: string | null;
-    /**
-     * Handover Document Link
-     */
-    handover_document_link?: string | null;
-    /**
-     * Ncr Document Link
-     */
-    ncr_document_link?: string | null;
-    /**
-     * Project Report Document Link
-     */
-    project_report_document_link?: string | null;
-    /**
-     * Site Report Document Link
-     */
-    site_report_document_link?: string | null;
-};
-
-/**
- * JobFinishWithOTP
- */
-export type JobFinishWithOtp = {
-    /**
-     * Notes
-     */
-    notes?: string | null;
-    /**
-     * Otp
-     */
-    otp: string;
     /**
      * Handover Document Link
      */
@@ -1556,6 +1559,10 @@ export type JobRateResponse = {
  */
 export type JobResponse = {
     /**
+     * Crm Lead Id
+     */
+    crm_lead_id?: number | null;
+    /**
      * Id
      */
     id: number;
@@ -1653,14 +1660,6 @@ export type JobResponse = {
      */
     incentive?: string | null;
     /**
-     * Start Otp Verified
-     */
-    start_otp_verified?: boolean;
-    /**
-     * End Otp Verified
-     */
-    end_otp_verified?: boolean;
-    /**
      * Handover Document Link
      */
     handover_document_link?: string | null;
@@ -1697,6 +1696,18 @@ export type JobResponse = {
      */
     assigned_admin_name?: string | null;
     /**
+     * Supervisor Name
+     */
+    supervisor_name?: string | null;
+    /**
+     * Supervisor Phone
+     */
+    supervisor_phone?: string | null;
+    /**
+     * Supervisor Rostered
+     */
+    supervisor_rostered?: boolean;
+    /**
      * Job Checklists
      */
     job_checklists?: Array<JobChecklistResponse>;
@@ -1732,20 +1743,6 @@ export type JobStart = {
      * Notes
      */
     notes?: string | null;
-};
-
-/**
- * JobStartWithOTP
- */
-export type JobStartWithOtp = {
-    /**
-     * Notes
-     */
-    notes?: string | null;
-    /**
-     * Otp
-     */
-    otp: string;
 };
 
 /**
@@ -1860,6 +1857,7 @@ export type JobUpdate = {
      * Assigned Ip Id
      */
     assigned_ip_id?: number | null;
+    external_ip?: ExternalIpCreate | null;
     /**
      * Admin Assigned
      */
@@ -2108,20 +2106,6 @@ export type NcrDocumentRow = {
      * Disposition
      */
     disposition?: string;
-};
-
-/**
- * OTPResponse
- */
-export type OtpResponse = {
-    /**
-     * Success
-     */
-    success: boolean;
-    /**
-     * Message
-     */
-    message: string;
 };
 
 /**
@@ -2879,6 +2863,28 @@ export type SundayWorkRequestReview = {
 };
 
 /**
+ * SupervisorVisitCreate
+ */
+export type SupervisorVisitCreate = {
+    /**
+     * Supervisor Id
+     */
+    supervisor_id: number;
+    /**
+     * Job Id
+     */
+    job_id: number;
+    /**
+     * Work Date
+     */
+    work_date: string;
+    /**
+     * Slot Number
+     */
+    slot_number: number;
+};
+
+/**
  * UserDetailResponse
  */
 export type UserDetailResponse = {
@@ -2964,6 +2970,10 @@ export type UserNameUpdate = {
      * Name
      */
     name: string;
+    /**
+     * Phone Number
+     */
+    phone_number?: string | null;
 };
 
 /**
@@ -3014,6 +3024,98 @@ export type ValidationError = {
      * Error Type
      */
     type: string;
+    /**
+     * Input
+     */
+    input?: unknown;
+    /**
+     * Context
+     */
+    ctx?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * VerificationStatusResponse
+ */
+export type VerificationStatusResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Phone Number
+     */
+    phone_number: string;
+    /**
+     * First Name
+     */
+    first_name: string;
+    /**
+     * Last Name
+     */
+    last_name: string;
+    /**
+     * City
+     */
+    city: string;
+    /**
+     * Pincode
+     */
+    pincode?: number | null;
+    /**
+     * Is Verified
+     */
+    is_verified: boolean;
+    /**
+     * Is Pan Verified
+     */
+    is_pan_verified: boolean;
+    /**
+     * Is Bank Details Verified
+     */
+    is_bank_details_verified: boolean;
+    /**
+     * Is Id Verified
+     */
+    is_id_verified: boolean;
+    /**
+     * Is Internal
+     */
+    is_internal: boolean;
+    /**
+     * Registered At
+     */
+    registered_at: string;
+    /**
+     * Pan Number
+     */
+    pan_number?: string | null;
+    /**
+     * Pan Name
+     */
+    pan_name?: string | null;
+    /**
+     * Account Number
+     */
+    account_number?: string | null;
+    /**
+     * Ifsc Code
+     */
+    ifsc_code?: string | null;
+    /**
+     * Account Holder Name
+     */
+    account_holder_name?: string | null;
+    /**
+     * Verified At
+     */
+    verified_at?: string | null;
+    /**
+     * Id Document Uploaded
+     */
+    id_document_uploaded?: boolean;
 };
 
 /**
@@ -3048,20 +3150,6 @@ export type AppRoutesAuthRefreshTokenRequest = {
      * Refresh Token
      */
     refresh_token?: string | null;
-};
-
-/**
- * CreateInvoiceRequestRequest
- */
-export type AppRoutesJobCreateInvoiceRequestRequest = {
-    /**
-     * Completion Percentage
-     */
-    completion_percentage?: number | null;
-    /**
-     * Notes
-     */
-    notes?: string | null;
 };
 
 /**
@@ -3163,6 +3251,10 @@ export type AppSchemasUserUserResponse = {
      */
     is_dev?: boolean;
     /**
+     * Is City Ops
+     */
+    is_city_ops?: boolean;
+    /**
      * Name
      */
     name?: string | null;
@@ -3170,6 +3262,10 @@ export type AppSchemasUserUserResponse = {
      * Id
      */
     id: number;
+    /**
+     * Phone Number
+     */
+    phone_number?: string | null;
 };
 
 export type RegisterUserApiV1AuthRegisterPostData = {
@@ -3403,7 +3499,7 @@ export type GetVerificationStatusApiV1VerificationStatusGetResponses = {
     /**
      * Successful Response
      */
-    200: UserDetailResponse;
+    200: VerificationStatusResponse;
 };
 
 export type GetVerificationStatusApiV1VerificationStatusGetResponse = GetVerificationStatusApiV1VerificationStatusGetResponses[keyof GetVerificationStatusApiV1VerificationStatusGetResponses];
@@ -3565,66 +3661,6 @@ export type GetJobHistoryApiV1DashboardJobsJobIdHistoryGetResponses = {
 
 export type GetJobHistoryApiV1DashboardJobsJobIdHistoryGetResponse = GetJobHistoryApiV1DashboardJobsJobIdHistoryGetResponses[keyof GetJobHistoryApiV1DashboardJobsJobIdHistoryGetResponses];
 
-export type RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostData = {
-    body?: never;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/api/v1/dashboard/jobs/{job_id}/request-start-otp';
-};
-
-export type RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostError = RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostErrors[keyof RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostErrors];
-
-export type RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: OtpResponse;
-};
-
-export type RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostResponse = RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostResponses[keyof RequestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPostResponses];
-
-export type VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostData = {
-    body: JobStartWithOtp;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/api/v1/dashboard/jobs/{job_id}/verify-start-otp';
-};
-
-export type VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostError = VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostErrors[keyof VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostErrors];
-
-export type VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobResponse;
-};
-
-export type VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostResponse = VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostResponses[keyof VerifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPostResponses];
-
 export type StartAssignedJobApiV1DashboardJobsJobIdStartPostData = {
     body?: JobStart;
     path: {
@@ -3654,66 +3690,6 @@ export type StartAssignedJobApiV1DashboardJobsJobIdStartPostResponses = {
 };
 
 export type StartAssignedJobApiV1DashboardJobsJobIdStartPostResponse = StartAssignedJobApiV1DashboardJobsJobIdStartPostResponses[keyof StartAssignedJobApiV1DashboardJobsJobIdStartPostResponses];
-
-export type RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostData = {
-    body?: never;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/api/v1/dashboard/jobs/{job_id}/request-end-otp';
-};
-
-export type RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostError = RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostErrors[keyof RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostErrors];
-
-export type RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: OtpResponse;
-};
-
-export type RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostResponse = RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostResponses[keyof RequestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPostResponses];
-
-export type VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostData = {
-    body: JobFinishWithOtp;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/api/v1/dashboard/jobs/{job_id}/verify-end-otp';
-};
-
-export type VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostError = VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostErrors[keyof VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostErrors];
-
-export type VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobResponse;
-};
-
-export type VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostResponse = VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostResponses[keyof VerifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPostResponses];
 
 export type FinishAssignedJobApiV1DashboardJobsJobIdFinishPostData = {
     body?: JobFinish;
@@ -4269,7 +4245,7 @@ export type CreateInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestPostRespons
 export type CreateInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestPostResponse = CreateInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestPostResponses[keyof CreateInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestPostResponses];
 
 export type CreateAdditionalInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestsPostData = {
-    body: AppRoutesJobCreateInvoiceRequestRequest;
+    body: CreateInvoiceRequestRequest;
     path: {
         /**
          * Job Id
@@ -4745,7 +4721,7 @@ export type GetVerificationStatusApiV1AuthVerificationStatusGetResponses = {
     /**
      * Successful Response
      */
-    200: UserDetailResponse;
+    200: VerificationStatusResponse;
 };
 
 export type GetVerificationStatusApiV1AuthVerificationStatusGetResponse = GetVerificationStatusApiV1AuthVerificationStatusGetResponses[keyof GetVerificationStatusApiV1AuthVerificationStatusGetResponses];
@@ -4944,6 +4920,34 @@ export type LogoutAuthLogoutPostResponses = {
     200: unknown;
 };
 
+export type GetIpIdentityDocumentsAdminIpsIpIdIdentityDocumentsGetData = {
+    body?: never;
+    path: {
+        /**
+         * Ip Id
+         */
+        ip_id: number;
+    };
+    query?: never;
+    url: '/admin/ips/{ip_id}/identity-documents';
+};
+
+export type GetIpIdentityDocumentsAdminIpsIpIdIdentityDocumentsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetIpIdentityDocumentsAdminIpsIpIdIdentityDocumentsGetError = GetIpIdentityDocumentsAdminIpsIpIdIdentityDocumentsGetErrors[keyof GetIpIdentityDocumentsAdminIpsIpIdIdentityDocumentsGetErrors];
+
+export type GetIpIdentityDocumentsAdminIpsIpIdIdentityDocumentsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
 export type VerifyIpAdminVerifyIpPhoneNumberPostData = {
     body?: VerifyIpRequest;
     path: {
@@ -5123,6 +5127,14 @@ export type GetAllAttendanceAdminAttendanceGetData = {
          */
         date_to?: string | null;
         /**
+         * Time From
+         */
+        time_from?: string | null;
+        /**
+         * Time To
+         */
+        time_to?: string | null;
+        /**
          * Skip
          */
         skip?: number;
@@ -5180,6 +5192,14 @@ export type ExportAttendanceWorkbookAdminAttendanceExportGetData = {
          * Date To
          */
         date_to?: string | null;
+        /**
+         * Time From
+         */
+        time_from?: string | null;
+        /**
+         * Time To
+         */
+        time_to?: string | null;
     };
     url: '/admin/attendance/export';
 };
@@ -5274,6 +5294,14 @@ export type GetAllAdminAttendanceAdminAllAttendanceGetData = {
          * Date To
          */
         date_to?: string | null;
+        /**
+         * Time From
+         */
+        time_from?: string | null;
+        /**
+         * Time To
+         */
+        time_to?: string | null;
         /**
          * Skip
          */
@@ -5599,7 +5627,69 @@ export type GetBomItemsBomSalesOrderCabinetPositionGetResponses = {
 
 export type GetBomItemsBomSalesOrderCabinetPositionGetResponse = GetBomItemsBomSalesOrderCabinetPositionGetResponses[keyof GetBomItemsBomSalesOrderCabinetPositionGetResponses];
 
-export type LookupSalesOrderJobsLookupSoSoNumberGetData = {
+export type SearchCrmLeadsJobsSearchLeadsGetData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Q
+         */
+        q: string;
+    };
+    url: '/jobs/search-leads';
+};
+
+export type SearchCrmLeadsJobsSearchLeadsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SearchCrmLeadsJobsSearchLeadsGetError = SearchCrmLeadsJobsSearchLeadsGetErrors[keyof SearchCrmLeadsJobsSearchLeadsGetErrors];
+
+export type SearchCrmLeadsJobsSearchLeadsGetResponses = {
+    /**
+     * Response Search Crm Leads Jobs Search Leads Get
+     *
+     * Successful Response
+     */
+    200: Array<{
+        [key: string]: unknown;
+    }>;
+};
+
+export type SearchCrmLeadsJobsSearchLeadsGetResponse = SearchCrmLeadsJobsSearchLeadsGetResponses[keyof SearchCrmLeadsJobsSearchLeadsGetResponses];
+
+export type LookupCrmLeadJobsLookupLeadLeadIdGetData = {
+    body?: never;
+    path: {
+        /**
+         * Lead Id
+         */
+        lead_id: number;
+    };
+    query?: never;
+    url: '/jobs/lookup-lead/{lead_id}';
+};
+
+export type LookupCrmLeadJobsLookupLeadLeadIdGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LookupCrmLeadJobsLookupLeadLeadIdGetError = LookupCrmLeadJobsLookupLeadLeadIdGetErrors[keyof LookupCrmLeadJobsLookupLeadLeadIdGetErrors];
+
+export type LookupCrmLeadJobsLookupLeadLeadIdGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetData = {
     body?: never;
     path: {
         /**
@@ -5608,6 +5698,45 @@ export type LookupSalesOrderJobsLookupSoSoNumberGetData = {
         so_number: string;
     };
     query?: never;
+    url: '/jobs/lookup-so/{so_number}/matches';
+};
+
+export type FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetError = FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetErrors[keyof FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetErrors];
+
+export type FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetResponses = {
+    /**
+     * Response Find Sales Order Matches Jobs Lookup So  So Number  Matches Get
+     *
+     * Successful Response
+     */
+    200: Array<{
+        [key: string]: unknown;
+    }>;
+};
+
+export type FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetResponse = FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetResponses[keyof FindSalesOrderMatchesJobsLookupSoSoNumberMatchesGetResponses];
+
+export type LookupSalesOrderJobsLookupSoSoNumberGetData = {
+    body?: never;
+    path: {
+        /**
+         * So Number
+         */
+        so_number: string;
+    };
+    query?: {
+        /**
+         * Company Id
+         */
+        company_id?: number | null;
+    };
     url: '/jobs/lookup-so/{so_number}';
 };
 
@@ -6060,271 +6189,6 @@ export type GenerateAndAttachProjectReportJobsJobIdDocumentsProjectReportPostRes
     200: unknown;
 };
 
-export type RequestStartOtpJobsJobIdRequestStartOtpPostData = {
-    body?: never;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/jobs/{job_id}/request-start-otp';
-};
-
-export type RequestStartOtpJobsJobIdRequestStartOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RequestStartOtpJobsJobIdRequestStartOtpPostError = RequestStartOtpJobsJobIdRequestStartOtpPostErrors[keyof RequestStartOtpJobsJobIdRequestStartOtpPostErrors];
-
-export type RequestStartOtpJobsJobIdRequestStartOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: OtpResponse;
-};
-
-export type RequestStartOtpJobsJobIdRequestStartOtpPostResponse = RequestStartOtpJobsJobIdRequestStartOtpPostResponses[keyof RequestStartOtpJobsJobIdRequestStartOtpPostResponses];
-
-export type VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostData = {
-    body: JobStartWithOtp;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/jobs/{job_id}/verify-start-otp';
-};
-
-export type VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostError = VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostErrors[keyof VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostErrors];
-
-export type VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobResponse;
-};
-
-export type VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostResponse = VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostResponses[keyof VerifyStartOtpAndStartJobsJobIdVerifyStartOtpPostResponses];
-
-export type RequestEndOtpJobsJobIdRequestEndOtpPostData = {
-    body?: never;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/jobs/{job_id}/request-end-otp';
-};
-
-export type RequestEndOtpJobsJobIdRequestEndOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RequestEndOtpJobsJobIdRequestEndOtpPostError = RequestEndOtpJobsJobIdRequestEndOtpPostErrors[keyof RequestEndOtpJobsJobIdRequestEndOtpPostErrors];
-
-export type RequestEndOtpJobsJobIdRequestEndOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: OtpResponse;
-};
-
-export type RequestEndOtpJobsJobIdRequestEndOtpPostResponse = RequestEndOtpJobsJobIdRequestEndOtpPostResponses[keyof RequestEndOtpJobsJobIdRequestEndOtpPostResponses];
-
-export type VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostData = {
-    body: JobFinishWithOtp;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/jobs/{job_id}/verify-end-otp';
-};
-
-export type VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostError = VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostErrors[keyof VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostErrors];
-
-export type VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobResponse;
-};
-
-export type VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostResponse = VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostResponses[keyof VerifyEndOtpAndFinishJobsJobIdVerifyEndOtpPostResponses];
-
-export type ListPendingJobApprovalRequestsJobsApprovalRequestsPendingGetData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/jobs/approval-requests/pending';
-};
-
-export type ListPendingJobApprovalRequestsJobsApprovalRequestsPendingGetResponses = {
-    /**
-     * Response List Pending Job Approval Requests Jobs Approval Requests Pending Get
-     *
-     * Successful Response
-     */
-    200: Array<JobApprovalRequestResponse>;
-};
-
-export type ListPendingJobApprovalRequestsJobsApprovalRequestsPendingGetResponse = ListPendingJobApprovalRequestsJobsApprovalRequestsPendingGetResponses[keyof ListPendingJobApprovalRequestsJobsApprovalRequestsPendingGetResponses];
-
-export type ListJobApprovalRequestsJobsJobIdApprovalRequestsGetData = {
-    body?: never;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/jobs/{job_id}/approval-requests';
-};
-
-export type ListJobApprovalRequestsJobsJobIdApprovalRequestsGetErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ListJobApprovalRequestsJobsJobIdApprovalRequestsGetError = ListJobApprovalRequestsJobsJobIdApprovalRequestsGetErrors[keyof ListJobApprovalRequestsJobsJobIdApprovalRequestsGetErrors];
-
-export type ListJobApprovalRequestsJobsJobIdApprovalRequestsGetResponses = {
-    /**
-     * Response List Job Approval Requests Jobs  Job Id  Approval Requests Get
-     *
-     * Successful Response
-     */
-    200: Array<JobApprovalRequestResponse>;
-};
-
-export type ListJobApprovalRequestsJobsJobIdApprovalRequestsGetResponse = ListJobApprovalRequestsJobsJobIdApprovalRequestsGetResponses[keyof ListJobApprovalRequestsJobsJobIdApprovalRequestsGetResponses];
-
-export type CreateJobApprovalRequestJobsJobIdApprovalRequestsPostData = {
-    body: JobApprovalRequestCreate;
-    path: {
-        /**
-         * Job Id
-         */
-        job_id: number;
-    };
-    query?: never;
-    url: '/jobs/{job_id}/approval-requests';
-};
-
-export type CreateJobApprovalRequestJobsJobIdApprovalRequestsPostErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type CreateJobApprovalRequestJobsJobIdApprovalRequestsPostError = CreateJobApprovalRequestJobsJobIdApprovalRequestsPostErrors[keyof CreateJobApprovalRequestJobsJobIdApprovalRequestsPostErrors];
-
-export type CreateJobApprovalRequestJobsJobIdApprovalRequestsPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobApprovalRequestResponse;
-};
-
-export type CreateJobApprovalRequestJobsJobIdApprovalRequestsPostResponse = CreateJobApprovalRequestJobsJobIdApprovalRequestsPostResponses[keyof CreateJobApprovalRequestJobsJobIdApprovalRequestsPostResponses];
-
-export type ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutData = {
-    body?: never;
-    path: {
-        /**
-         * Request Id
-         */
-        request_id: number;
-    };
-    query?: never;
-    url: '/jobs/approval-requests/{request_id}/approve';
-};
-
-export type ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutError = ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutErrors[keyof ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutErrors];
-
-export type ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobApprovalRequestResponse;
-};
-
-export type ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutResponse = ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutResponses[keyof ApproveJobApprovalRequestJobsApprovalRequestsRequestIdApprovePutResponses];
-
-export type RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutData = {
-    body?: never;
-    path: {
-        /**
-         * Request Id
-         */
-        request_id: number;
-    };
-    query?: {
-        /**
-         * Reason
-         */
-        reason?: string;
-    };
-    url: '/jobs/approval-requests/{request_id}/reject';
-};
-
-export type RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutErrors = {
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutError = RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutErrors[keyof RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutErrors];
-
-export type RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutResponses = {
-    /**
-     * Successful Response
-     */
-    200: JobApprovalRequestResponse;
-};
-
-export type RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutResponse = RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutResponses[keyof RejectJobApprovalRequestJobsApprovalRequestsRequestIdRejectPutResponses];
-
 export type StartExistingJobJobsJobIdStartPostData = {
     body?: JobStart;
     path: {
@@ -6550,7 +6414,7 @@ export type CreateInvoiceRequestJobsJobIdInvoiceRequestPostResponses = {
 export type CreateInvoiceRequestJobsJobIdInvoiceRequestPostResponse = CreateInvoiceRequestJobsJobIdInvoiceRequestPostResponses[keyof CreateInvoiceRequestJobsJobIdInvoiceRequestPostResponses];
 
 export type CreateAdditionalInvoiceRequestJobsJobIdInvoiceRequestsPostData = {
-    body: AppRoutesJobCreateInvoiceRequestRequest;
+    body: CreateInvoiceRequestRequest;
     path: {
         /**
          * Job Id
@@ -7632,6 +7496,38 @@ export type BackfillAttendanceDevAttendancePostResponses = {
     201: unknown;
 };
 
+export type DeleteAttendanceDevAttendanceSubjectTypeRecordIdDeleteData = {
+    body: DevAttendanceDelete;
+    path: {
+        /**
+         * Subject Type
+         */
+        subject_type: 'ip' | 'admin';
+        /**
+         * Record Id
+         */
+        record_id: number;
+    };
+    query?: never;
+    url: '/dev/attendance/{subject_type}/{record_id}';
+};
+
+export type DeleteAttendanceDevAttendanceSubjectTypeRecordIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteAttendanceDevAttendanceSubjectTypeRecordIdDeleteError = DeleteAttendanceDevAttendanceSubjectTypeRecordIdDeleteErrors[keyof DeleteAttendanceDevAttendanceSubjectTypeRecordIdDeleteErrors];
+
+export type DeleteAttendanceDevAttendanceSubjectTypeRecordIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
 export type GetAuditLogDevAuditLogGetData = {
     body?: never;
     path?: never;
@@ -7663,6 +7559,94 @@ export type GetAuditLogDevAuditLogGetResponses = {
 };
 
 export type GetAuditLogDevAuditLogGetResponse = GetAuditLogDevAuditLogGetResponses[keyof GetAuditLogDevAuditLogGetResponses];
+
+export type GetCityOpsSupervisorsDevUsersUserIdSupervisorsGetData = {
+    body?: never;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: number;
+    };
+    query?: never;
+    url: '/dev/users/{user_id}/supervisors';
+};
+
+export type GetCityOpsSupervisorsDevUsersUserIdSupervisorsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetCityOpsSupervisorsDevUsersUserIdSupervisorsGetError = GetCityOpsSupervisorsDevUsersUserIdSupervisorsGetErrors[keyof GetCityOpsSupervisorsDevUsersUserIdSupervisorsGetErrors];
+
+export type GetCityOpsSupervisorsDevUsersUserIdSupervisorsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type SetCityOpsSupervisorsDevUsersUserIdSupervisorsPutData = {
+    body: CityOpsMapping;
+    path: {
+        /**
+         * User Id
+         */
+        user_id: number;
+    };
+    query?: never;
+    url: '/dev/users/{user_id}/supervisors';
+};
+
+export type SetCityOpsSupervisorsDevUsersUserIdSupervisorsPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetCityOpsSupervisorsDevUsersUserIdSupervisorsPutError = SetCityOpsSupervisorsDevUsersUserIdSupervisorsPutErrors[keyof SetCityOpsSupervisorsDevUsersUserIdSupervisorsPutErrors];
+
+export type SetCityOpsSupervisorsDevUsersUserIdSupervisorsPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type RemoveAccountDevAccountsSubjectTypeSubjectIdDeleteData = {
+    body: AccountRemoval;
+    path: {
+        /**
+         * Subject Type
+         */
+        subject_type: 'admin' | 'ip';
+        /**
+         * Subject Id
+         */
+        subject_id: number;
+    };
+    query?: never;
+    url: '/dev/accounts/{subject_type}/{subject_id}';
+};
+
+export type RemoveAccountDevAccountsSubjectTypeSubjectIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RemoveAccountDevAccountsSubjectTypeSubjectIdDeleteError = RemoveAccountDevAccountsSubjectTypeSubjectIdDeleteErrors[keyof RemoveAccountDevAccountsSubjectTypeSubjectIdDeleteErrors];
+
+export type RemoveAccountDevAccountsSubjectTypeSubjectIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
 
 export type LookupSourceDocumentAdminGrnLookupSourceDocGetData = {
     body?: never;
@@ -7882,20 +7866,6 @@ export type SubmitGrnAsSupervisorAdminGrnGrnIdSubmitPostResponses = {
 };
 
 export type SubmitGrnAsSupervisorAdminGrnGrnIdSubmitPostResponse = SubmitGrnAsSupervisorAdminGrnGrnIdSubmitPostResponses[keyof SubmitGrnAsSupervisorAdminGrnGrnIdSubmitPostResponses];
-
-export type ProbeGrnLineFieldsAdminGrnDebugGrnLineFieldsGetData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/admin/grn/debug/grn-line-fields';
-};
-
-export type ProbeGrnLineFieldsAdminGrnDebugGrnLineFieldsGetResponses = {
-    /**
-     * Successful Response
-     */
-    200: unknown;
-};
 
 export type GetAssignedGrnsApiV1DashboardGrnAssignedGetData = {
     body?: never;
@@ -8212,6 +8182,46 @@ export type GetAdminRosterAdminRosterGetResponses = {
     200: unknown;
 };
 
+export type ExportAdminRosterAdminRosterExportGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Admin Id
+         */
+        admin_id?: number | null;
+        /**
+         * Date From
+         */
+        date_from?: string | null;
+        /**
+         * Date To
+         */
+        date_to?: string | null;
+        /**
+         * Job Id
+         */
+        job_id?: number | null;
+    };
+    url: '/admin/roster/export';
+};
+
+export type ExportAdminRosterAdminRosterExportGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ExportAdminRosterAdminRosterExportGetError = ExportAdminRosterAdminRosterExportGetErrors[keyof ExportAdminRosterAdminRosterExportGetErrors];
+
+export type ExportAdminRosterAdminRosterExportGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
 export type CreateRosterEntryAdminRosterEntriesPostData = {
     body: RosterEntryCreate;
     path?: never;
@@ -8320,6 +8330,91 @@ export type UpdateRosterSlotAdminRosterSlotsSlotNumberPutResponses = {
      */
     200: unknown;
 };
+
+export type GetSupervisorRosterAdminRosterSupervisorsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Date From
+         */
+        date_from?: string | null;
+        /**
+         * Date To
+         */
+        date_to?: string | null;
+    };
+    url: '/admin/roster/supervisors';
+};
+
+export type GetSupervisorRosterAdminRosterSupervisorsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSupervisorRosterAdminRosterSupervisorsGetError = GetSupervisorRosterAdminRosterSupervisorsGetErrors[keyof GetSupervisorRosterAdminRosterSupervisorsGetErrors];
+
+export type GetSupervisorRosterAdminRosterSupervisorsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type CreateSupervisorVisitAdminRosterSupervisorsPostData = {
+    body: SupervisorVisitCreate;
+    path?: never;
+    query?: never;
+    url: '/admin/roster/supervisors';
+};
+
+export type CreateSupervisorVisitAdminRosterSupervisorsPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type CreateSupervisorVisitAdminRosterSupervisorsPostError = CreateSupervisorVisitAdminRosterSupervisorsPostErrors[keyof CreateSupervisorVisitAdminRosterSupervisorsPostErrors];
+
+export type CreateSupervisorVisitAdminRosterSupervisorsPostResponses = {
+    /**
+     * Successful Response
+     */
+    201: unknown;
+};
+
+export type DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Entry Id
+         */
+        entry_id: number;
+    };
+    query?: never;
+    url: '/admin/roster/supervisors/{entry_id}';
+};
+
+export type DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteError = DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteErrors[keyof DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteErrors];
+
+export type DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteResponse = DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteResponses[keyof DeleteSupervisorVisitAdminRosterSupervisorsEntryIdDeleteResponses];
 
 export type GetMyRosterDashboardRosterGetData = {
     body?: never;
@@ -8523,12 +8618,18 @@ export type CreateSundayWorkRequestApiV1DashboardSundayRequestsPostResponse = Cr
 
 export type ReceiveCrmLeadWebhooksCrmLeadPostData = {
     body: CrmLeadPayload;
+    headers?: {
+        /**
+         * X-Webhook-Secret
+         */
+        'x-webhook-secret'?: string | null;
+    };
     path?: never;
-    query: {
+    query?: {
         /**
          * Token
          */
-        token: string;
+        token?: string | null;
     };
     url: '/webhooks/crm/lead';
 };
@@ -8543,6 +8644,34 @@ export type ReceiveCrmLeadWebhooksCrmLeadPostErrors = {
 export type ReceiveCrmLeadWebhooksCrmLeadPostError = ReceiveCrmLeadWebhooksCrmLeadPostErrors[keyof ReceiveCrmLeadWebhooksCrmLeadPostErrors];
 
 export type ReceiveCrmLeadWebhooksCrmLeadPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type ReceiveInteraktStatusWebhooksInteraktStatusPostData = {
+    body: InteraktCallback;
+    path?: never;
+    query: {
+        /**
+         * Token
+         */
+        token: string;
+    };
+    url: '/webhooks/interakt/status';
+};
+
+export type ReceiveInteraktStatusWebhooksInteraktStatusPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ReceiveInteraktStatusWebhooksInteraktStatusPostError = ReceiveInteraktStatusWebhooksInteraktStatusPostErrors[keyof ReceiveInteraktStatusWebhooksInteraktStatusPostErrors];
+
+export type ReceiveInteraktStatusWebhooksInteraktStatusPostResponses = {
     /**
      * Successful Response
      */

@@ -9,6 +9,10 @@ import { PageHeader } from '@/components/PageHeader';
 import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/lib/apiError';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 const Checklists: React.FC = () => {
   const queryClient = useQueryClient();
@@ -25,6 +29,7 @@ const Checklists: React.FC = () => {
   const [editingChecklist, setEditingChecklist] = useState<Checklist | null>(null);
   const [editingItem, setEditingItem] = useState<ChecklistItem | null>(null);
   const [busy, setBusy] = useState('');
+  const [toDelete, setToDelete] = useState<{ label: string; key: string; action: () => Promise<unknown>; done: string } | null>(null);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['checklists'] });
 
@@ -36,7 +41,7 @@ const Checklists: React.FC = () => {
       toast.success(message);
       return true;
     } catch (actionError) {
-      toast.error(getApiErrorMessage(actionError, 'Checklist update failed'));
+      toast.error(getApiErrorMessage(actionError, 'The change was not saved. Check your connection and try again.'));
       return false;
     } finally {
       setBusy('');
@@ -45,7 +50,7 @@ const Checklists: React.FC = () => {
 
   const createChecklist = async () => {
     if (!newName.trim()) return;
-    if (await run('new-checklist', () => checklistAPI.create({ name: newName.trim(), description: newDescription.trim() || undefined }), 'Checklist created')) {
+    if (await run('new-checklist', () => checklistAPI.create({ name: newName.trim(), description: newDescription.trim() || undefined }), 'Checklist added')) {
       setNewName('');
       setNewDescription('');
     }
@@ -56,7 +61,7 @@ const Checklists: React.FC = () => {
     if (await run(`checklist-${editingChecklist.id}`, () => checklistAPI.update(editingChecklist.id, {
       name: editingChecklist.name.trim(),
       description: editingChecklist.description?.trim() || undefined,
-    }), 'Checklist updated')) setEditingChecklist(null);
+    }), 'Checklist saved')) setEditingChecklist(null);
   };
 
   const addItem = async (checklist: Checklist) => {
@@ -65,7 +70,7 @@ const Checklists: React.FC = () => {
     if (await run(`new-item-${checklist.id}`, () => checklistAPI.createItem(checklist.id, {
       text,
       position: checklist.checklist_items?.length || 0,
-    }), 'Checklist item added')) setNewItems((current) => ({ ...current, [checklist.id]: '' }));
+    }), 'Step added')) setNewItems((current) => ({ ...current, [checklist.id]: '' }));
   };
 
   const saveItem = async () => {
@@ -73,7 +78,7 @@ const Checklists: React.FC = () => {
     if (await run(`item-${editingItem.id}`, () => checklistAPI.updateItem(editingItem.id, {
       text: editingItem.text.trim(),
       position: editingItem.position,
-    }), 'Checklist item updated')) setEditingItem(null);
+    }), 'Step saved')) setEditingItem(null);
   };
 
   if (isLoading) {
@@ -81,21 +86,24 @@ const Checklists: React.FC = () => {
   }
 
   if (error) {
-    return <div className="space-y-3 p-3 text-destructive sm:p-6"><p>Error: {(error).message}</p><Button variant="outline" onClick={() => refetch()}>Retry</Button></div>;
+    return <div className="space-y-3 p-3 text-destructive sm:p-6"><p role="alert">The checklists could not be loaded. Check your connection, then try again.</p><Button variant="outline" onClick={() => refetch()}>Try again</Button></div>;
   }
 
   return (
     <div className="flex flex-col gap-5 sm:gap-6">
-      <PageHeader title="Checklists" />
+      <PageHeader
+        title="Checklists"
+        description={canEdit ? 'The steps installers tick off on a job. You can change them here.' : 'The steps installers tick off on a job. Only the head admin can change them.'}
+      />
       {canEdit && (
         <Card>
-          <CardHeader><CardTitle>Create global template</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Add a checklist</CardTitle></CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-2">
-            <Input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Checklist name" maxLength={255} />
+            <Input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Name, for example Handover" aria-label="Checklist name" maxLength={255} />
             <Input value={newDescription} onChange={(event) => setNewDescription(event.target.value)} placeholder="Description (optional)" maxLength={1000} />
             <Button className="md:w-fit" onClick={createChecklist} disabled={!newName.trim() || busy === 'new-checklist'}>
               {busy === 'new-checklist' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
-              Create template
+              Add checklist
             </Button>
           </CardContent>
         </Card>
@@ -117,9 +125,7 @@ const Checklists: React.FC = () => {
                   {canEdit && (
                     <div className="flex gap-1">
                       <Button size="icon" variant="ghost" aria-label={`Edit ${checklist.name}`} onClick={() => setEditingChecklist({ ...checklist })}><Pencil className="h-4 w-4" /></Button>
-                      <Button size="icon" variant="ghost" aria-label={`Delete ${checklist.name}`} disabled={busy === `delete-checklist-${checklist.id}`} onClick={() => {
-                        if (window.confirm(`Delete checklist "${checklist.name}"?`)) run(`delete-checklist-${checklist.id}`, () => checklistAPI.delete(checklist.id), 'Checklist deleted');
-                      }}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                      <Button size="icon" variant="ghost" aria-label={`Delete ${checklist.name}`} disabled={busy === `delete-checklist-${checklist.id}`} onClick={() => setToDelete({ label: `the checklist "${checklist.name}" and all its steps`, key: `delete-checklist-${checklist.id}`, action: () => checklistAPI.delete(checklist.id), done: 'Checklist deleted' })}><Trash2 className="h-4 w-4 text-destructive" /></Button>
                     </div>
                   )}
                 </div>
@@ -137,25 +143,40 @@ const Checklists: React.FC = () => {
                         <Button size="sm" variant="ghost" onClick={() => setEditingItem(null)}>Cancel</Button>
                       </div>
                     ) : (
-                      <><span className="min-w-0 flex-1 break-words text-sm">{item.text}</span>{canEdit && <div className="flex gap-1"><Button size="icon" variant="ghost" aria-label={`Edit item ${index + 1}`} onClick={() => setEditingItem({ ...item })}><Pencil className="h-4 w-4" /></Button><Button size="icon" variant="ghost" aria-label={`Delete item ${index + 1}`} onClick={() => { if (window.confirm('Delete this checklist item?')) run(`delete-item-${item.id}`, () => checklistAPI.deleteItem(item.id), 'Checklist item deleted'); }}><Trash2 className="h-4 w-4 text-destructive" /></Button></div>}</>
+                      <><span className="min-w-0 flex-1 break-words text-sm">{item.text}</span>{canEdit && <div className="flex gap-1"><Button size="icon" variant="ghost" aria-label={`Edit step ${index + 1}`} onClick={() => setEditingItem({ ...item })}><Pencil className="h-4 w-4" /></Button><Button size="icon" variant="ghost" aria-label={`Delete step ${index + 1}`} onClick={() => setToDelete({ label: `step ${index + 1}: "${item.text}"`, key: `delete-item-${item.id}`, action: () => checklistAPI.deleteItem(item.id), done: 'Step deleted' })}><Trash2 className="h-4 w-4 text-destructive" /></Button></div>}</>
                     )}
                   </li>
                 ))}
                 {(checklist.checklist_items ?? []).length === 0 && (
-                  <li className="text-sm text-muted-foreground">No checklist items</li>
+                  <li className="text-sm text-muted-foreground">No steps yet. Add the first one below.</li>
                 )}
               </ol>
               {canEdit && (
                 <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <Input value={newItems[checklist.id] || ''} onChange={(event) => setNewItems((current) => ({ ...current, [checklist.id]: event.target.value }))} placeholder="New checklist item" />
-                  <Button onClick={() => addItem(checklist)} disabled={!newItems[checklist.id]?.trim() || busy === `new-item-${checklist.id}`}><Plus className="mr-2 h-4 w-4" />Add item</Button>
+                  <Input value={newItems[checklist.id] || ''} onChange={(event) => setNewItems((current) => ({ ...current, [checklist.id]: event.target.value }))} placeholder="New step, for example Check the doors close" aria-label="New step" />
+                  <Button onClick={() => addItem(checklist)} disabled={!newItems[checklist.id]?.trim() || busy === `new-item-${checklist.id}`}><Plus className="mr-2 h-4 w-4" />Add step</Button>
                 </div>
               )}
             </CardContent>
           </Card>
         ))}
-        {checklists.length === 0 && <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">No global checklist templates yet.</CardContent></Card>}
+        {checklists.length === 0 && <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">No checklists yet.</CardContent></Card>}
       </div>
+
+      <AlertDialog open={toDelete !== null} onOpenChange={(open) => !open && setToDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this for good?</AlertDialogTitle>
+            <AlertDialogDescription>You are about to delete {toDelete?.label}. This cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (toDelete) void run(toDelete.key, toDelete.action, toDelete.done); setToDelete(null); }}>
+              Yes, delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

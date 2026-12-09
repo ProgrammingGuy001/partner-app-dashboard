@@ -80,7 +80,7 @@ const initialMonthly: MonthlyDocumentRequest = {
 export default function DocumentAutomation() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const { data: jobs = [], isLoading } = useJobs({ limit: 1000 });
+  const { data: jobs = [], isLoading, isError: jobsError, refetch: refetchJobs } = useJobs({ limit: 1000 });
   const completedJobs = jobs.filter((job) => job.status === "completed");
   const requestedJobId = searchParams.get("job") || "";
   const attachProjectReport =
@@ -130,21 +130,21 @@ export default function DocumentAutomation() {
 
   const submitNcr = async (event: FormEvent) => {
     event.preventDefault();
-    if (!jobId) return toast.error("Select a job");
+    if (!jobId) return toast.error("Choose a job first.");
     setNcrLoading(true);
     try {
       const result = await jobAPI.generateNcr(Number(jobId), ncr);
       setGeneratedNcr({ ...result, jobId: Number(jobId) });
       if (result.attached) {
         void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-        toast.success("NCR generated and attached to the job");
+        toast.success("Report created and saved on the job");
       } else {
         toast.warning(
-          "NCR generated but could not be attached. Use Download NCR to save it, then upload it to the job.",
+          "The report was created but not saved on the job. Press Download report, then upload it to the job yourself.",
         );
       }
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "NCR generation failed"));
+      toast.error(getApiErrorMessage(error, "The report was not created. Check the details and press the button again."));
     } finally {
       setNcrLoading(false);
     }
@@ -168,7 +168,7 @@ export default function DocumentAutomation() {
       monthly.data_source === "app" &&
       monthly.projects.some((project) => !project.job_id)
     ) {
-      return toast.error("Select a project for each row, or choose Enter manually");
+      return toast.error("Choose a project in every row, or switch to typing the details yourself.");
     }
     setMonthlyLoading(true);
     try {
@@ -179,23 +179,23 @@ export default function DocumentAutomation() {
         );
         setGeneratedProjectReport(result);
         if (result) {
-          toast.success("Project Report generated and attached to the job");
+          toast.success("Report created and saved on the job");
         } else {
           toast.warning(
-            "S3 unavailable: Project Report downloaded locally but was not attached to the job",
+            "The report was created but not saved on the job. Press Download report, then upload it to the job yourself.",
           );
         }
       } else {
         await jobAPI.downloadMonthlyProjects(monthly);
-        toast.success("Monthly workbook generated");
+        toast.success("Monthly file created");
       }
     } catch (error) {
       toast.error(
         getApiErrorMessage(
           error,
           attachProjectReport
-            ? "Project Report generation failed"
-            : "Monthly workbook generation failed",
+            ? "The report was not created. Check the details and press the button again."
+            : "The monthly file was not created. Check the details and press the button again.",
         ),
       );
     } finally {
@@ -206,8 +206,8 @@ export default function DocumentAutomation() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
-        title="Document automation"
-        description="Review and edit document values before generating files in the supplied formats."
+        title="Get a job's report"
+        description="Pick the report you need, check the details, then create the file."
         actions={jobId && <Button asChild variant="link" className="px-0"><Link to={`/dashboard/jobs/${jobId}`}>Back to job</Link></Button>}
       />
 
@@ -216,10 +216,10 @@ export default function DocumentAutomation() {
       >
         <TabsList className="grid w-full max-w-md grid-cols-2">
           <TabsTrigger value="ncr">
-            <FileText /> Level 2 NCR
+            <FileText /> Quality issues report
           </TabsTrigger>
           <TabsTrigger value="monthly">
-            <FileSpreadsheet /> Monthly Projects
+            <FileSpreadsheet /> Monthly projects
           </TabsTrigger>
         </TabsList>
 
@@ -227,10 +227,17 @@ export default function DocumentAutomation() {
           <form onSubmit={submitNcr} className="space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle>Level 2 - NCR</CardTitle>
+                <CardTitle>Quality issues report for one job</CardTitle>
+                <CardDescription>Choose the job. Anything left blank is filled in from the job.</CardDescription>
               </CardHeader>
               <CardContent className="grid gap-4 md:grid-cols-2">
-                <Field label="Job" wide>
+                {jobsError && (
+                  <p role="alert" className="text-sm text-destructive md:col-span-2">
+                    The job list could not be loaded.{" "}
+                    <Button type="button" variant="link" className="h-auto p-0" onClick={() => void refetchJobs()}>Try again</Button>
+                  </p>
+                )}
+                <Field label="Which job?" wide>
                   <select
                     className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                     value={jobId}
@@ -241,36 +248,13 @@ export default function DocumentAutomation() {
                     required
                     disabled={isLoading || ncrLoading}
                   >
-                    <option value="">Select a job</option>
+                    <option value="">{isLoading ? "Loading jobs..." : "Choose a job"}</option>
                     {jobs.map((job) => (
                       <option key={job.id} value={job.id}>
                         {job.name || `Job ${job.id}`} · ID {job.id}
                       </option>
                     ))}
                   </select>
-                </Field>
-                <Field label="Fetched sales order">
-                  <Input
-                    value={selectedJob?.sales_order || ""}
-                    readOnly
-                    placeholder="Not available on job"
-                  />
-                </Field>
-                <Field label="Document number">
-                  <Input
-                    value={ncr.ncr_document_number}
-                    onChange={(event) =>
-                      setNcrField("ncr_document_number", event.target.value)
-                    }
-                  />
-                </Field>
-                <Field label="Revision date / no.">
-                  <Input
-                    value={ncr.ncr_revision}
-                    onChange={(event) =>
-                      setNcrField("ncr_revision", event.target.value)
-                    }
-                  />
                 </Field>
                 <label className="flex items-center gap-2 text-sm font-medium md:col-span-2">
                   <input
@@ -283,19 +267,45 @@ export default function DocumentAutomation() {
                       }))
                     }
                   />
-                  No NCR reported — generate the required report with this
-                  statement
+                  There were no quality issues on this job
                 </label>
+                <details className="md:col-span-2">
+                  <summary className="cursor-pointer text-sm text-muted-foreground">More options</summary>
+                  <div className="mt-3 grid gap-4 md:grid-cols-2">
+                <Field label="Sales order (SO) from the job">
+                  <Input
+                    value={selectedJob?.sales_order || ""}
+                    readOnly
+                    placeholder="Not on this job"
+                  />
+                </Field>
+                <Field label="Document number">
+                  <Input
+                    value={ncr.ncr_document_number}
+                    onChange={(event) =>
+                      setNcrField("ncr_document_number", event.target.value)
+                    }
+                  />
+                </Field>
+                <Field label="Revision date / number">
+                  <Input
+                    value={ncr.ncr_revision}
+                    onChange={(event) =>
+                      setNcrField("ncr_revision", event.target.value)
+                    }
+                  />
+                </Field>
+                  </div>
+                </details>
               </CardContent>
             </Card>
 
             {!ncr.no_ncr_reported && (
               <Card>
                 <CardHeader>
-                  <CardTitle>NCR rows</CardTitle>
+                  <CardTitle>Quality issues</CardTitle>
                   <CardDescription>
-                    Enter or override the part details, quantity, issue and
-                    disposition.
+                    Add one row for each part that had a problem.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -304,16 +314,16 @@ export default function DocumentAutomation() {
                       key={index}
                       className="grid gap-3 rounded-lg border p-4 md:grid-cols-2 lg:grid-cols-3"
                     >
-                      <Field label="Sales order">
+                      <Field label="Sales order (SO)">
                         <Input
                           value={row.sales_order}
-                          placeholder="Uses job SO when blank"
+                          placeholder="Leave blank to use the job's SO"
                           onChange={(event) =>
                             setNcrRow(index, "sales_order", event.target.value)
                           }
                         />
                       </Field>
-                      <Field label="Part no.">
+                      <Field label="Part number">
                         <Input
                           value={row.part_no}
                           onChange={(event) =>
@@ -321,7 +331,7 @@ export default function DocumentAutomation() {
                           }
                         />
                       </Field>
-                      <Field label="Quantity">
+                      <Field label="How many">
                         <Input
                           value={row.qty}
                           onChange={(event) =>
@@ -341,7 +351,7 @@ export default function DocumentAutomation() {
                           }
                         />
                       </Field>
-                      <Field label="Issue description">
+                      <Field label="What was wrong">
                         <Textarea
                           value={row.issue_description}
                           onChange={(event) =>
@@ -353,7 +363,7 @@ export default function DocumentAutomation() {
                           }
                         />
                       </Field>
-                      <Field label="Disposition">
+                      <Field label="What was done about it">
                         <Textarea
                           value={row.disposition}
                           onChange={(event) =>
@@ -375,7 +385,7 @@ export default function DocumentAutomation() {
                           }))
                         }
                       >
-                        <Trash2 /> Remove row
+                        <Trash2 /> Remove this row
                       </Button>
                     </div>
                   ))}
@@ -390,7 +400,7 @@ export default function DocumentAutomation() {
                       }))
                     }
                   >
-                    <Plus /> Add NCR row
+                    <Plus /> Add another part
                   </Button>
                 </CardContent>
               </Card>
@@ -400,12 +410,11 @@ export default function DocumentAutomation() {
               <CardHeader>
                 <CardTitle>Names for sign-off</CardTitle>
                 <CardDescription>
-                  Enter or override the names before generating. Signatures are
-                  not collected.
+                  Type the names to print on the report. Signatures are not collected.
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid gap-4 md:grid-cols-3">
-                <Field label="City Operation In charge">
+                <Field label="City operations in charge">
                   <Input
                     value={ncr.city_operation_in_charge}
                     onChange={(event) =>
@@ -416,7 +425,7 @@ export default function DocumentAutomation() {
                     }
                   />
                 </Field>
-                <Field label="Project Marshal">
+                <Field label="Project marshal">
                   <Input
                     value={ncr.project_marshal}
                     onChange={(event) =>
@@ -424,7 +433,7 @@ export default function DocumentAutomation() {
                     }
                   />
                 </Field>
-                <Field label="Customer Quality Lead">
+                <Field label="Customer quality lead">
                   <Input
                     value={ncr.customer_quality_lead}
                     onChange={(event) =>
@@ -442,7 +451,7 @@ export default function DocumentAutomation() {
                 ) : (
                   <FileText />
                 )}{" "}
-                Generate and attach NCR
+                Create report
               </Button>
               {ncrDownload && (
                 <Button asChild variant="outline">
@@ -452,13 +461,13 @@ export default function DocumentAutomation() {
                     target="_blank"
                     rel="noreferrer"
                   >
-                    <Download /> Download NCR
+                    <Download /> Download report
                   </a>
                 </Button>
               )}
             </div>
             {generatedNcr?.jobId === Number(jobId) && !generatedNcr.attached && (
-              <p role="status" className="text-sm text-destructive">This NCR is not attached to the job. Download it before leaving this page, then upload it under completion documents.</p>
+              <p role="status" className="text-sm text-destructive">This report is not saved on the job. Download it before leaving this page, then upload it under the job's completion documents.</p>
             )}
           </form>
         </TabsContent>
@@ -469,13 +478,13 @@ export default function DocumentAutomation() {
               <CardHeader>
                 <CardTitle>
                   {attachProjectReport
-                    ? "Project Report"
-                    : "Monthly executed projects"}
+                    ? "Job report"
+                    : "Projects done this month"}
                 </CardTitle>
                 <CardDescription>
                   {attachProjectReport
-                    ? "Generate and attach this job using the supplied Monthly executed projects workbook. Project ID is fetched; review or override the remaining workbook values."
-                    : "Select only projects completed in the chosen month. Project ID is fetched; review or override the remaining workbook values. The supplied format supports eight projects."}
+                    ? "Check the details below, then create the report. It will be saved on the job."
+                    : "Choose the month and add each project done in it (up to 8). Then create the file."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="grid gap-4 md:grid-cols-2">
@@ -493,7 +502,7 @@ export default function DocumentAutomation() {
                   />
                 </Field>
                 {!attachProjectReport && (
-                  <Field label="Project details">
+                  <Field label="Where do the project details come from?">
                     <select
                       className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
                       value={monthly.data_source}
@@ -503,12 +512,12 @@ export default function DocumentAutomation() {
                         projects: current.projects.map((project) => ({ ...project, job_id: null })),
                       }))}
                     >
-                      <option value="app">Use projects from dashboard</option>
-                      <option value="manual">Enter manually</option>
+                      <option value="app">Pick from jobs marked as done</option>
+                      <option value="manual">Type them myself</option>
                     </select>
                   </Field>
                 )}
-                <Field label="Experience Centre">
+                <Field label="Experience centre">
                   <Input
                     value={monthly.experience_centre}
                     onChange={(event) =>
@@ -519,7 +528,7 @@ export default function DocumentAutomation() {
                     }
                   />
                 </Field>
-                <Field label="Ops Manager">
+                <Field label="Operations manager">
                   <Input
                     value={monthly.ops_manager}
                     onChange={(event) =>
@@ -537,8 +546,8 @@ export default function DocumentAutomation() {
               <CardHeader>
                 <CardTitle>
                   {attachProjectReport
-                    ? "Project row"
-                    : "Completed project rows"}
+                    ? "Project"
+                    : "Projects done"}
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -549,7 +558,7 @@ export default function DocumentAutomation() {
                   >
                     {monthly.data_source === "app" ? <Field
                       label={
-                        attachProjectReport ? "Project" : "Completed project"
+                        attachProjectReport ? "Project" : "Project done"
                       }
                     >
                       <select
@@ -568,7 +577,7 @@ export default function DocumentAutomation() {
                         disabled={attachProjectReport}
                       >
                         <option value="">
-                          Select project
+                          Choose a project
                         </option>
                         {(attachProjectReport ? jobs : completedJobs).map(
                           (job) => (
@@ -646,7 +655,7 @@ export default function DocumentAutomation() {
                           }))
                         }
                       >
-                        <Trash2 /> Remove project
+                        <Trash2 /> Remove this project
                       </Button>
                     )}
                   </div>
@@ -663,18 +672,20 @@ export default function DocumentAutomation() {
                       }))
                     }
                   >
-                    <Plus /> Add completed project
+                    <Plus /> Add another project
                   </Button>
                 )}
               </CardContent>
             </Card>
 
-            <Card>
+            <details>
+              <summary className="cursor-pointer text-sm text-muted-foreground">More options: team planning</summary>
+            <Card className="mt-3">
               <CardHeader>
                 <CardTitle>Team planning</CardTitle>
               </CardHeader>
               <CardContent className="grid gap-4 md:grid-cols-2">
-                <Field label="No. of teams needed">
+                <Field label="Teams needed">
                   <Input
                     value={monthly.team_needed}
                     onChange={(event) =>
@@ -685,7 +696,7 @@ export default function DocumentAutomation() {
                     }
                   />
                 </Field>
-                <Field label="No. of trained teams">
+                <Field label="Trained teams">
                   <Input
                     value={monthly.trained_team}
                     onChange={(event) =>
@@ -696,7 +707,7 @@ export default function DocumentAutomation() {
                     }
                   />
                 </Field>
-                <Field label="Training needed for new vendor" wide>
+                <Field label="Training needed for new vendors" wide>
                   <Textarea
                     value={monthly.training_needed}
                     onChange={(event) =>
@@ -709,6 +720,7 @@ export default function DocumentAutomation() {
                 </Field>
               </CardContent>
             </Card>
+            </details>
             <div className="flex flex-wrap gap-3">
               <Button type="submit" className="w-fit" disabled={monthlyLoading}>
                 {monthlyLoading ? (
@@ -717,8 +729,8 @@ export default function DocumentAutomation() {
                   <FileSpreadsheet />
                 )}{" "}
                 {attachProjectReport
-                  ? "Generate and attach Project Report"
-                  : "Generate and download workbook"}
+                  ? "Create report"
+                  : "Create and download monthly file"}
               </Button>
               {generatedProjectReport && (
                 <Button asChild variant="outline">
@@ -728,7 +740,7 @@ export default function DocumentAutomation() {
                     target="_blank"
                     rel="noreferrer"
                   >
-                    <Download /> Download Project Report
+                    <Download /> Download report
                   </a>
                 </Button>
               )}

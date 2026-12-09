@@ -1,0 +1,19 @@
+# Build context is the repo root; the image only needs app/. No secrets are baked in:
+# docker-compose supplies env via env_file/environment.
+.git
+.claude
+tmp
+audit
+tests
+expo-mobile
+admin_dashboard
+partnerfrontend
+node_modules
+dist
+venv
+app/venv
+**/venv
+**/__pycache__
+**/.env
+**/.env.*
+!**/.env.example

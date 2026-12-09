@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { type Job, type BillingData, type CompletionDocumentLinks, type CompletionDocumentSlot, type InvoiceRequest, authAPI, jobAPI, checklistAPI, grnAPI } from '@/api/services';
 import { DOCUMENT_LABELS, siteReportSlot } from '@/lib/jobDocuments';
-import { useJobAction, useJobApprovalRequests, useCreateJobApprovalRequest } from '@/hooks/useJobs';
+import { useJobAction } from '@/hooks/useJobs';
 import { useJobChecklists } from '@/hooks/useChecklists';
-import { Play, Pause, CheckCircle, AlertCircle, ListChecks, FileText, CheckSquare, Square, Phone, Key, Loader2, XCircle, Receipt, Upload, Download, Trash2, Package, ShieldCheck } from 'lucide-react';
+import { Play, Pause, CheckCircle, AlertCircle, ListChecks, FileText, CheckSquare, Square, Phone, Loader2, XCircle, Receipt, Upload, Download, Trash2, Package } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -21,6 +21,16 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { toast } from "sonner"
 import { getApiErrorMessage } from "@/lib/apiError"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import CreateGRNModal from "@/components/CreateGRNModal"
 
 interface JobActionsModalProps {
@@ -28,7 +38,6 @@ interface JobActionsModalProps {
   onClose: () => void;
   onSuccess: () => void;
   initialTab?: 'actions' | 'checklists';
-  isSuperadmin?: boolean;
 }
 
 interface ChecklistItemStatus {
@@ -58,26 +67,18 @@ interface ChecklistWithStatus {
   items: ChecklistItem[];
 }
 
-type OTPFlow = 'none' | 'start' | 'finish';
-
 // A note typed by a supervisor is stored in the IP's note field but stays attributed,
 // so the checklist and its PDF never read as though the IP filed it.
 const supervisorTag = (name: string) => `— added by ${name} (supervisor)`;
 const stripSupervisorTag = (comment: string) =>
   comment.replace(/\s*— added by .*\(supervisor\)$/, '').trim();
 
-const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSuccess, initialTab = 'actions', isSuperadmin = false }) => {
+const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSuccess, initialTab = 'actions' }) => {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [notes, setNotes] = useState('');
+  // One confirmation for everything here that cannot be undone.
+  const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; run: () => void } | null>(null);
   const [error, setError] = useState('');
-  const [approvalReason, setApprovalReason] = useState('');
-  const [approvalFormOpen, setApprovalFormOpen] = useState(false);
-
-  // OTP flow state
-  const [otpFlow, setOtpFlow] = useState<OTPFlow>('none');
-  const [otp, setOtp] = useState('');
-  const [otpLoading, setOtpLoading] = useState(false);
-  const [otpSent, setOtpSent] = useState(false);
   const [adminComments, setAdminComments] = useState<Record<number, string>>({});
   const [itemActionLoading, setItemActionLoading] = useState<Record<number, 'approve' | 'reject'>>({});
   const [itemUploadLoading, setItemUploadLoading] = useState<Record<number, boolean>>({});
@@ -107,8 +108,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
   const checklists = (checklistsData as unknown as ChecklistWithStatus[]) || [];
 
   const { mutateAsync: performAction, isPending: isActionLoading } = useJobAction();
-  const { data: approvalRequests = [] } = useJobApprovalRequests(job.customer_phone ? job.id : undefined);
-  const { mutateAsync: requestApproval, isPending: approvalSubmitting } = useCreateJobApprovalRequest();
 
   // Receiving material is the grn job's own work, so that is the job the Site GRN gates.
   const isGrnJob = job.type === 'grn';
@@ -132,6 +131,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
     queryFn: () => authAPI.getCurrentUser(),
     staleTime: 1000 * 60 * 5,
   });
+  const isManager = Boolean(currentUser?.is_superadmin || currentUser?.is_dev || currentUser?.is_city_ops);
   const supervisorName = currentUser?.name || currentUser?.email || 'supervisor';
 
   useEffect(() => {
@@ -158,7 +158,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
       .finally(() => setBillingLoading(false));
   }, [activeTab, job.id, isExternalIP]);
 
-  // Handle legacy start/pause/finish without OTP (for jobs without customer phone)
   const completionDocumentsSelected = siteReportSlotForJob
     ? !!(siteReportDocument || job.site_report_document_link)
     : !!(handoverDocument || job.handover_document_link)
@@ -212,181 +211,25 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
     }
   };
 
-  const handleAction = async (action: 'start' | 'pause' | 'finish') => {
+  const handleAction = (action: 'start' | 'pause' | 'finish') => {
+    if (action === 'finish') {
+      setConfirm({ title: 'Mark this job as done?', text: 'The job will show as Done and the installer can no longer check in.', action: 'Mark as done', run: () => void runAction(action) });
+    } else if (action === 'pause') {
+      setConfirm({ title: 'Pause this job?', text: 'Work stops until you resume it.', action: 'Pause job', run: () => void runAction(action) });
+    } else {
+      void runAction(action);
+    }
+  };
+
+  const runAction = async (action: 'start' | 'pause' | 'finish') => {
     setError('');
     try {
       const documents = action === 'finish' ? await uploadCompletionDocuments() : undefined;
       await performAction({ id: job.id!, action, notes, documents });
       onSuccess();
     } catch (err: unknown) {
-      // The backend signals the OTP flow in response.data.detail — an AxiosError's
-      // .message is only "Request failed with status code 400", so read the detail.
-      const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-      if (typeof detail === 'string' && detail.includes('OTP verification')) {
-        if (action === 'start') {
-          handleRequestStartOTP();
-        } else if (action === 'finish') {
-          handleRequestEndOTP();
-        }
-        return;
-      }
-      setError(getApiErrorMessage(err, 'Action failed'));
+      setError(getApiErrorMessage(err, 'That did not work. Check your internet connection and try again.'));
     }
-  };
-
-  // Request start OTP
-  const handleRequestStartOTP = async () => {
-    if (!job.id) return;
-    setOtpLoading(true);
-    setError('');
-    try {
-      const result = await jobAPI.requestStartOTP(job.id);
-      if (result.success) {
-        setOtpFlow('start');
-        setOtpSent(true);
-        toast.success(result.message || 'OTP request accepted');
-      } else {
-        setError(result.message || 'Failed to send OTP');
-      }
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Failed to send OTP'));
-    } finally {
-      setOtpLoading(false);
-    }
-  };
-
-  // Request end OTP
-  const handleRequestEndOTP = async () => {
-    if (!job.id) return;
-    if (!completionDocumentsSelected) {
-      setError('Upload Handover, then upload or generate the Level 2 NCR and Project Report before completing the job.');
-      return;
-    }
-    if (isGrnJob && grnLoading) {
-      setError('Wait for the Site GRN check to finish before completing the job.');
-      return;
-    }
-    if (isGrnJob && grnError) {
-      setError('Could not verify the Site GRN. Retry the GRN check before completing the job.');
-      return;
-    }
-    if (isGrnJob && !hasSubmittedGrn) {
-      setError('Submit the linked Site GRN before completing this GRN job.');
-      return;
-    }
-    setOtpLoading(true);
-    setError('');
-    try {
-      const result = await jobAPI.requestEndOTP(job.id);
-      if (result.success) {
-        setOtpFlow('finish');
-        setOtpSent(true);
-        toast.success(result.message || 'OTP request accepted');
-      } else {
-        setError(result.message || 'Failed to send OTP');
-      }
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Failed to send OTP'));
-    } finally {
-      setOtpLoading(false);
-    }
-  };
-
-  // Verify OTP and perform action
-  const handleVerifyOTP = async () => {
-    if (!job.id || !otp.trim()) return;
-    setOtpLoading(true);
-    setError('');
-    try {
-      if (otpFlow === 'start') {
-        await jobAPI.verifyStartOTP(job.id, otp.trim(), notes);
-        toast.success('Job started successfully');
-      } else if (otpFlow === 'finish') {
-        const documents = await uploadCompletionDocuments();
-        await jobAPI.verifyEndOTP(job.id, otp.trim(), notes, documents);
-        toast.success('Job completed successfully');
-      }
-      onSuccess();
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Invalid or expired OTP'));
-    } finally {
-      setOtpLoading(false);
-    }
-  };
-
-  // Superadmin approval — the fallback when the customer can't supply an OTP.
-  const handleRequestApproval = async (action: 'start' | 'finish') => {
-    if (!job.id || !approvalReason.trim()) return;
-    setError('');
-    try {
-      const documents = action === 'finish' ? await uploadCompletionDocuments() : undefined;
-      await requestApproval({ id: job.id, action, reason: approvalReason.trim(), documents });
-      setApprovalReason('');
-      setApprovalFormOpen(false);
-      onSuccess();
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Failed to request approval'));
-    }
-  };
-
-  const renderApprovalFallback = (action: 'start' | 'finish', blocked = false) => {
-    if (!requiresOTP) return null;
-
-    const pending = approvalRequests.find((request) => request.action === action && request.status === 'pending');
-    if (pending) {
-      return (
-        <div className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
-          <p className="flex items-center gap-1.5 font-medium">
-            <ShieldCheck size={14} /> Awaiting superadmin approval
-          </p>
-          <p className="mt-1 text-xs">{pending.reason}</p>
-        </div>
-      );
-    }
-
-    if (!approvalFormOpen) {
-      return (
-        <Button variant="ghost" size="sm" className="w-full text-muted-foreground" onClick={() => setApprovalFormOpen(true)}>
-          <ShieldCheck size={14} className="mr-2" />
-          {isSuperadmin
-            ? `${action === 'start' ? 'Start' : 'Complete'} without customer OTP`
-            : 'Customer unreachable? Request superadmin approval'}
-        </Button>
-      );
-    }
-
-    return (
-      <div className="space-y-2 rounded-md border p-3">
-        <label htmlFor="approval-reason" className="text-sm font-medium">
-          Why can't the customer verify by OTP? <span className="text-destructive">*</span>
-        </label>
-        <Textarea
-          id="approval-reason"
-          value={approvalReason}
-          onChange={(e) => setApprovalReason(e.target.value)}
-          placeholder="e.g. customer phone unreachable, site handed to facilities team"
-        />
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            onClick={() => handleRequestApproval(action)}
-            disabled={!approvalReason.trim() || blocked || approvalSubmitting || completionUploadLoading}
-          >
-            {approvalSubmitting || completionUploadLoading ? <Loader2 className="animate-spin" size={14} /> : (isSuperadmin ? 'Confirm' : 'Send for approval')}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => { setApprovalFormOpen(false); setApprovalReason(''); }}>
-            Cancel
-          </Button>
-        </div>
-      </div>
-    );
-  };
-
-  const resetOTPFlow = () => {
-    setOtpFlow('none');
-    setOtp('');
-    setOtpSent(false);
-    setError('');
   };
 
   const handleReviewAction = async (item: ChecklistItem, action: 'approve' | 'reject') => {
@@ -523,7 +366,14 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
     }
   };
 
-  const handleRemoveDocument = async (item: ChecklistItem) => {
+  const handleRemoveDocument = (item: ChecklistItem) => setConfirm({
+    title: 'Remove this document?',
+    text: 'The installer will need to upload it again.',
+    action: 'Remove document',
+    run: () => void removeDocument(item),
+  });
+
+  const removeDocument = async (item: ChecklistItem) => {
     if (!job.id) return;
 
     setItemUploadLoading((prev) => ({ ...prev, [item.id]: true }));
@@ -539,7 +389,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
       await refetchChecklists();
       toast.success('Document removed');
     } catch (err: unknown) {
-      toast.error(getApiErrorMessage(err, 'Failed to remove document'));
+      toast.error(getApiErrorMessage(err, 'The document was not removed. Try again.'));
     } finally {
       setItemUploadLoading((prev) => {
         const next = { ...prev };
@@ -585,17 +435,15 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
     };
   };
 
-  const requiresOTP = !!job.customer_phone;
-
   return (
     <Dialog open={true} onOpenChange={onClose}>
       <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="shrink-0 border-b p-4 sm:p-6">
           <DialogTitle className="flex justify-between items-center">
-            <span>Job Management</span>
+            <span>Manage job</span>
           </DialogTitle>
           <DialogDescription>
-            Start, pause or complete {job.name}, and manage its checklists and documents.
+            Start, pause or mark {job.name} as done, and manage its checklists and documents.
           </DialogDescription>
         </DialogHeader>
 
@@ -612,11 +460,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               <Badge variant={job.status === 'completed' ? 'default' : 'secondary'}>
                 {job.status?.replace('_', ' ').toUpperCase()}
               </Badge>
-              {requiresOTP && (
-                <Badge variant="outline" className="text-xs">
-                  <Key size={10} className="mr-1" /> OTP Required
-                </Badge>
-              )}
             </div>
           </div>
 
@@ -627,7 +470,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                   <Play size={16} /> <span>Actions</span>
                 </TabsTrigger>
                 <TabsTrigger value="checklists" className="flex items-center gap-2">
-                  <ListChecks size={16} /> <span className="hidden sm:inline">Checklists & Status</span><span className="sm:hidden">Checklists</span>
+                  <ListChecks size={16} /> <span className="hidden sm:inline">Checklists and status</span><span className="sm:hidden">Checklists</span>
                 </TabsTrigger>
               </TabsList>
             </div>
@@ -644,10 +487,10 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                 <div className="rounded-lg border bg-muted/30 p-4 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="flex items-center gap-1.5 font-medium">
-                      <Package size={14} /> Site GRN
+                      <Package size={14} /> Materials received
                     </p>
                     <Button size="sm" variant="outline" onClick={() => setCreateGrnOpen(true)}>
-                      <Package size={14} className="mr-1" /> Create &amp; assign GRN
+                      <Package size={14} className="mr-1" /> Add materials received
                     </Button>
                   </div>
                   <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
@@ -663,12 +506,12 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                     </dd>
                   </dl>
                   {grnLoading ? (
-                    <p className="mt-2 text-xs text-muted-foreground">Loading linked GRNs…</p>
+                    <p className="mt-2 text-xs text-muted-foreground">Loading materials received…</p>
                   ) : grnError ? (
-                    <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchGrns()}>Retry GRN check</Button>
+                    <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchGrns()}>Try again</Button>
                   ) : jobGrns.length === 0 ? (
                     <p className="mt-2 text-xs text-muted-foreground">
-                      No GRN linked yet. Create one from the delivery order / SO number
+                      Nothing received yet. Add materials received from the delivery order or sales order number
                       {job.sales_order ? ` (${job.sales_order})` : ''} and assign the receiver.
                     </p>
                   ) : (
@@ -686,48 +529,8 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                 </div>
               )}
 
-              {/* OTP Input Section */}
-              {otpSent && otpFlow !== 'none' && (
-                <div className="bg-info/10 border border-info/30 rounded-lg p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-info">
-                    <Key size={16} />
-                    <span className="font-medium">
-                      OTP sent to customer ({job.customer_phone})
-                    </span>
-                  </div>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Input
-                      type="text"
-                      placeholder="Enter 6-digit OTP"
-                      value={otp}
-                      onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      className="flex-1"
-                      maxLength={6}
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      aria-label="Enter 6-digit OTP"
-                    />
-                    <Button
-                      onClick={handleVerifyOTP}
-                      disabled={otpLoading || completionUploadLoading || otp.length < 4 || (otpFlow === 'finish' && !canCompleteJob)}
-                      className="bg-info hover:bg-info/90"
-                    >
-                      {otpLoading ? <Loader2 className="animate-spin" size={16} /> : 'Verify'}
-                    </Button>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={resetOTPFlow}
-                    className="text-muted-foreground"
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              )}
-
               {/* Notes Section */}
-              {!otpSent && (
+              {(
                 <div className="space-y-2">
                   <label htmlFor="action-notes" className="text-sm font-medium text-muted-foreground">Notes (Optional)</label>
                   <Textarea
@@ -741,7 +544,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               )}
 
               {/* Action Buttons */}
-              {!otpSent && (
+              {(
                 <div className="space-y-3 pt-2">
                   {job.status === 'in_progress' && (
                     <div className="space-y-3 rounded-lg border bg-muted/30 p-4">
@@ -831,17 +634,17 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                       {isGrnJob && (
                         <div className="rounded-md border p-3 text-sm">
                           <p className="flex items-center gap-1.5 font-medium">
-                            <Package size={14} /> Site GRN <span className="text-destructive">*</span>
+                            <Package size={14} /> Materials received <span className="text-destructive">*</span>
                           </p>
                         {grnLoading ? (
-                          <p className="mt-1 text-xs text-muted-foreground">Checking the linked GRN…</p>
+                          <p className="mt-1 text-xs text-muted-foreground">Checking materials received…</p>
                         ) : grnError ? (
-                          <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchGrns()}>Retry GRN check</Button>
+                          <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchGrns()}>Try again</Button>
                         ) : hasSubmittedGrn ? (
-                            <p className="mt-1 text-xs text-success">Submitted GRN linked to this job — requirement met.</p>
+                            <p className="mt-1 text-xs text-success">Materials received have been submitted for this job.</p>
                           ) : (
                             <p className="mt-1 text-xs text-destructive">
-                              No submitted GRN linked to this job yet. Submit the linked GRN before completing this job.
+                              Materials received have not been submitted yet. Submit them before marking this job as done.
                             </p>
                           )}
                         </div>
@@ -851,20 +654,18 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                   {(job.status === 'created' || job.status === 'paused') && (
                     <>
                     <Button
-                      onClick={() => requiresOTP ? handleRequestStartOTP() : handleAction('start')}
-                      disabled={isActionLoading || otpLoading}
+                      onClick={() => handleAction('start')}
+                      disabled={isActionLoading}
                       className="w-full bg-info hover:bg-info/90"
                       size="lg"
                     >
-                      {otpLoading ? (
+                      {isActionLoading ? (
                         <Loader2 className="animate-spin mr-2" size={20} />
                       ) : (
                         <Play size={20} className="mr-2" />
                       )}
-                      {job.status === 'paused' ? 'Resume Job' : 'Start Job'}
-                      {requiresOTP && <span className="ml-2 text-xs opacity-75">(OTP)</span>}
+                      {job.status === 'paused' ? 'Resume job' : 'Start job'}
                     </Button>
-                    {renderApprovalFallback('start')}
                     </>
                   )}
 
@@ -872,29 +673,27 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                     <>
                       <Button
                         onClick={() => handleAction('pause')}
-                        disabled={isActionLoading || otpLoading}
+                        disabled={isActionLoading}
                         variant="outline"
                         className="w-full border-warning/30 text-warning hover:bg-warning/10"
                         size="lg"
                       >
                         <Pause size={20} className="mr-2" />
-                        Pause Job
+                        Pause job
                       </Button>
                       <Button
-                        onClick={() => requiresOTP ? handleRequestEndOTP() : handleAction('finish')}
-                        disabled={isActionLoading || otpLoading || completionUploadLoading || !canCompleteJob}
+                        onClick={() => handleAction('finish')}
+                        disabled={isActionLoading || completionUploadLoading || !canCompleteJob}
                         className="w-full bg-success hover:bg-success/90"
                         size="lg"
                       >
-                        {otpLoading ? (
+                        {isActionLoading || completionUploadLoading ? (
                           <Loader2 className="animate-spin mr-2" size={20} />
                         ) : (
                           <CheckCircle size={20} className="mr-2" />
                         )}
-                        Complete Job
-                        {requiresOTP && <span className="ml-2 text-xs opacity-75">(OTP)</span>}
+                        Mark as done
                       </Button>
-                      {renderApprovalFallback('finish', !canCompleteJob)}
                     </>
                   )}
                 </div>
@@ -1026,7 +825,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
 
                                   {item.status?.comment && (
                                     <div className="text-xs text-foreground/70 bg-warning/10 p-2 rounded border border-warning/30">
-                                      <span className="font-medium text-warning">IP Note:</span> {item.status.comment}
+                                      <span className="font-medium text-warning">Installer note:</span> {item.status.comment}
                                     </div>
                                   )}
                                   {item.status?.document_link && (
@@ -1042,7 +841,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                     </div>
                                   )}
 
-                                  {/* Site note — the IP's note field, fillable by the supervisor on site */}
+                                  {/* Site note — the installer's note field, fillable by the supervisor on site */}
                                   <div className="rounded-lg border bg-muted/30 p-4 space-y-2">
                                     <label
                                       htmlFor={`site-note-${item.id}`}
@@ -1113,6 +912,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                           variant="ghost"
                                           size="sm"
                                           onClick={() => handleRemoveDocument(item)}
+                                          aria-label="Remove document"
                                           disabled={itemUploadLoading[item.id] || false}
                                           className="h-8 w-8 p-0"
                                         >
@@ -1140,7 +940,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                               [item.id]: event.target.value,
                                             }))
                                           }
-                                          placeholder="Tell the IP what to fix before resubmitting."
+                                          placeholder="Tell the installer what to fix before resubmitting."
                                           className="min-h-[84px]"
                                         />
                                       </div>
@@ -1193,6 +993,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                     billingData={billingData}
                     billingLoading={billingLoading}
                     billingError={billingError}
+                    isManager={isManager}
                     onBillingUpdate={(data) => setBillingData(data)}
                   />
                 )}
@@ -1201,6 +1002,18 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
           </Tabs>
         </div>
       </DialogContent>
+      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirm?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{confirm?.text}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Go back</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { confirm?.run(); setConfirm(null); }}>{confirm?.action}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {createGrnOpen && (
         <CreateGRNModal
           open
@@ -1221,8 +1034,9 @@ const BillingSection: React.FC<{
   billingData: BillingData | null;
   billingLoading: boolean;
   billingError: string;
+  isManager: boolean;
   onBillingUpdate: (data: BillingData) => void;
-}> = ({ job, billingData, billingLoading, billingError, onBillingUpdate }) => {
+}> = ({ job, billingData, billingLoading, billingError, isManager, onBillingUpdate }) => {
   const [actionLoading, setActionLoading] = useState<'request' | 'additional' | 'approve' | 'reject' | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [showRejectInput, setShowRejectInput] = useState(false);
@@ -1245,7 +1059,7 @@ const BillingSection: React.FC<{
     try {
       await jobAPI.requestInvoice(job.id);
       await refreshBilling();
-      toast.success('Invoice request sent to admins');
+      toast.success('Invoice request sent');
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, 'Failed to send invoice request'));
     } finally {
@@ -1259,7 +1073,7 @@ const BillingSection: React.FC<{
     try {
       await jobAPI.approveInvoice(job.id);
       await refreshBilling();
-      toast.success('Invoice approved');
+      toast.success('Approved');
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, 'Failed to approve'));
     } finally {
@@ -1300,7 +1114,7 @@ const BillingSection: React.FC<{
       await refreshBilling();
       setShowRejectInput(false);
       setRejectReason('');
-      toast.success('Invoice request rejected');
+      toast.success('Rejected');
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, 'Failed to reject'));
     } finally {
@@ -1346,7 +1160,7 @@ const BillingSection: React.FC<{
           <Receipt size={28} className="mx-auto mb-2 text-muted-foreground" />
           <p className="text-sm font-medium text-muted-foreground mb-1">No invoice requested yet</p>
           <p className="text-xs text-muted-foreground mb-4">
-            Send a request to the assigned admin and superadmin for approval.
+            Send a request to the assigned supervisor and a manager for approval.
           </p>
           <Button
             size="sm"
@@ -1374,7 +1188,9 @@ const BillingSection: React.FC<{
             </div>
           </div>
 
-          {showRejectInput ? (
+          {!isManager ? (
+            <p className="text-sm text-muted-foreground">Only a manager can approve payouts.</p>
+          ) : showRejectInput ? (
             <div className="space-y-2">
               <Textarea
                 value={rejectReason}
@@ -1390,7 +1206,7 @@ const BillingSection: React.FC<{
                   disabled={actionLoading === 'reject'}
                 >
                   {actionLoading === 'reject' ? <Loader2 className="animate-spin mr-1 h-3 w-3" /> : null}
-                  Confirm Reject
+                  Reject
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => { setShowRejectInput(false); setRejectReason(''); }}>
                   Cancel
@@ -1406,7 +1222,7 @@ const BillingSection: React.FC<{
                 disabled={!!actionLoading}
               >
                 {actionLoading === 'approve' ? <Loader2 className="animate-spin mr-1 h-3 w-3" /> : <CheckCircle className="mr-1 h-3 w-3" />}
-                Approve Invoice
+                Approve
               </Button>
               <Button
                 size="sm"

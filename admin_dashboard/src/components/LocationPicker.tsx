@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Circle, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -207,9 +207,9 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
     };
   }, [query]);
 
-  const placePin = (lat: number, lng: number) => {
+  const placePin = useCallback((lat: number, lng: number) => {
     onChange({ latitude: lat, longitude: lng, geofenceRadius: radius });
-  };
+  }, [onChange, radius]);
 
   // Supervisors already have the site open in the Maps app, so the share link is the
   // fastest route to a pin. Short links resolve on the backend — CORS hides the
@@ -272,8 +272,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
         }
       },
     }),
-    // placePin closes over radius; recreate when radius changes
-    [radius],
+    [placePin],
   );
 
   return (

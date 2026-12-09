@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { View, ActivityIndicator, TextInput } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
-import { Card, Notice } from '../common/Primitives';
+import { Notice } from '../common/Primitives';
 import { dashboardApi } from '../../api/dashboardApi';
 import { useToast } from '../../hooks/useToast';
 import { useTheme } from '../../hooks/useTheme';
@@ -99,7 +99,7 @@ const BillingSection = ({ job }) => {
   const status = invoiceRequest?.status;
 
   return (
-    <Card className="mt-6 bg-surface">
+    <View className="border-t border-border pt-4">
       <View className="flex-row items-center gap-2 mb-4">
         <Ionicons name="receipt-outline" size={18} color={colors.primary} />
         <Text className="text-base font-extrabold text-foreground">Billing</Text>
@@ -112,7 +112,7 @@ const BillingSection = ({ job }) => {
       {!loading && billingError && !billing ? (
         <View className="gap-2">
           <Notice tone="danger" title="Billing unavailable" message={billingError} />
-          <Button variant="outline" onPress={fetchBilling}><Text>Retry</Text></Button>
+          <Button variant="outline" onPress={fetchBilling}><Text>Try again</Text></Button>
         </View>
       ) : null}
 
@@ -127,9 +127,10 @@ const BillingSection = ({ job }) => {
             onPress={handleRequest}
             disabled={requesting}
             loading={requesting}
+            size="lg"
             className="w-full"
           >
-            <Text className="text-sm font-bold text-primary-foreground">Request Invoice</Text>
+            <Text className="text-sm font-bold text-primary-foreground">Request invoice</Text>
           </Button>
         </View>
       )}
@@ -165,7 +166,7 @@ const BillingSection = ({ job }) => {
           >
             <Ionicons name="download-outline" size={16} color={colors.primary} />
             <Text className="text-sm font-bold text-foreground">
-              Download Bill XLSX
+              Download bill
             </Text>
           </Button>
         </View>
@@ -187,7 +188,7 @@ const BillingSection = ({ job }) => {
           ) : (
             <View className="gap-3">
               {formError ? <Notice tone="danger" title="Invoice request not submitted" message={formError} /> : null}
-              <Text className="text-xs font-bold text-muted-foreground">COMPLETION PERCENTAGE (OPTIONAL)</Text>
+              <Text className="text-sm text-muted-foreground">Completion percentage (optional)</Text>
               <TextInput
                 value={completionPercentage}
                 onChangeText={setCompletionPercentage}
@@ -198,7 +199,7 @@ const BillingSection = ({ job }) => {
                 className="h-11 rounded-xl border border-border bg-background px-3 text-sm text-foreground"
               />
               {fieldErrors.completion_percentage ? <Text className="text-xs text-destructive">{fieldErrors.completion_percentage}</Text> : null}
-              <Text className="text-xs font-bold text-muted-foreground">NOTES (OPTIONAL)</Text>
+              <Text className="text-sm text-muted-foreground">Notes (optional)</Text>
               <TextInput
                 value={invoiceNotes}
                 onChangeText={setInvoiceNotes}
@@ -241,7 +242,7 @@ const BillingSection = ({ job }) => {
             ))}
         </View>
       )}
-    </Card>
+    </View>
   );
 };
 

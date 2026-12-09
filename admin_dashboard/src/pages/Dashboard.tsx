@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { useJobs } from '@/hooks/useJobs';
+import { useJobs, usePendingApprovalJobs } from '@/hooks/useJobs';
 import { useIPUsers } from '@/hooks/useIPUsers';
+import { useAttendance } from '@/hooks/useAttendance';
 import { authAPI, type Job } from '@/api/services';
-import { useIPPerformance, useJobStages, usePayoutReport } from '@/hooks/useAnalytics';
-import { Activity, ArrowRight, Briefcase, CheckCircle2, IndianRupee, Users } from 'lucide-react';
+import { useIPPerformance, usePayoutReport } from '@/hooks/useAnalytics';
+import { Activity, Briefcase, CheckCircle2, ChevronDown, IndianRupee, Plus, Users } from 'lucide-react';
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,18 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { PageHeader } from "@/components/PageHeader";
 import { StatCard } from "@/components/StatCard";
-import { StatusBadge, type Status } from "@/components/StatusBadge";
-import { JOB_STATUS, jobStatusMeta } from "@/lib/jobStatus";
-
-const JOB_STATUS_ORDER = ['created', 'pending_approval', 'in_progress', 'paused', 'completed', 'creation_rejected'] as const;
-
-const TONE_BAR: Record<Status, string> = {
-  neutral: 'bg-muted-foreground',
-  warning: 'bg-warning',
-  info: 'bg-info',
-  success: 'bg-success',
-  danger: 'bg-destructive',
-};
+import { StatusBadge } from "@/components/StatusBadge";
 
 const PERIODS = [
   { value: 'week', label: 'Week' },
@@ -40,13 +30,27 @@ const formatCurrency = (value?: number) => new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 0,
 }).format(value || 0);
 
-const formatShortDate = (value?: string | null) =>
-  value ? new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—';
-
 // Table cards carry their own header row, so they drop the Card's default padding and gap.
 const TABLE_CARD = 'gap-0 overflow-hidden py-0 shadow-none sm:gap-0 sm:py-0';
 
+const isoDay = (offsetDays = 0) =>
+  new Date(Date.now() + offsetDays * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+// Why a job needs a look today, or null when it is on track. Dates are YYYY-MM-DD, so string compare orders them.
+const lateReason = (job: Job, today: string) => {
+  if (job.status === 'completed' || job.status === 'creation_rejected') return null;
+  if (job.delivery_date && job.delivery_date < today) return 'Past its delivery date';
+  if (job.status === 'created' && job.start_date && job.start_date < today) return 'Start date has passed and work has not started';
+  return null;
+};
+
+const installerName = (job: Job) =>
+  job.assigned_ip
+    ? `${job.assigned_ip.first_name ?? ''} ${job.assigned_ip.last_name ?? ''}`.trim() || job.assigned_ip.phone_number || ''
+    : '';
+
 const Dashboard: React.FC = () => {
+  const today = isoDay();
   const jobsQuery = useJobs();
   const ipsQuery = useIPUsers();
   const { data: jobsData, isLoading: jobsLoading } = jobsQuery;
@@ -59,74 +63,55 @@ const Dashboard: React.FC = () => {
   const isSuperadmin = Boolean((currentUser?.is_superadmin || currentUser?.is_dev || currentUser?.is_city_ops));
   const [payoutPeriod, setPayoutPeriod] = useState<Period>('month');
   const payoutQuery = usePayoutReport({ period: payoutPeriod }, isSuperadmin);
-  const stagesQuery = useJobStages(isSuperadmin);
   const performanceQuery = useIPPerformance(isSuperadmin);
+  const pendingJobsQuery = usePendingApprovalJobs(isSuperadmin);
+  // limit 1: only the missing_reports list is used, not the records.
+  const attendanceQuery = useAttendance({ date_from: isoDay(-7), date_to: today, limit: 1 });
   const { data: payout, isLoading: payoutLoading } = payoutQuery;
-  const { data: jobStages = [], isLoading: stagesLoading } = stagesQuery;
   const { data: ipPerformance = [], isLoading: performanceLoading } = performanceQuery;
   const failedQueries = [
     { label: 'Jobs', query: jobsQuery },
-    { label: 'Personnel', query: ipsQuery },
+    { label: 'Installers', query: ipsQuery },
+    { label: 'Missing visit reports', query: attendanceQuery },
     ...(isSuperadmin ? [
-      { label: 'Job totals', query: stagesQuery },
+      { label: 'Jobs waiting for approval', query: pendingJobsQuery },
       { label: 'Payouts', query: payoutQuery },
-      { label: 'Personnel performance', query: performanceQuery },
+      { label: 'Installer performance', query: performanceQuery },
     ] : []),
   ].filter(({ query }) => query.isError);
   const jobsMissing = jobsQuery.isError && !jobsData;
   const ipsMissing = ipsQuery.isError && !ipsData;
 
-  const stats = useMemo(() => {
-    const jobs = Array.isArray(jobsData) ? jobsData : [];
-    const ips = Array.isArray(ipsData) ? ipsData : [];
-    return {
-      totalJobs: jobs.length,
-      activeJobs: jobs.filter((job) => job.status === 'in_progress').length,
-      completedJobs: jobs.filter((job) => job.status === 'completed').length,
-      totalIPs: ips.length,
-      pendingIPs: ips.filter((ip) => !ip.is_id_verified).length,
-      availableIPs: ips.filter((ip) => !ip.is_assigned).length,
-    };
-  }, [jobsData, ipsData]);
+  const jobs = useMemo(() => (Array.isArray(jobsData) ? jobsData : []), [jobsData]);
+  const ips = useMemo(() => (Array.isArray(ipsData) ? ipsData : []), [ipsData]);
+  const lateJobs = useMemo(
+    () => jobs.flatMap((job) => { const reason = lateReason(job, today); return reason ? [{ job, reason }] : []; }),
+    [jobs, today],
+  );
+  const inProgress = useMemo(() => jobs.filter((job) => job.status === 'in_progress'), [jobs]);
+  const approvalCount = isSuperadmin ? pendingJobsQuery.data?.length : undefined;
+  const missingReports = attendanceQuery.data?.missing_reports?.length;
+  const unverifiedInstallers = ipsMissing ? undefined : ips.filter((ip) => !ip.is_id_verified).length;
 
-  const statusCounts = useMemo<Record<string, number>>(() => (
-    isSuperadmin && jobStages.length > 0
-      ? Object.fromEntries(jobStages.map((stage) => [stage.status, stage.count]))
-      : (Array.isArray(jobsData) ? jobsData : []).reduce<Record<string, number>>((result, job) => {
-          const key = job.status || 'created';
-          result[key] = (result[key] || 0) + 1;
-          return result;
-        }, {})
-  ), [isSuperadmin, jobStages, jobsData]);
-
-  const statusBars = useMemo(() => {
-    const rows = JOB_STATUS_ORDER
-      .map((status) => ({ status, ...JOB_STATUS[status], count: statusCounts[status] || 0 }))
-      .filter((row) => row.count > 0);
-    const max = Math.max(1, ...rows.map((row) => row.count));
-    return rows.map((row) => ({ ...row, width: `${Math.max(2, Math.round((row.count / max) * 100))}%` }));
-  }, [statusCounts]);
-
-  const recentJobs = useMemo(() => {
-    const jobs = (jobsData as Job[]) || [];
-    return [...jobs]
-      .sort((a, b) => {
-        if (a.id && b.id) return b.id - a.id;
-        return new Date(b.delivery_date ?? 0).getTime() - new Date(a.delivery_date ?? 0).getTime();
-      })
-      .slice(0, 6);
-  }, [jobsData]);
+  // Only things that need someone are listed; an empty list is the good news.
+  const attention = [
+    { count: approvalCount, text: (n: number) => `${n} new job${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/jobs#job-approvals', action: (n: number) => `Review ${n} job${n === 1 ? '' : 's'}` },
+    { count: missingReports, text: (n: number) => `${n} visit report${n === 1 ? ' is' : 's are'} missing from the last 7 days`, to: '/dashboard/attendance?filter=report_missing', action: (n: number) => `See ${n} missing report${n === 1 ? '' : 's'}` },
+    { count: unverifiedInstallers, text: (n: number) => `${n} installer${n === 1 ? ' needs' : 's need'} an ID check`, to: '/dashboard/workers', action: (n: number) => `Check ${n} installer ID${n === 1 ? '' : 's'}` },
+  ].filter((item) => item.count);
+  const attentionLoading = jobsLoading || ipsLoading || attendanceQuery.isLoading
+    || (isSuperadmin && pendingJobsQuery.isLoading);
+  const allClear = !attentionLoading && attention.length === 0 && lateJobs.length === 0 && failedQueries.length === 0;
 
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-6 lg:gap-7">
       <PageHeader
-        title="Dashboard"
-        description="Operations overview"
+        title="Today"
+        description={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
         actions={
           <nav aria-label="Common tasks" className="flex flex-wrap gap-2">
-            <Button asChild variant="outline"><Link to="/dashboard/roster">View roster</Link></Button>
-            <Button asChild variant="outline"><Link to="/dashboard/attendance">Mark attendance</Link></Button>
-            <Button asChild><Link to="/dashboard/jobs">Manage jobs<ArrowRight className="size-4" /></Link></Button>
+            <Button asChild variant="outline"><Link to="/dashboard/attendance">Check attendance</Link></Button>
+            <Button asChild><Link to="/dashboard/jobs?new=1"><Plus className="size-4" />New job</Link></Button>
           </nav>
         }
       />
@@ -135,105 +120,99 @@ const Dashboard: React.FC = () => {
         <Card className="border-destructive/30 bg-destructive/5 py-0 shadow-none sm:py-0">
           <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <p role="alert" className="text-sm">
-              <span className="font-semibold">Could not update: {failedQueries.map(({ label }) => label).join(', ')}.</span>{' '}
-              Available data is still shown and may be out of date.
+              <span className="font-semibold">Could not load: {failedQueries.map(({ label }) => label).join(', ')}.</span>{' '}
+              Everything else below is still correct. Check your internet connection, then press Try again.
             </p>
             <Button variant="outline" size="sm" disabled={failedQueries.some(({ query }) => query.isFetching)} onClick={() => { failedQueries.forEach(({ query }) => void query.refetch()); }}>Try again</Button>
           </CardContent>
         </Card>
       )}
 
-      <section aria-label="Key figures" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          title="Jobs in overview"
-          value={jobsMissing ? 'Unavailable' : stats.totalJobs}
-          description="Up to 100 recent jobs"
-          icon={<Briefcase />}
-          loading={jobsLoading}
-        />
-        <StatCard
-          title="In progress"
-          value={jobsMissing ? 'Unavailable' : stats.activeJobs}
-          description="Work happening on site"
-          icon={<Activity />}
-          loading={jobsLoading}
-        />
-        <StatCard
-          title="Completed"
-          value={jobsMissing ? 'Unavailable' : stats.completedJobs}
-          description={stats.totalJobs ? `${Math.round((stats.completedJobs / stats.totalJobs) * 100)}% of jobs in overview` : 'No jobs loaded'}
-          icon={<CheckCircle2 />}
-          loading={jobsLoading}
-        />
-        <StatCard
-          title="IP personnel"
-          value={ipsMissing ? 'Unavailable' : stats.totalIPs}
-          description={ipsMissing ? 'Try again to load personnel' : `${stats.availableIPs} available`}
-          icon={<Users />}
-          loading={ipsLoading}
-        />
+      <Card className="shadow-none">
+        <CardContent className="space-y-3">
+          <h2 className="text-xl font-semibold tracking-tight">Needs your attention</h2>
+          {attentionLoading ? (
+            <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+          ) : allClear ? (
+            <p className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
+              <CheckCircle2 className="size-5 text-success" />Nothing needs your attention right now.
+            </p>
+          ) : (
+            <ul className="divide-y">
+              {attention.map((item) => (
+                <li key={item.to} className="flex flex-wrap items-center gap-3 py-3">
+                  <p className="min-w-0 flex-1 text-sm">{item.text(item.count!)}</p>
+                  <Button asChild size="sm"><Link to={item.to}>{item.action(item.count!)}</Link></Button>
+                </li>
+              ))}
+              {lateJobs.slice(0, 5).map(({ job, reason }) => (
+                <li key={job.id} className="flex flex-wrap items-center gap-3 py-3">
+                  <p className="min-w-0 flex-1 text-sm">
+                    <span className="font-medium">{job.name || job.customer_name || `Job #${job.id}`}</span>
+                    <span className="text-muted-foreground"> · {reason}</span>
+                  </p>
+                  <Button asChild size="sm" variant="outline"><Link to={`/dashboard/jobs/${job.id}`}>Open job</Link></Button>
+                </li>
+              ))}
+              {lateJobs.length > 5 && (
+                <li className="py-3 text-sm"><Link to="/dashboard/jobs" className="font-medium text-primary hover:text-primary-hover">See all {lateJobs.length} late jobs in the jobs list</Link></li>
+              )}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className={TABLE_CARD}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4">
+          <h2 className="font-semibold">Jobs on site now</h2>
+          <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">All jobs</Link>
+        </div>
+        {jobsLoading ? (
+          <div className="space-y-3 p-5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
+        ) : jobsMissing ? (
+          <p className="p-5 text-sm text-muted-foreground">Jobs could not be loaded. Press Try again at the top of the page.</p>
+        ) : inProgress.length === 0 ? (
+          <p className="p-8 text-center text-sm text-muted-foreground">No job is being worked on right now.</p>
+        ) : (
+          <Table>
+            <TableHeader className="bg-muted/60">
+              <TableRow>
+                <TableHead className="px-5">Job</TableHead>
+                <TableHead>City</TableHead>
+                <TableHead>Installer</TableHead>
+                <TableHead className="px-5 text-right">Due</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {inProgress.slice(0, 6).map((job) => (
+                <TableRow key={job.id}>
+                  <TableCell className="px-5 font-medium">
+                    <Link to={`/dashboard/jobs/${job.id}`} className="hover:underline">{job.name || job.customer_name || 'Untitled job'}</Link>
+                  </TableCell>
+                  <TableCell>{job.city || '—'}</TableCell>
+                  <TableCell>{installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : <StatusBadge status="warning">Not assigned</StatusBadge>)}</TableCell>
+                  <TableCell className="px-5 text-right tabular-nums">{job.delivery_date ? new Date(job.delivery_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Card>
+
+      <section aria-label="Totals" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <StatCard title="Jobs working" value={jobsMissing ? 'Unavailable' : inProgress.length} icon={<Activity />} loading={jobsLoading} />
+        <StatCard title="Jobs done" value={jobsMissing ? 'Unavailable' : jobs.filter((job) => job.status === 'completed').length} description="Among the latest 100 jobs" icon={<CheckCircle2 />} loading={jobsLoading} />
+        <StatCard title="Installers free" value={ipsMissing ? 'Unavailable' : ips.filter((ip) => !ip.is_assigned).length} description={ipsMissing ? undefined : `${ips.length} installers in total`} icon={<Users />} loading={ipsLoading} />
       </section>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Card className="shadow-none">
-          <CardContent className="space-y-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight">Jobs by status</h2>
-                <p className="text-sm text-muted-foreground">{isSuperadmin && jobStages.length > 0 ? 'Status across all jobs' : 'Status of up to 100 recently loaded jobs'}</p>
-              </div>
-              <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">Open jobs</Link>
-            </div>
-            {jobsLoading || (isSuperadmin && stagesLoading) ? (
-              <div className="space-y-4">{JOB_STATUS_ORDER.map((status) => <Skeleton key={status} className="h-4 w-full" />)}</div>
-            ) : jobsMissing && jobStages.length === 0 ? (
-              <p className="py-8 text-sm text-muted-foreground">Job data is unavailable. Use Try again above to reload it.</p>
-            ) : statusBars.length === 0 ? (
-              <div className="rounded-lg border border-dashed py-12 text-center text-sm text-muted-foreground">
-                No jobs yet. This fills in once jobs are created.
-              </div>
-            ) : (
-              <ul className="space-y-3.5">
-                {statusBars.map((row) => (
-                  <li key={row.status} className="grid grid-cols-[8.5rem_minmax(0,1fr)_3rem] items-center gap-3.5 text-sm">
-                    <span>{row.label}</span>
-                    <span className="h-2.5 overflow-hidden rounded-full bg-muted">
-                      <span className={`block h-full rounded-full ${TONE_BAR[row.tone]}`} style={{ width: row.width }} />
-                    </span>
-                    <span className="text-right font-mono font-medium tabular-nums">{row.count}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="shadow-none">
-          <CardContent className="space-y-3">
-            <div>
-              <h2 className="text-lg font-semibold tracking-tight">Needs attention</h2>
-              <p className="text-sm text-muted-foreground">Items waiting on an admin</p>
-            </div>
-            {ipsLoading || jobsLoading ? (
-              <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
-            ) : (
-              <ul className="divide-y">
-                <AttentionItem count={ipsMissing ? null : stats.pendingIPs} label="Personnel awaiting ID verification" to="/dashboard/workers" action="Review" />
-                <AttentionItem count={jobsMissing && jobStages.length === 0 ? null : statusCounts.pending_approval || 0} label="Jobs pending approval" to="/dashboard/jobs" action="Approve" />
-                <AttentionItem count={jobsMissing && jobStages.length === 0 ? null : statusCounts.paused || 0} label="Jobs paused on site" to="/dashboard/jobs" action="View" />
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
       {isSuperadmin && (
-        <section className="space-y-4" aria-labelledby="payout-analytics-title">
+        <details className="group space-y-4" >
+          <summary className="flex cursor-pointer items-center gap-2 text-xl font-semibold tracking-tight"><ChevronDown className="size-5 transition-transform group-open:rotate-180" />Payouts and installer performance</summary>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h2 id="payout-analytics-title" className="text-xl font-semibold tracking-tight">Payout analytics</h2>
+              <h2 id="payout-analytics-title" className="text-xl font-semibold tracking-tight">Payouts</h2>
               <p className="text-sm text-muted-foreground">
-                {payout?.start_date && payout?.end_date ? `${payout.start_date} to ${payout.end_date} · ` : ''}Visible to superadmins
+                {payout?.start_date && payout?.end_date ? `${payout.start_date} to ${payout.end_date} · ` : ''}Only managers see this
               </p>
             </div>
             <ToggleGroup
@@ -251,31 +230,31 @@ const Dashboard: React.FC = () => {
           </div>
 
           {payoutQuery.isError && !payout ? (
-            <p className="text-sm text-muted-foreground">Payout figures are unavailable. Use Try again above to reload them.</p>
+            <p className="text-sm text-muted-foreground">Payout figures could not be loaded. Press Try again at the top of the page.</p>
           ) : (
             <div className="grid gap-4 sm:grid-cols-3">
-              <StatCard title="Jobs in period" value={payout?.total_jobs ?? 0} icon={<Briefcase />} loading={payoutLoading} />
+              <StatCard title="Jobs in this period" value={payout?.total_jobs ?? 0} icon={<Briefcase />} loading={payoutLoading} />
               <StatCard title="Total payout" value={formatCurrency(payout?.total_payout)} icon={<IndianRupee />} loading={payoutLoading} />
-              <StatCard title="Additional expense" value={formatCurrency(payout?.total_additional_expense)} icon={<Activity />} loading={payoutLoading} />
+              <StatCard title="Extra expenses" value={formatCurrency(payout?.total_additional_expense)} icon={<Activity />} loading={payoutLoading} />
             </div>
           )}
 
           <Card className={TABLE_CARD}>
             <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-5 py-4">
-              <h3 className="font-semibold">IP performance</h3>
+              <h3 className="font-semibold">Installer performance</h3>
               <p className="text-xs text-muted-foreground">All-time jobs and payouts</p>
             </div>
             {performanceLoading ? (
               <div className="space-y-3 p-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
             ) : performanceQuery.isError && !performanceQuery.data ? (
-              <p className="p-5 text-sm text-muted-foreground">Personnel performance is unavailable. Use Try again above to reload it.</p>
+              <p className="p-5 text-sm text-muted-foreground">Installer performance could not be loaded. Press Try again at the top of the page.</p>
             ) : ipPerformance.length === 0 ? (
-              <p className="p-8 text-center text-sm text-muted-foreground">No IP performance data yet.</p>
+              <p className="p-8 text-center text-sm text-muted-foreground">No installer performance data yet.</p>
             ) : (
               <Table>
                 <TableHeader className="bg-muted/60">
                   <TableRow>
-                    <TableHead className="px-5">Personnel</TableHead>
+                    <TableHead className="px-5">Installer</TableHead>
                     <TableHead className="text-right">Jobs</TableHead>
                     <TableHead className="px-5 text-right">Payout</TableHead>
                   </TableRow>
@@ -292,67 +271,11 @@ const Dashboard: React.FC = () => {
               </Table>
             )}
           </Card>
-        </section>
+        </details>
       )}
 
-      <Card className={TABLE_CARD}>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4">
-          <div>
-            <h2 className="font-semibold">Recent jobs</h2>
-            <p className="text-xs text-muted-foreground">Latest 6 by job number</p>
-          </div>
-          <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">View all jobs</Link>
-        </div>
-        {jobsLoading ? (
-          <div className="space-y-3 p-5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
-        ) : jobsMissing ? (
-          <p className="p-5 text-sm text-muted-foreground">Recent jobs are unavailable. Use Try again above to reload them.</p>
-        ) : recentJobs.length === 0 ? (
-          <p className="p-8 text-center text-sm text-muted-foreground">No jobs yet.</p>
-        ) : (
-          <Table>
-            <TableHeader className="bg-muted/60">
-              <TableRow>
-                <TableHead className="px-5">Job</TableHead>
-                <TableHead>Customer</TableHead>
-                <TableHead>City</TableHead>
-                <TableHead>Assigned to</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="px-5 text-right">Delivery</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {recentJobs.map((job) => {
-                const status = jobStatusMeta(job.status);
-                return (
-                  <TableRow key={job.id}>
-                    <TableCell className="px-5 font-mono text-muted-foreground tabular-nums">
-                      <Link to={`/dashboard/jobs/${job.id}`} className="hover:text-foreground hover:underline">#{job.id}</Link>
-                    </TableCell>
-                    <TableCell className="font-medium">{job.name || job.customer_name || 'Untitled job'}</TableCell>
-                    <TableCell>{job.city || '—'}</TableCell>
-                    <TableCell>{job.assigned_ip_name || (job.supervisor_rostered ? 'Supervisor visit' : 'Unassigned')}</TableCell>
-                    <TableCell><StatusBadge status={status.tone}>{status.label}</StatusBadge></TableCell>
-                    <TableCell className="px-5 text-right font-mono tabular-nums">{formatShortDate(job.delivery_date)}</TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
-      </Card>
     </div>
   );
 };
-
-const AttentionItem: React.FC<{ count: number | null; label: string; to: string; action: string }> = ({ count, label, to, action }) => (
-  <li className="flex items-center gap-3 py-3">
-    <span className={`min-w-9 font-mono text-xl font-semibold tabular-nums ${count ? 'text-warning' : 'text-muted-foreground'}`}>
-      {count ?? '—'}
-    </span>
-    <p className="flex-1 text-sm">{count === null ? `${label} (unavailable)` : label}</p>
-    <Button asChild variant="outline" size="sm"><Link to={to}>{action}</Link></Button>
-  </li>
-);
 
 export default Dashboard;

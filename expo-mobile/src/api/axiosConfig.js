@@ -57,6 +57,8 @@ const getErrorMessage = (data, status) => {
   return msg;
 };
 
+const UPLOAD_TIMEOUT_MS = 120000;
+
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
   headers: {
@@ -97,6 +99,10 @@ apiClient.interceptors.request.use(
     const token = await getAccessToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    // Photos and documents on a slow phone connection need longer than a normal request.
+    if (config.data instanceof FormData) {
+      config.timeout = Math.max(config.timeout || 0, UPLOAD_TIMEOUT_MS);
     }
     return config;
   },
@@ -182,17 +188,26 @@ apiClient.interceptors.response.use(
             originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
             return apiClient(originalRequest);
           } catch (refreshError) {
-            processRefreshQueue(refreshError, null);
-            // Only logout on actual auth errors (401/403), not network errors
-            const isAuthError = refreshError.response?.status === 401 || refreshError.response?.status === 403;
+            // Only a rejected refresh token is an auth error; a dead network or a server
+            // fault must not log the user out.
+            const refreshStatus = refreshError.response?.status;
+            const isAuthError = refreshStatus === 401 || refreshStatus === 403;
+            let failure;
             if (isAuthError) {
               logger.warn('axiosConfig', 'Refresh token invalid, logging out');
               await require('../store/authStore').useAuthStore.getState().clearAuth();
+              failure = new Error('Session expired. Please sign in again.');
+              failure.status = 401;
+              failure.isAuthError = true;
+            } else if (!refreshError.response) {
+              failure = new Error('Network error. Please check your connection.');
+              failure.isNetworkError = true;
+            } else {
+              failure = new Error(getErrorMessage(refreshError.response.data, refreshStatus));
+              failure.status = refreshStatus;
             }
-            const sessionError = new Error('Session expired. Please log in again.');
-            sessionError.status = 401;
-            sessionError.isAuthError = isAuthError;
-            throw sessionError;
+            processRefreshQueue(failure, null);
+            throw failure;
           } finally {
             isRefreshing = false;
           }

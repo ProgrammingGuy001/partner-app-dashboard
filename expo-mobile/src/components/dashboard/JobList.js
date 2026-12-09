@@ -1,78 +1,62 @@
-import React, { useCallback } from 'react';
-import { View, FlatList, Platform } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import { FlatList, Platform } from 'react-native';
 import JobCard from './JobCard';
 import EmptyState from '../common/EmptyState';
+import { Button } from '@/components/ui/button';
 import { useDashboardStore } from '../../store/dashboardStore';
-import { useResponsive } from '../../hooks/useResponsive';
+import { JOB_STATUS } from '../../util/constants';
 import { spacing } from '../../theme/designSystem';
 
-const EmptyJobs = React.memo(() => (
-  <EmptyState
-    icon="briefcase-outline"
-    title="No jobs found"
-    subtitle="There are no jobs matching the selected filter."
-  />
-));
+// Bottom padding so the last card scrolls clear of the floating tab bar (128px).
+const LIST_BOTTOM_PADDING = spacing.xl * 4;
 
 const MemoizedJobCard = React.memo(JobCard);
 
-const JobList = ({ onJobPress, ...props }) => {
+// Open jobs first; finished jobs fold away under one button.
+const JobList = ({ onJobPress, searchTerm = '', ...props }) => {
   const jobs = useDashboardStore((state) => state.jobs);
-  const activeFilter = useDashboardStore((state) => state.activeFilter);
-  const { isTablet, gap } = useResponsive();
+  const [showDone, setShowDone] = useState(false);
 
-  const filteredJobs = React.useMemo(
-    () =>
-      activeFilter === 'all'
-        ? jobs
-        : jobs.filter((job) => job.status === activeFilter),
-    [jobs, activeFilter]
-  );
-
-  const handleJobPress = useCallback((item) => {
-    onJobPress(item);
-  }, [onJobPress]);
+  const { open, done, matches } = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    const found = jobs.filter((job) => !query || [
+      job.id, job.name, job.customer_name, job.city, job.pincode,
+    ].some((value) => String(value ?? '').toLowerCase().includes(query)));
+    return {
+      matches: found.length,
+      open: found.filter((job) => job.status !== JOB_STATUS.COMPLETED),
+      done: found.filter((job) => job.status === JOB_STATUS.COMPLETED),
+    };
+  }, [jobs, searchTerm]);
 
   const renderItem = useCallback(({ item }) => (
-    <MemoizedJobCard job={item} onPress={() => handleJobPress(item)} />
-  ), [handleJobPress]);
-
-  const renderTabletItem = useCallback(({ item }) => (
-    <View style={{ flex: 1, maxWidth: '50%' }}>
-      <MemoizedJobCard job={item} onPress={() => handleJobPress(item)} />
-    </View>
-  ), [handleJobPress]);
+    <MemoizedJobCard job={item} onPress={() => onJobPress(item)} />
+  ), [onJobPress]);
 
   const keyExtractor = useCallback((item) => String(item.id), []);
 
-  if (isTablet) {
-    return (
-      <FlatList
-        data={filteredJobs}
-        keyExtractor={keyExtractor}
-        numColumns={2}
-        columnWrapperStyle={{ gap }}
-        contentContainerStyle={{ gap, paddingBottom: spacing.xl * 4 }}
-        renderItem={renderTabletItem}
-        ListEmptyComponent={EmptyJobs}
-        contentInsetAdjustmentBehavior="automatic"
-        initialNumToRender={4}
-        maxToRenderPerBatch={4}
-        windowSize={5}
-        removeClippedSubviews={Platform.OS === 'android'}
-        showsVerticalScrollIndicator={false}
-        {...props}
-      />
-    );
-  }
+  const footer = done.length > 0 ? (
+    <Button variant="outline" onPress={() => setShowDone((v) => !v)} accessibilityState={{ expanded: showDone }}>
+      {showDone ? 'Hide done jobs' : `Done jobs (${done.length})`}
+    </Button>
+  ) : null;
 
   return (
     <FlatList
-      data={filteredJobs}
+      data={showDone ? [...open, ...done] : open}
       keyExtractor={keyExtractor}
       renderItem={renderItem}
-      contentContainerStyle={{ gap: spacing.xxs, paddingBottom: spacing.xl * 4 }}
-      ListEmptyComponent={EmptyJobs}
+      contentContainerStyle={{ paddingBottom: LIST_BOTTOM_PADDING }}
+      ListEmptyComponent={
+        <EmptyState
+          icon="briefcase-outline"
+          title={matches === 0 ? 'No jobs found' : 'No open jobs right now'}
+          subtitle={matches === 0
+            ? (searchTerm.trim() ? 'No job matches your search.' : 'Your jobs will show here. Ask your supervisor if you expect work.')
+            : 'Your done jobs are below.'}
+        />
+      }
+      ListFooterComponent={footer}
       contentInsetAdjustmentBehavior="automatic"
       initialNumToRender={6}
       maxToRenderPerBatch={5}

@@ -1,13 +1,10 @@
-"""Sunday attendance parked for superadmin approval.
+"""Sunday attendance, recorded first and reviewed by a superadmin afterwards.
 
-Marking attendance on a Sunday used to be refused outright, leaving the person to
-file a request by hand and come back once it was granted. Now the attempt itself
-raises the request and travels with it: the GPS fix, photo and location are parked
-on the SundayWorkRequest, and approval replays them as a real attendance row.
+A Sunday check-in is recorded like any other day. If the person has no request for
+that Sunday, one is filed for them so it lands in the superadmin's review queue.
 
-Same shape as JobApprovalRequest (app/routes/job.py::_execute_approved_request),
-which likewise stores what the requester submitted so the approver executes exactly
-that and nothing else.
+Requests raised before this change carried the attempt itself (attendance_payload)
+and recorded nothing until approved; approving one of those still replays it.
 """
 import logging
 from datetime import datetime
@@ -40,24 +37,21 @@ def find_request(
     return query.first()
 
 
-def park_attendance(
+def flag_for_review(
     db: Session,
     business_date,
-    payload: dict,
     *,
     ip_user_id: int | None = None,
     admin_id: int | None = None,
     reason: str | None = None,
 ) -> SundayWorkRequest:
-    """File the pending request carrying this attempt. The caller commits."""
-    payload = {**payload, "attempted_at": now_ist().isoformat()}
+    """File a pending request for the superadmin to review. The caller commits."""
     request = SundayWorkRequest(
         ip_user_id=ip_user_id,
         admin_id=admin_id,
         request_date=business_date,
         reason=(reason or "").strip() or AUTO_REASON,
         status="pending",
-        attendance_payload=payload,
     )
     db.add(request)
     return request
@@ -74,10 +68,10 @@ def _attempted_at(payload: dict) -> datetime:
 
 
 def record_parked_attendance(db: Session, request: SundayWorkRequest) -> bool:
-    """Replay the parked attempt as attendance. The caller commits.
+    """Replay a legacy parked attempt as attendance. The caller commits.
 
-    Returns whether a row was written. A request filed ahead of the Sunday carries no
-    payload — approving it only unlocks the day, exactly as it did before.
+    Returns whether a row was written. Requests filed now carry no payload — the
+    attendance was already recorded — so approving them writes nothing.
     """
     payload = request.attendance_payload
     if not payload:

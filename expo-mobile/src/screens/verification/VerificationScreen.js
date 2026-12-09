@@ -103,7 +103,7 @@ const VerificationScreen = () => {
         <View className="pt-6 gap-4" style={{ paddingHorizontal: px }}>
           <Notice tone="danger" title="Verification unavailable" message={error} />
           <Button variant="outline" onPress={() => { setLoading(true); fetchVerificationStatus().finally(() => setLoading(false)); }}>
-            <Text>Retry</Text>
+            <Text>Try again</Text>
           </Button>
         </View>
       </SafeAreaView>

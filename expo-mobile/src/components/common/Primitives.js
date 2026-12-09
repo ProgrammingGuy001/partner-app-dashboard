@@ -12,7 +12,7 @@ export const Card = ({ children, elevated = false, padded = true, className = ''
   return (
     <View
       className={`rounded-2xl border border-border bg-card ${padded ? 'p-5' : ''} ${className}`}
-      style={[elevated ? colors.shadowMd : colors.shadowSm, style]}
+      style={[elevated ? colors.shadowSm : null, style]}
       {...props}
     >
       {children}
@@ -74,7 +74,6 @@ export const IconButton = ({
           opacity: disabled ? 0.45 : pressed ? 0.76 : 1,
           transform: [{ scale: pressed && !disabled ? 0.97 : 1 }],
         },
-        colors.shadowSm,
         style,
       ]}
     >
@@ -124,7 +123,7 @@ export const StatusBadge = ({ label, tone = 'neutral', icon, className = '' }) =
       accessibilityRole="text"
     >
       {icon ? <Ionicons name={icon} size={13} color={toneStyle.fg} /> : null}
-      <Text style={{ fontSize: typography.micro.fontSize, lineHeight: typography.micro.lineHeight, color: toneStyle.fg }} className="font-extrabold uppercase">
+      <Text style={{ fontSize: typography.micro.fontSize, lineHeight: typography.micro.lineHeight, color: toneStyle.fg }} className="font-semibold">
         {label}
       </Text>
     </View>

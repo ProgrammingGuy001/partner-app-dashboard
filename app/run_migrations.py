@@ -8,7 +8,7 @@ from sqlalchemy.engine import make_url
 
 from app.config import settings
 from app.database import SessionLocal
-from app.utils.db_migrations import run_migrations
+from app.utils.migrate import upgrade_to_head
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ def main() -> int:
     started = perf_counter()
     try:
         with SessionLocal() as db:
-            run_migrations(db, verbose=True)
+            upgrade_to_head()
             inspector = inspect(db.connection())
             required_tables = {
                 "checklists",

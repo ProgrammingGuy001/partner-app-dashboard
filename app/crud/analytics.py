@@ -7,6 +7,7 @@ from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
 from app.model.ip import ip
+from app.utils.attendance_policy import now_ist
 from app.model.job import Job, JobRate
 from app.schemas.analytics import JobStageCount, PayoutByIP, PayoutSummary
 
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 def get_date_range(period: str, year: int = None, month: int = None, quarter: int = None, week: int = None):
     """Calculate start and end dates based on period type."""
-    today = date.today()
+    today = now_ist().date()
 
     if period == "week":
         if week and year:

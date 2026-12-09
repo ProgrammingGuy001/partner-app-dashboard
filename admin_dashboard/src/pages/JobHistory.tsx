@@ -18,16 +18,18 @@ import { StatusBadge } from "@/components/StatusBadge"
 import { PageHeader } from "@/components/PageHeader"
 import { jobStatusMeta } from "@/lib/jobStatus"
 
+const statusLabel = (status?: string | null) => jobStatusMeta(status).label
+
 const JobHistory: React.FC = () => {
    const { jobId } = useParams<{ jobId: string }>();
    const jobIdNum = jobId ? Number.parseInt(jobId) : undefined;
-   const { data: history = [], isLoading, refetch } = useJobHistory(jobIdNum);
+   const { data: history = [], isLoading, isError, refetch } = useJobHistory(jobIdNum);
 
    return (
       <div className="flex flex-col gap-5 sm:gap-6">
          <PageHeader
             title="Job history"
-            description="Every status change recorded for this job"
+            description="Each time this job changed status"
             actions={
                <>
                   <Button asChild variant="outline" className="gap-2">
@@ -42,12 +44,18 @@ const JobHistory: React.FC = () => {
 
          <Card>
             <CardHeader>
-               <CardTitle>History Log</CardTitle>
+               <CardTitle>What happened, and when</CardTitle>
             </CardHeader>
             <CardContent>
                {isLoading ? (
                   <div className="p-8 text-center text-muted-foreground">
-                     Loading job history...
+                     Loading history…
+                  </div>
+               ) : isError ? (
+                  <div role="alert" className="space-y-3 p-8 text-center">
+                     <p className="font-semibold">The history could not be loaded.</p>
+                     <p className="text-sm text-muted-foreground">Check your internet connection, then try again.</p>
+                     <Button variant="outline" onClick={() => refetch()}>Try again</Button>
                   </div>
                ) : (
                   <>
@@ -61,7 +69,7 @@ const JobHistory: React.FC = () => {
                         />
                      ))}
                      {history.length === 0 && (
-                        <div className="p-8 text-center text-muted-foreground">No history found for this job.</div>
+                        <div className="p-8 text-center text-muted-foreground">Nothing has happened on this job yet.</div>
                      )}
                   </div>
                   <div className="hidden overflow-x-auto md:block">
@@ -70,8 +78,8 @@ const JobHistory: React.FC = () => {
                         <TableRow>
                            <TableHead>Status</TableHead>
                            <TableHead>Notes</TableHead>
-                           <TableHead>Timestamp (IST)</TableHead>
-                           <TableHead>Duration</TableHead>
+                           <TableHead>When (IST)</TableHead>
+                           <TableHead>Time spent</TableHead>
                         </TableRow>
                      </TableHeader>
                      <TableBody>
@@ -91,7 +99,7 @@ const JobHistory: React.FC = () => {
                               <TableRow key={log.id}>
                                  <TableCell>
                                     <StatusBadge status={jobStatusMeta(log.status).tone}>
-                                       {jobStatusMeta(log.status).label}
+                                       {statusLabel(log.status)}
                                     </StatusBadge>
                                  </TableCell>
                                  <TableCell>{log.notes}</TableCell>
@@ -105,7 +113,7 @@ const JobHistory: React.FC = () => {
                         {history.length === 0 && (
                            <TableRow>
                               <TableCell colSpan={4} className="h-24 text-center">
-                                 No history found for this job.
+                                 Nothing has happened on this job yet.
                               </TableCell>
                            </TableRow>
                         )}
@@ -140,21 +148,21 @@ const HistoryMobileCard: React.FC<{
       <article className="p-4">
          <div className="flex items-start justify-between gap-3">
             <StatusBadge status={jobStatusMeta(log.status).tone}>
-               {jobStatusMeta(log.status).label}
+               {statusLabel(log.status)}
             </StatusBadge>
             <span className="text-xs text-muted-foreground">#{index + 1}</span>
          </div>
          <div className="mt-3 space-y-2 text-sm">
             <div>
-               <p className="text-xs uppercase tracking-wide text-muted-foreground">Timestamp</p>
+               <p className="text-xs text-muted-foreground">When</p>
                <p className="mt-1">{currentTs ? formatDateTimeIST(currentTs) : '-'}</p>
             </div>
             <div>
-               <p className="text-xs uppercase tracking-wide text-muted-foreground">Duration</p>
+               <p className="text-xs uppercase tracking-wide text-muted-foreground">Time spent</p>
                <p className="mt-1 text-muted-foreground">{duration ? formatDuration(duration) : '-'}</p>
             </div>
             <div>
-               <p className="text-xs uppercase tracking-wide text-muted-foreground">Notes</p>
+               <p className="text-xs text-muted-foreground">Notes</p>
                <p className="mt-1 break-words">{log.notes || <span className="italic text-muted-foreground">No notes</span>}</p>
             </div>
          </div>

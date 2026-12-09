@@ -13,20 +13,19 @@ import OfflineBanner from './src/components/common/OfflineBanner';
 import { useTheme } from './src/hooks/useTheme';
 
 export default function App() {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
 
-  // Sync Android/iOS system UI chrome with the active theme background
+  // Sync Android/iOS system UI chrome with the theme background
   useEffect(() => {
     SystemUI.setBackgroundColorAsync(colors.background).catch(() => {});
   }, [colors.background]);
 
   return (
-    // Apply NativeWind `dark` class at root — activates all dark: variants throughout the tree
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.background }}>
       <SafeAreaProvider>
         <NavigationContainer>
-          <View className={`flex-1${isDark ? ' dark' : ''}`} style={{ backgroundColor: colors.background }}>
-            <StatusBar style={isDark ? 'light' : 'dark'} />
+          <View className="flex-1" style={{ backgroundColor: colors.background }}>
+            <StatusBar style="dark" />
             <OfflineBanner />
             <ToastProvider>
               <AppNavigator />

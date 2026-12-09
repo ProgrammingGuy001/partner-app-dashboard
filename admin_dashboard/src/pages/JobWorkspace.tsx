@@ -18,9 +18,11 @@ import { attendanceAPI, authAPI } from "@/api/services";
 import JobActionsModal from "@/components/JobActionsModal";
 import { StatusBadge } from "@/components/StatusBadge";
 import { jobStatusMeta } from "@/lib/jobStatus";
+
+const statusLabel = (status?: string | null) => jobStatusMeta(status).label;
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useJobChecklists } from "@/hooks/useChecklists";
 import { useJob } from "@/hooks/useJobs";
@@ -47,9 +49,13 @@ export default function JobWorkspace() {
   if (isLoading) return <Skeleton className="mx-auto h-[520px] w-full max-w-6xl" />;
   if (isError || !job) {
     return (
-      <Card className="mx-auto max-w-xl"><CardContent className="space-y-4 py-12 text-center">
+      <Card className="mx-auto max-w-xl"><CardContent className="space-y-4 py-12 text-center" role="alert">
         <p className="font-semibold">This job could not be loaded.</p>
-        <Button asChild variant="outline"><Link to="/dashboard/jobs">Back to jobs</Link></Button>
+        <p className="text-sm text-muted-foreground">Check your internet connection, then try again. If it keeps failing, the job may have been deleted.</p>
+        <div className="flex justify-center gap-2">
+          <Button onClick={() => refetchJob()}>Try again</Button>
+          <Button asChild variant="outline"><Link to="/dashboard/jobs">Back to jobs</Link></Button>
+        </div>
       </CardContent></Card>
     );
   }
@@ -59,9 +65,9 @@ export default function JobWorkspace() {
   );
   const missingReports = attendance?.missing_reports || [];
   const startRequirements = [
-    { label: "Supervisor assigned", met: Boolean(job.user_id || job.admin_assigned) },
-    { label: "Partner assigned or supervisor rostered", met: Boolean(job.assigned_ip_id || job.supervisor_rostered) },
-    { label: "Checklist mapped", met: checklists.length > 0 },
+    { label: "A supervisor is assigned", met: Boolean(job.user_id || job.admin_assigned) },
+    { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.supervisor_rostered) },
+    { label: "A checklist is attached", met: checklists.length > 0 },
   ];
   const readyToStart = Boolean(job.assigned_ip_id || job.supervisor_rostered) && checklists.length > 0 && !checklistsLoading && !checklistsError;
   const canOpenStart = ["created", "paused"].includes(job.status);
@@ -91,31 +97,30 @@ export default function JobWorkspace() {
       <section className="grid overflow-hidden rounded-xl border bg-card lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="p-5 sm:p-7">
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={jobStatusMeta(job.status).tone}>{jobStatusMeta(job.status).label}</StatusBadge>
+            <StatusBadge status={jobStatusMeta(job.status).tone}>{statusLabel(job.status)}</StatusBadge>
             <Badge variant="outline" className="font-mono tabular-nums">#{job.id}</Badge>
           </div>
           <h1 className="mt-4 text-3xl font-semibold tracking-tight sm:text-4xl">{job.name || "Untitled job"}</h1>
-          <p className="mt-2 text-sm text-muted-foreground">{job.type?.replaceAll("_", " ") || "Job type pending"}</p>
+          <p className="mt-2 text-sm text-muted-foreground">{(job.type?.replaceAll("_", " ") || "Kind of job not set")}</p>
           <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{job.city || "Location pending"}</span>
-            <span className="inline-flex items-center gap-1.5"><UserRound className="size-4" />{job.assigned_ip ? `${job.assigned_ip.first_name} ${job.assigned_ip.last_name}`.trim() : job.assigned_ip_name || "Partner not assigned"}</span>
-            <span className="inline-flex items-center gap-1.5"><CalendarDays className="size-4" />{job.start_date || "Start date pending"}{job.delivery_date && ` → ${job.delivery_date}`}</span>
+            <span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{job.city || "No city yet"}</span>
+            <span className="inline-flex items-center gap-1.5"><UserRound className="size-4" />{job.assigned_ip ? `${job.assigned_ip.first_name} ${job.assigned_ip.last_name}`.trim() : "No installer yet"}</span>
+            <span className="inline-flex items-center gap-1.5"><CalendarDays className="size-4" />{job.start_date || "No start date yet"}{job.delivery_date && ` → ${job.delivery_date}`}</span>
           </div>
           {job.drawing_document_link ? (
             <Button asChild variant="outline" className="mt-5 w-fit">
               <a href={job.drawing_document_link} target="_blank" rel="noreferrer">
-                <FileText className="mr-2 size-4" />View job drawing<ExternalLink className="ml-2 size-3.5" />
+                <FileText className="mr-2 size-4" />Open the drawing<ExternalLink className="ml-2 size-3.5" />
               </a>
             </Button>
           ) : null}
         </div>
         <div className="border-t bg-muted/25 p-5 lg:border-l lg:border-t-0">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Next action</p>
-          <h2 className="mt-2 text-lg font-semibold">{canOpenStart ? (job.status === "paused" ? "Resume this job" : "Prepare to start") : job.status === "in_progress" ? "Review work and approvals" : job.status === "pending_approval" ? "Waiting for job approval" : job.status === "creation_rejected" ? "Job request rejected" : "Job completed"}</h2>
+          <h2 className="text-lg font-semibold">{canOpenStart ? (job.status === "paused" ? "Ready to resume?" : "Ready to start?") : job.status === "in_progress" ? "Work is going on" : job.status === "pending_approval" ? "Waiting for approval" : job.status === "creation_rejected" ? "This job was rejected" : "This job is done"}</h2>
           {canOpenStart ? (
             <>
               {checklistsLoading ? <p className="mt-4 text-sm text-muted-foreground">Checking start requirements…</p> : checklistsError ? (
-                <div className="mt-4 space-y-2"><p role="alert" className="text-sm text-destructive">Start requirements could not be checked.</p><Button variant="outline" onClick={() => refetchChecklists()}>Try again</Button></div>
+                <div className="mt-4 space-y-2"><p role="alert" className="text-sm text-destructive">We could not check what is needed to start. Press Try again.</p><Button variant="outline" onClick={() => refetchChecklists()}>Try again</Button></div>
               ) : (
                 <div className="mt-4 space-y-2">
                   {startRequirements.map((item) => (
@@ -129,105 +134,106 @@ export default function JobWorkspace() {
               <Button className="mt-5 w-full" size="lg" onClick={() => setModalTab("actions")} disabled={!readyToStart}>
                 <Play className="mr-2 size-4" />{job.status === "paused" ? "Resume job" : "Start job"}
               </Button>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {!job.assigned_ip_id && !job.supervisor_rostered && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Assign a partner</Button>}
-                {!checklistsLoading && !checklistsError && !checklists.length && <Button asChild size="sm" variant="outline"><Link to="/dashboard/mappings">Set up job checklist</Link></Button>}
-              </div>
-              <p className="mt-3 text-xs text-muted-foreground">{job.customer_phone ? `Ask the customer for the code sent to ${job.customer_phone} when starting.` : "No customer phone is saved. Open Start job to follow the required approval steps."}</p>
+              {!readyToStart && !checklistsLoading && !checklistsError && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {!job.assigned_ip_id && !job.supervisor_rostered && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Choose an installer</Button>}
+                  {!checklists.length && <Button asChild size="sm" variant="outline"><Link to="/dashboard/mappings">Attach a checklist</Link></Button>}
+                </div>
+              )}
             </>
           ) : job.status === "in_progress" ? (
             <>
-              <p className="mt-3 text-sm text-muted-foreground">Review submitted checklist items. Complete the job only after all work, approvals and required documents are ready.</p>
-              <Button className="mt-5 w-full" onClick={() => setModalTab("checklists")}>Review checklists</Button>
-              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>Completion documents &amp; job actions</Button>
+              <p className="mt-3 text-sm text-muted-foreground">Check the installer's checklist photos. When everything is approved, mark the job as done.</p>
+              <Button className="mt-5 w-full" onClick={() => setModalTab("checklists")}>Check the checklists</Button>
+              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>Mark as done or pause this job</Button>
             </>
           ) : job.status === "pending_approval" ? (
             <>
-              <p className="mt-3 text-sm text-muted-foreground">A superadmin must approve this job before work can start.</p>
-              {(user?.is_superadmin || user?.is_dev || user?.is_city_ops) && <Button asChild className="mt-5 w-full"><Link to="/dashboard/jobs#job-approvals">Review pending jobs</Link></Button>}
+              <p className="mt-3 text-sm text-muted-foreground">A manager has to approve this job before work can start.</p>
+              {(user?.is_superadmin || user?.is_dev || user?.is_city_ops) && <Button asChild className="mt-5 w-full"><Link to="/dashboard/jobs#job-approvals">Go to approvals</Link></Button>}
             </>
           ) : job.status === "creation_rejected" ? (
             <>
-              <p className="mt-3 text-sm text-muted-foreground">Review the job history and contact the approving administrator before arranging work.</p>
-              <Button asChild className="mt-5 w-full" variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>View job history</Link></Button>
+              <p className="mt-3 text-sm text-muted-foreground">Look at the history to see what happened, and ask a manager before arranging work.</p>
+              <Button asChild className="mt-5 w-full" variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>See history</Link></Button>
             </>
           ) : (
             <>
-              <p className="mt-3 text-sm text-muted-foreground">Work is finished. View the submitted reports, history and billing records.</p>
-              <Button className="mt-5 w-full" variant="outline" onClick={() => setModalTab("actions")}>View job records &amp; billing</Button>
+              <p className="mt-3 text-sm text-muted-foreground">This job is done. You can open the reports, documents and invoice.</p>
+              <Button className="mt-5 w-full" variant="outline" onClick={() => setModalTab("actions")}>Open documents and invoice</Button>
             </>
           )}
         </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader className="flex flex-row items-start justify-between gap-4">
-            <div>
-              <CardTitle className="flex items-center gap-2"><ClipboardCheck className="size-5 text-primary" />Job checklists</CardTitle>
-              <CardDescription className="mt-1">The mapped checklist and live approval progress for this job.</CardDescription>
+      <Card>
+        <CardContent className="space-y-1 divide-y">
+          <details className="group py-2" open={checklistsError || undefined}>
+            <summary className="flex cursor-pointer items-center justify-between gap-3 py-2 font-semibold">
+              <span className="flex items-center gap-2"><ClipboardCheck className="size-5 text-primary" />Checklists</span>
+              <span className="text-sm font-normal text-muted-foreground">{checklistsLoading ? "Loading…" : checklistsError ? "Could not load" : checklists.length ? `${checklists.filter((c) => c.items.length && c.items.every((item) => item.status?.review_status === "approved")).length} of ${checklists.length} fully approved` : "None attached"}</span>
+            </summary>
+            <div className="space-y-3 pt-2">
+              {checklistsLoading ? <Skeleton className="h-24 w-full" /> : checklistsError ? (
+                <div role="alert" className="space-y-2"><p className="text-sm text-destructive">The checklists could not be loaded.</p><Button variant="outline" onClick={() => refetchChecklists()}>Try again</Button></div>
+              ) : checklists.length ? (
+                <>
+                  <div className="divide-y rounded-lg border">
+                    {checklists.map((checklist) => {
+                      const approved = checklist.items.filter((item) => item.status?.review_status === "approved").length;
+                      return (
+                        <div key={checklist.id} className="flex items-center justify-between gap-4 p-4">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold">{checklist.name}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">{approved} of {checklist.items.length} items approved</p>
+                          </div>
+                          <Badge variant={approved === checklist.items.length && checklist.items.length ? "secondary" : "outline"}>{approved}/{checklist.items.length}</Badge>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => setModalTab("checklists")}>Check the checklists</Button>
+                </>
+              ) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-destructive">No checklist is attached to this job. Attach one before starting.</p>}
             </div>
-            <Button size="sm" variant="outline" onClick={() => setModalTab("checklists")}>Review</Button>
-          </CardHeader>
-          <CardContent>
-            {checklistsLoading ? <Skeleton className="h-24 w-full" /> : checklistsError ? (
-              <div className="space-y-2"><p role="alert" className="text-sm text-destructive">Checklists could not be loaded.</p><Button variant="outline" onClick={() => refetchChecklists()}>Retry checklists</Button></div>
-            ) : checklists.length ? (
-              <div className="divide-y rounded-lg border">
-                {checklists.map((checklist) => {
-                  const approved = checklist.items.filter((item) => item.status?.review_status === "approved").length;
-                  return (
-                    <div key={checklist.id} className="flex items-center justify-between gap-4 p-4">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">{checklist.name}</p>
-                        <p className="mt-1 text-xs text-muted-foreground">{approved} of {checklist.items.length} items approved</p>
-                      </div>
-                      <Badge variant={approved === checklist.items.length && checklist.items.length ? "secondary" : "outline"}>{approved}/{checklist.items.length}</Badge>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-destructive">No checklist is attached to this job.</p>}
-          </CardContent>
-        </Card>
+          </details>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2"><FileText className="size-5 text-primary" />Visit reports</CardTitle>
-            <CardDescription>Reports submitted by the partner when checking out of this job.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {attendanceLoading ? <Skeleton className="h-24 w-full" /> : attendanceError ? (
-              <div className="space-y-2"><p role="alert" className="text-sm text-destructive">Visit reports could not be loaded.</p><Button variant="outline" onClick={() => refetchAttendance()}>Retry reports</Button></div>
-            ) : reports.length ? (
-              <div className="divide-y rounded-lg border">
-                {reports.map((report) => (
-                  <a key={report.id} href={report.report_document_url!} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 p-4 text-sm transition-colors hover:bg-muted/40">
-                    <span><span className="block font-semibold">{new Date(report.recorded_at).toLocaleDateString("en-IN")}</span><span className="text-xs text-muted-foreground">Filed by {report.phone}</span></span>
-                    <ExternalLink className="size-4 text-primary" />
-                  </a>
-                ))}
-              </div>
-            ) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No visit report has been filed for this job yet.</p>}
-            {missingReports.length ? <p className="mt-3 text-xs font-medium text-destructive">{missingReports.length} rostered day{missingReports.length === 1 ? " is" : "s are"} missing a report.</p> : null}
-          </CardContent>
-        </Card>
-      </div>
+          <details className="group py-2" open={attendanceError || undefined}>
+            <summary className="flex cursor-pointer items-center justify-between gap-3 py-2 font-semibold">
+              <span className="flex items-center gap-2"><FileText className="size-5 text-primary" />Visit reports</span>
+              <span className="text-sm font-normal text-muted-foreground">{attendanceLoading ? "Loading…" : attendanceError ? "Could not load" : `${reports.length} filed${missingReports.length ? `, ${missingReports.length} missing` : ""}`}</span>
+            </summary>
+            <div className="space-y-3 pt-2">
+              {attendanceLoading ? <Skeleton className="h-24 w-full" /> : attendanceError ? (
+                <div role="alert" className="space-y-2"><p className="text-sm text-destructive">The visit reports could not be loaded.</p><Button variant="outline" onClick={() => refetchAttendance()}>Try again</Button></div>
+              ) : reports.length ? (
+                <div className="divide-y rounded-lg border">
+                  {reports.map((report) => (
+                    <a key={report.id} href={report.report_document_url!} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 p-4 text-sm transition-colors hover:bg-muted/40">
+                      <span><span className="block font-semibold">{new Date(report.recorded_at).toLocaleDateString("en-IN")}</span><span className="text-xs text-muted-foreground">Filed by {report.phone}</span></span>
+                      <ExternalLink className="size-4 text-primary" />
+                    </a>
+                  ))}
+                </div>
+              ) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No visit report has been filed yet. The installer files one when checking out.</p>}
+              {missingReports.length ? <p className="text-sm font-medium text-destructive">{missingReports.length} scheduled day{missingReports.length === 1 ? " has" : "s have"} no report. Ask the installer to file {missingReports.length === 1 ? "it" : "them"}.</p> : null}
+            </div>
+          </details>
 
-      <div className="flex flex-wrap gap-2">
-        <Button asChild variant="outline"><Link to={`/dashboard/roster?${scheduleParams}`}>Open work schedule</Link></Button>
-        <Button asChild variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>View history</Link></Button>
-        <Button asChild variant="outline"><Link to={`/dashboard/document-automation?job=${job.id}`}>Generate documents</Link></Button>
-      </div>
-
-      {documents.some((document) => document.url) && <Card>
-        <CardHeader><CardTitle className="text-base">Completion documents</CardTitle></CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          {documents.filter((document) => document.url).map((document) => <Button key={document.label} asChild variant="outline">
-            <a href={document.url!} download target="_blank" rel="noreferrer"><FileText className="mr-2 size-4" />Download {document.label}</a>
-          </Button>)}
+          <details className="group py-2">
+            <summary className="flex cursor-pointer items-center py-2 font-semibold">More: schedule, history, documents</summary>
+            <div className="flex flex-wrap gap-2 pt-2">
+              <Button variant="outline" onClick={() => setEditing(true)}>Change details</Button>
+              <Button asChild variant="outline"><Link to={`/dashboard/roster?${scheduleParams}`}>See work schedule</Link></Button>
+              <Button asChild variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>See history</Link></Button>
+              <Button asChild variant="outline"><Link to={`/dashboard/document-automation?job=${job.id}`}>Create report</Link></Button>
+              {documents.filter((document) => document.url).map((document) => <Button key={document.label} asChild variant="outline">
+                <a href={document.url!} download target="_blank" rel="noreferrer"><FileText className="mr-2 size-4" />Download {document.label}</a>
+              </Button>)}
+            </div>
+          </details>
         </CardContent>
-      </Card>}
+      </Card>
 
       {editing && <Suspense fallback={<p role="status">Opening job form…</p>}><JobFormModal job={job} onClose={() => setEditing(false)} onSuccess={handleSuccess} isSuperadmin={Boolean((user?.is_superadmin || user?.is_dev || user?.is_city_ops))} /></Suspense>}
 
@@ -237,7 +243,6 @@ export default function JobWorkspace() {
           initialTab={modalTab}
           onClose={() => setModalTab(null)}
           onSuccess={handleSuccess}
-          isSuperadmin={Boolean((user?.is_superadmin || user?.is_dev || user?.is_city_ops))}
         />
       ) : null}
     </div>

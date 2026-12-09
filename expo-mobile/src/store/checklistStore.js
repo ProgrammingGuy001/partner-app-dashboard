@@ -46,12 +46,7 @@ const useChecklistStore = create(
   jobId: null,
   jobTitle: '',
   isLoading: false,
-  isSaving: false,
   error: null,
-  warning: null,
-  dirtyItems: {},        // { [itemId]: true } — plain object, safe for JSON serialization
-  pendingChanges: {},    // { [itemId]: { ...changes } } — plain object, safe for JSON serialization
-  itemsBackup: [],
   checklistCache: {},    // persisted: { [key]: { checklist, items, stats, jobId, jobTitle, fetchedAt } }
 
   fetchChecklist: async (jobId, checklistId) => {
@@ -68,14 +63,11 @@ const useChecklistStore = create(
         jobTitle: cached.jobTitle,
         isLoading: false,
         error: null,
-        warning: null,
-        dirtyItems: {},
-        pendingChanges: {},
       });
       return;
     }
 
-    set({ isLoading: true, error: null, warning: null });
+    set({ isLoading: true, error: null });
 
     try {
       const data = await checklistApi.getChecklist(jobId, checklistId);
@@ -94,8 +86,6 @@ const useChecklistStore = create(
         jobId: data.job_id,
         jobTitle: data.job_title,
         isLoading: false,
-        dirtyItems: {},
-        pendingChanges: {},
         // write-through to persistent cache with LRU eviction
         checklistCache: (() => {
           const updated = {
@@ -128,197 +118,52 @@ const useChecklistStore = create(
     }
   },
 
-  updateItem: (itemId, changes) => {
-    const { items, pendingChanges, dirtyItems } = get();
-
-    if (Object.keys(dirtyItems).length === 0) {
-      set({ itemsBackup: [...items] });
-    }
-
-    const updatedItems = items.map((item) => (item.id === itemId ? { ...item, ...changes } : item));
-
-    const newDirtyItems = { ...dirtyItems, [itemId]: true };
-
-    const existingChanges = pendingChanges[itemId] || {};
-    const newPendingChanges = {
-      ...pendingChanges,
-      [itemId]: { ...existingChanges, ...changes },
-    };
-
-    set({
-      items: updatedItems,
-      dirtyItems: newDirtyItems,
-      pendingChanges: newPendingChanges,
-      stats: calculateStats(updatedItems),
-    });
-  },
-
-  saveChanges: async () => {
-    const { jobId, checklist, pendingChanges, items, itemsBackup } = get();
-    if (Object.keys(pendingChanges).length === 0) return;
-
-    // Validate all items being checked require photo and notes
-    for (const [id, changes] of Object.entries(pendingChanges)) {
-      if (changes.checked === true) {
-        const item = items.find(i => i.id === parseInt(id));
-        if (!item?.document_link) {
-          const errorMsg = `Item "${item?.text || 'Unknown'}" requires a photo before it can be marked complete.`;
-          set({ error: errorMsg, isSaving: false });
-          throw new Error(errorMsg);
-        }
-        if (!item?.comment?.trim()) {
-          const errorMsg = `Item "${item?.text || 'Unknown'}" requires notes/comment before it can be marked complete.`;
-          set({ error: errorMsg, isSaving: false });
-          throw new Error(errorMsg);
-        }
-      }
-    }
-
-    set({ isSaving: true, error: null, warning: null });
-
-    const updates = Object.entries(pendingChanges).map(([id, changes]) => ({
-      checklist_item_id: Number(id),
-      ...changes,
+  // Applies one finished change to the list and the persisted cache.
+  commitItems: (items) => {
+    const { checklist, jobId } = get();
+    const stats = calculateStats(items);
+    set((state) => ({
+      items,
+      stats,
+      checklistCache: checklist
+        ? { ...state.checklistCache, [cacheKey(jobId, checklist.id)]: { ...state.checklistCache[cacheKey(jobId, checklist.id)], checklist, items, stats, jobId, jobTitle: state.jobTitle, fetchedAt: Date.now() } }
+        : state.checklistCache,
     }));
-
-    try {
-      const response = await checklistApi.batchUpdate(jobId, checklist.id, { updates });
-      const key = cacheKey(jobId, checklist.id);
-      // items === null means all updates succeeded and the optimistic state is correct
-      const newItems = response.items ?? items;
-      const newStats = response.items
-        ? {
-            totalItems: response.total_items,
-            checkedCount: response.checked_count,
-            pendingCount: response.pending_count,
-            approvedCount: response.approved_count,
-            completionPercentage: response.completion_percentage,
-          }
-        : calculateStats(newItems);
-
-      set((state) => ({
-        items: newItems,
-        stats: newStats,
-        dirtyItems: {},
-        pendingChanges: {},
-        itemsBackup: [],
-        isSaving: false,
-        warning: response.partial_failure ? response.partial_error : null,
-        checklistCache: {
-          ...state.checklistCache,
-          [key]: {
-            checklist: state.checklist,
-            items: newItems,
-            stats: newStats,
-            jobId: state.jobId,
-            jobTitle: state.jobTitle,
-            fetchedAt: Date.now(),
-          },
-        },
-      }));
-
-      return response;
-    } catch (error) {
-      set({
-        items: itemsBackup,
-        stats: calculateStats(itemsBackup),
-        dirtyItems: {},
-        pendingChanges: {},
-        error: getApiErrorMessage(error),
-        isSaving: false,
-      });
-      throw error;
-    }
   },
 
-  discardChanges: () => {
-    const { itemsBackup } = get();
-    if (!itemsBackup.length) return;
-
-    set({
-      items: itemsBackup,
-      stats: calculateStats(itemsBackup),
-      dirtyItems: {},
-      pendingChanges: {},
-      itemsBackup: [],
+  // Saves ONE item straight away. On failure nothing is rolled back and the
+  // error is thrown, so the caller keeps what the installer typed and can retry.
+  saveItem: async (itemId, changes) => {
+    const { jobId, checklist, items } = get();
+    const item = items.find((i) => i.id === itemId);
+    if (changes.checked === true) {
+      if (!item?.document_link) throw new Error('Take a photo first.');
+      if (!(changes.comment ?? item.comment)?.trim()) throw new Error('Write a short note first.');
+    }
+    await checklistApi.batchUpdate(jobId, checklist.id, {
+      updates: [{ checklist_item_id: itemId, ...changes }],
     });
+    get().commitItems(get().items.map((i) => (i.id === itemId ? { ...i, ...changes } : i)));
   },
 
-  toggleCheckbox: (itemId) => {
-    const item = get().items.find((currentItem) => currentItem.id === itemId);
-    if (item) {
-      get().updateItem(itemId, { checked: !item.checked });
-    }
-  },
-
-  updateComment: (itemId, comment) => {
-    get().updateItem(itemId, { comment });
-  },
-
-  uploadDocument: async (itemId, file, comment = null) => {
+  uploadDocument: async (itemId, file) => {
     const { jobId, checklist } = get();
-
-    set({ isSaving: true, error: null, warning: null });
-
-    try {
-      const response = await checklistApi.uploadDocument(jobId, checklist.id, itemId, file, comment);
-      const updatedItems = get().items.map((item) => (item.id === itemId ? response.item : item));
-
-      set({
-        items: updatedItems,
-        stats: calculateStats(updatedItems),
-        isSaving: false,
-      });
-
-      return response;
-    } catch (error) {
-      set({
-        error: getApiErrorMessage(error),
-        isSaving: false,
-      });
-      throw error;
-    }
+    const response = await checklistApi.uploadDocument(jobId, checklist.id, itemId, file);
+    get().commitItems(get().items.map((i) => (i.id === itemId ? response.item : i)));
+    return response;
   },
 
   uploadChecklistDocument: async (jobId, checklistId, file) => {
-    set({ isSaving: true, error: null, warning: null });
-
-    try {
-      const response = await checklistApi.uploadChecklistDocument(jobId, checklistId, file);
-      
-      // Update the checklist with the new document link
-      const updatedChecklist = {
-        ...get().checklist,
-        completed_by_pdf: response.completed_by_pdf, document_link: response.document_link,
-      };
-
-      const key = cacheKey(jobId, checklistId);
-      const { checklistCache } = get();
-      
-      set({
-        checklist: updatedChecklist,
-        isSaving: false,
-        checklistCache: {
-          ...checklistCache,
-          [key]: {
-            ...checklistCache[key],
-            checklist: updatedChecklist,
-          },
-        },
-      });
-
-      return response;
-    } catch (error) {
-      set({
-        error: getApiErrorMessage(error),
-        isSaving: false,
-      });
-      throw error;
-    }
+    const response = await checklistApi.uploadChecklistDocument(jobId, checklistId, file);
+    const checklist = { ...get().checklist, completed_by_pdf: response.completed_by_pdf, document_link: response.document_link };
+    const key = cacheKey(jobId, checklistId);
+    set((state) => ({
+      checklist,
+      checklistCache: { ...state.checklistCache, [key]: { ...state.checklistCache[key], checklist } },
+    }));
+    return response;
   },
 
-  hasUnsavedChanges: () => Object.keys(get().dirtyItems).length > 0,
-  getUnsavedCount: () => Object.keys(get().dirtyItems).length,
   clearError: () => set({ error: null }),
 
   resetStore: () => {
@@ -329,12 +174,7 @@ const useChecklistStore = create(
       jobId: null,
       jobTitle: '',
       isLoading: false,
-      isSaving: false,
       error: null,
-      warning: null,
-      dirtyItems: {},
-      pendingChanges: {},
-      itemsBackup: [],
       checklistCache: {},
     });
   },

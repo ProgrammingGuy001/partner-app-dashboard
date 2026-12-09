@@ -6,11 +6,10 @@ import { getColors } from "../util/constants";
  * values from global.css `:root`, so both sides stay in step.
  */
 export const useTheme = () => {
-  const colorScheme = "light";
-  const colors = useMemo(() => getColors(colorScheme), []);
+  const colors = useMemo(() => getColors(), []);
   return {
     colors,
-    colorScheme,
-    isDark: colorScheme === "dark",
+    colorScheme: "light",
+    isDark: false,
   };
 };

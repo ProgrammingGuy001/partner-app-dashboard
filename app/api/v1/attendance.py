@@ -2,13 +2,14 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+import logging
+
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_fully_verified_user
-from app.crud.job import get_ip_job_by_id
+from app.crud.job import get_ip_job_by_id, start_job
 from app.database import get_db
 from app.model.attendance import DailyAttendance
 from app.model.ip import ip
@@ -22,7 +23,7 @@ from app.services.installation_report_service import (
 from app.services.s3_service import async_upload_file_to_s3
 from app.services.sunday_attendance import (
     find_request as find_sunday_request,
-    park_attendance as park_sunday_attendance,
+    flag_for_review as flag_sunday_work,
 )
 from app.model.media_document import MediaDocument
 from app.services.upload_service import read_validated_upload
@@ -39,6 +40,8 @@ from app.utils.job_documents import document_label, site_report_slot
 from app.crud.checklist import checklist_items_pending
 from app.utils.geo import geofence_status
 from app.utils.roster_day import day_end_by_entry, day_entries, day_window
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/dashboard/attendance", tags=["Dashboard Attendance"])
 
@@ -96,7 +99,7 @@ async def record_independent_attendance(
     report_data: Annotated[str | None, Form()] = None,
     report_file: Annotated[UploadFile | None, File()] = None,
     progress_photos: Annotated[list[UploadFile] | None, File()] = None,
-    # Why they are working this Sunday. Only read when the day needs approval.
+    # Why they are working this Sunday. Only read when the day is flagged for review.
     sunday_reason: Annotated[str | None, Form(max_length=500)] = None,
     current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
@@ -112,9 +115,9 @@ async def record_independent_attendance(
             JobRosterEntry.work_date == business_date,
         ).first()
         if not roster_entry:
-            raise HTTPException(status_code=404, detail="Today's roster assignment was not found")
+            raise HTTPException(status_code=404, detail="We could not find your job for today. Ask your supervisor to check the roster.")
         if job_id is not None and job_id != roster_entry.job_id:
-            raise HTTPException(status_code=409, detail="Roster assignment does not match the selected job")
+            raise HTTPException(status_code=409, detail="This is not the job you picked. Go back and choose today's job again.")
         job = roster_entry.job
         job_id = job.id
         # A job holding both slots today is one visit, not two. Attendance is marked
@@ -141,8 +144,16 @@ async def record_independent_attendance(
         job_type=job.type if job else None,
         slot_start=span_start if roster_entry else (job.slot_start if job else None),
     )
-    if job and job.status != "in_progress":
-        raise HTTPException(status_code=409, detail="Attendance can only be recorded for a job in progress.")
+    # Checking in starts (or resumes) the job; checking out works whatever state it is in.
+    if job and attendance_type == "check_in" and job.status not in {"created", "paused", "in_progress"}:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This job is waiting for approval. Ask your supervisor, then try again."
+                if job.status == "pending_approval"
+                else "This job is closed, so you cannot check in. Ask your supervisor if this is wrong."
+            ),
+        )
 
     # Recorded, never enforced: a fix outside the fence still checks in, it just says so.
     fence_distance, fence_within = geofence_status(job, latitude, longitude) if job else (None, None)
@@ -151,25 +162,14 @@ async def record_independent_attendance(
     uploaded_report = None
     report_photos: list[dict] = []
     record_date = business_date
-    # Set when this Sunday check-in has to wait for a superadmin. The attempt is not
-    # refused: it is parked below, once the photo is in S3, and replayed on approval.
-    park_for_approval = False
+    # Sunday work is recorded straight away and reviewed by a superadmin afterwards.
+    sunday_request = None
+    sunday_check_in = attendance_type == "check_in" and is_sunday(business_date)
+    if sunday_check_in:
+        sunday_request = find_sunday_request(db, business_date, ip_user_id=current_user.id)
+    # Set when a check-out made without its report is now getting that report.
+    reportless_check_out = None
     if attendance_type == "check_in":
-        if is_sunday(business_date):
-            sunday_request = find_sunday_request(db, business_date, ip_user_id=current_user.id)
-            if sunday_request is None:
-                park_for_approval = True
-            elif sunday_request.status == "pending":
-                # Nothing new to park, so return before paying for the photo upload.
-                raise HTTPException(
-                    status_code=409,
-                    detail="Your Sunday work request is already with the superadmin. Your attendance will be recorded once it is approved.",
-                )
-            elif sunday_request.status == "rejected":
-                raise HTTPException(
-                    status_code=403,
-                    detail="Your Sunday work request for today was rejected, so attendance cannot be marked.",
-                )
         existing_query = db.query(DailyAttendance.id).filter(
             DailyAttendance.ip_user_id == current_user.id,
             DailyAttendance.attendance_date == business_date,
@@ -183,7 +183,7 @@ async def record_independent_attendance(
         )
         existing = existing_query.first()
         if existing:
-            raise HTTPException(status_code=409, detail="Today's matching check-in is already recorded.")
+            raise HTTPException(status_code=409, detail="You have already checked in for this job today.")
 
     if attendance_type == "check_out":
         check_in_query = db.query(DailyAttendance).filter(
@@ -197,7 +197,7 @@ async def record_independent_attendance(
             DailyAttendance.roster_entry_id.is_(None),
         )
         check_ins = check_in_query.order_by(DailyAttendance.attendance_date.desc()).all()
-        check_out_query = db.query(DailyAttendance.attendance_date).filter(
+        check_out_query = db.query(DailyAttendance).filter(
             DailyAttendance.ip_user_id == current_user.id,
             DailyAttendance.attendance_type == "check_out",
         )
@@ -207,11 +207,23 @@ async def record_independent_attendance(
             DailyAttendance.job_id == job_id,
             DailyAttendance.roster_entry_id.is_(None),
         )
-        closed_dates = {attendance_date for attendance_date, in check_out_query.all()}
-        checked_in = next((record for record in check_ins if record.attendance_date not in closed_dates), None)
+        check_outs = {record.attendance_date: record for record in check_out_query.all()}
+        filing_report = bool(report_data or report_file)
+
+        def open_for(record):
+            check_out = check_outs.get(record.attendance_date)
+            # A manual check-out made without its report stays open for that report.
+            return check_out is None or (
+                filing_report
+                and check_out.checkout_source == "manual"
+                and not check_out.report_document_url
+            )
+
+        checked_in = next((record for record in check_ins if open_for(record)), None)
         if not checked_in:
-            raise HTTPException(status_code=409, detail="No matching check-in is waiting for a daily report.")
+            raise HTTPException(status_code=409, detail="You have not checked in yet. Check in first, then check out.")
         record_date = checked_in.attendance_date
+        reportless_check_out = check_outs.get(record_date)
         # Installation records a visit with the generated Daily Installation Report.
         # Measurement, readiness and validation each file their own report, uploaded by
         # the IP: it is a separate document from the job's checklist, and it is what
@@ -222,21 +234,18 @@ async def record_independent_attendance(
                 status_code=400,
                 detail=f"The {document_label(report_slot)} is uploaded as a file, not filled in as the installation report form.",
             )
-        if report_slot and not report_file:
+        # The report is not required to check out: a day without one shows up in
+        # missing_reports and can be filed later by checking out again with it.
+        if report_data and report_file:
             raise HTTPException(
                 status_code=400,
-                detail=f"Upload the {document_label(report_slot)} to check out of this job.",
-            )
-        if not report_slot and bool(report_data) == bool(report_file):
-            raise HTTPException(
-                status_code=400,
-                detail="Choose either Daily Installation Report fields or one uploaded report file.",
+                detail="Fill in the report or upload one file, not both.",
             )
         if report_data:
             if job is None:
                 raise HTTPException(
                     status_code=400,
-                    detail="Generate the report on the Daily Report page, then upload it for check-out.",
+                    detail="Fill in the Daily Report first, then check out.",
                 )
             try:
                 parsed_report = DailyInstallationReportData.model_validate_json(report_data)
@@ -246,7 +255,7 @@ async def record_independent_attendance(
                 raise HTTPException(
                     status_code=422, detail=sanitize_validation_errors(exc.errors())
                 ) from exc
-        else:
+        elif report_file:
             uploaded_report = await read_validated_upload(report_file)
 
         # Progress photos become pages 2+ of the generated report. One page each,
@@ -255,12 +264,12 @@ async def record_independent_attendance(
         if supplied_photos and parsed_report is None:
             raise HTTPException(
                 status_code=400,
-                detail="Progress photos can only be attached to a generated report.",
+                detail="Photos can only be added to the report you fill in here.",
             )
         if len(supplied_photos) > MAX_PHOTOS:
             raise HTTPException(
                 status_code=400,
-                detail=f"Attach at most {MAX_PHOTOS} progress photos.",
+                detail=f"Please add no more than {MAX_PHOTOS} photos.",
             )
         for item in supplied_photos:
             validated = await read_validated_upload(
@@ -274,7 +283,7 @@ async def record_independent_attendance(
     manual_location = manual_location.strip()
     attendance_phone = (current_user.phone_number or phone or "").strip()
     if not attendance_phone:
-        raise HTTPException(status_code=400, detail="Authenticated user phone number is required for attendance.")
+        raise HTTPException(status_code=400, detail="Your phone number is missing from your profile. Ask your supervisor to add it.")
 
     upload = await read_validated_upload(
         photo,
@@ -301,35 +310,6 @@ async def record_independent_attendance(
             uploaded_report.content_type,
         )
 
-    if park_for_approval:
-        request = park_sunday_attendance(
-            db,
-            business_date,
-            {
-                "job_id": job_id,
-                "roster_entry_id": roster_entry_id,
-                "phone": attendance_phone,
-                "latitude": latitude,
-                "longitude": longitude,
-                "manual_location": manual_location,
-                "photo_url": photo_url,
-                "distance_meters": fence_distance,
-                "within_geofence": fence_within,
-            },
-            ip_user_id=current_user.id,
-            reason=sunday_reason,
-        )
-        db.commit()
-        db.refresh(request)
-        return JSONResponse(
-            status_code=202,
-            content={
-                "status": "pending_approval",
-                "message": "Approval request sent to superadmin. Your attendance will be recorded once it is approved.",
-                "sunday_request_id": request.id,
-            },
-        )
-
     if attendance_type == "check_out" and report_document_url and job is not None:
         slot = site_report_slot(job.type)
         if slot:
@@ -342,6 +322,26 @@ async def record_independent_attendance(
                 )
             )
             job.site_report_document_link = report_document_url
+
+    if sunday_check_in and sunday_request is None:
+        sunday_request = flag_sunday_work(
+            db, business_date, ip_user_id=current_user.id, reason=sunday_reason
+        )
+
+    # ponytail: a report filed after the check-out keeps the check-out's recorded_at,
+    # so its late flag reflects the check-out time. Add report_submitted_at if that
+    # distinction starts to matter.
+    if reportless_check_out is not None:
+        record = reportless_check_out
+        record.report_document_url = report_document_url
+        record.report_data = parsed_report.model_dump() if parsed_report else None
+        db.commit()
+        db.refresh(record)
+        return {
+            "message": "Daily report added to the check-out",
+            "attendance": _serialize(record, day_slot_end=span_end),
+            "job_status": job.status if job else None,
+        }
 
     record = DailyAttendance(
         job_id=job_id,
@@ -363,21 +363,46 @@ async def record_independent_attendance(
     db.add(record)
     db.commit()
     db.refresh(record)
+    if attendance_type == "check_in" and job and job.status in {"created", "paused"}:
+        try:
+            start_job(db, job.id, ip_id=current_user.id)
+        except HTTPException:
+            # The check-in stands; the supervisor can start the job from the dashboard.
+            logger.info("Check-in did not start job %s", job.id)
+        db.refresh(job)
 
     response = {
-        "message": "Check-in recorded successfully" if attendance_type == "check_in" else "Check-out and report submitted successfully",
+        "message": (
+            "Check-in recorded successfully"
+            if attendance_type == "check_in"
+            else "Check-out and report submitted successfully"
+            if report_document_url
+            else "Check-out recorded"
+        ),
         "attendance": _serialize(record, day_slot_end=span_end),
+        "job_status": job.status if job else None,
     }
-    # The report is filed; the checklist is a separate deliverable. Say what is still
-    # open rather than refusing the check-out over it.
+    # Say what is still open rather than refusing the attendance over it.
+    warnings = []
+    if sunday_check_in:
+        warnings.append(
+            "Your Sunday work request for today was rejected. Attendance is recorded, but please talk to your supervisor."
+            if sunday_request.status == "rejected"
+            else "Sunday work is flagged for superadmin review."
+            if sunday_request.status == "pending"
+            else None
+        )
+    if attendance_type == "check_out" and not report_document_url:
+        warnings.append("No daily report attached. Check out again with the report to file it.")
     if attendance_type == "check_out" and job is not None:
         pending = checklist_items_pending(db, [job.id]).get(job.id, 0)
         if pending:
-            response["warning"] = (
-                f"{pending} checklist item{'s are' if pending > 1 else ' is'} still not approved "
-                f"for this job. The report is filed, but the checklist has to be completed "
-                f"before the job can be closed."
+            warnings.append(
+                f"{pending} checklist item{'s are' if pending > 1 else ' is'} still not approved for this job."
             )
+    warnings = [warning for warning in warnings if warning]
+    if warnings:
+        response["warning"] = " ".join(warnings)
     return response
 
 

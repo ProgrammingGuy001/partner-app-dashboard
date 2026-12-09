@@ -20,6 +20,37 @@ import { getApiErrorMessage } from "../../api/apiErrors";
 import { useTheme } from "../../hooks/useTheme";
 import { radii, spacing, typography } from "../../theme/designSystem";
 
+const NOT_ASSIGNED_MESSAGE = "No pending GRN is assigned to you.";
+
+// Square icon tile used in headers and list rows; one constant keeps all three in step.
+const ICON_TILE_SIZE = spacing.xl + spacing.sm;
+
+// Checkbox touch target — no exact spacing token exists for this size.
+const CHECKBOX_SIZE = 28;
+
+// Scroll clearance past the floating tab bar (96px); also lifts the submit
+// footer's button above the bar.
+const TAB_BAR_CLEARANCE = spacing.xl * 3;
+
+// The package list additionally scrolls clear of the absolute submit footer (224px).
+const PACKAGE_LIST_BOTTOM_PAD = spacing.xl * 7;
+
+const IconTile = ({ icon, color, backgroundColor, className = "" }) => (
+  <View
+    className={className}
+    style={{
+      width: ICON_TILE_SIZE,
+      height: ICON_TILE_SIZE,
+      borderRadius: radii.lg,
+      backgroundColor,
+      alignItems: "center",
+      justifyContent: "center",
+    }}
+  >
+    <Ionicons name={icon} size={typography.title2.fontSize} color={color} />
+  </View>
+);
+
 const asGRNList = (data) => {
   if (Array.isArray(data)) return data;
   return data ? [data] : [];
@@ -67,7 +98,7 @@ const SiteGRNScreen = ({ route }) => {
       setError("");
     } catch (err) {
       if (err?.status === 404 || err?.response?.status === 404) {
-        setError("No pending GRN is assigned to you.");
+        setError(NOT_ASSIGNED_MESSAGE);
       } else {
         setError(getApiErrorMessage(err));
       }
@@ -119,7 +150,7 @@ const SiteGRNScreen = ({ route }) => {
     if (missing.length > 0) {
       Alert.alert(
         "Missing Packages",
-        `${missing.length} package${missing.length !== 1 ? "s" : ""} not marked as received.\n\nSubmitting will alert your supervisor. Continue?`,
+        `${missing.length} package${missing.length !== 1 ? "s" : ""} not marked as received.\n\nSubmitting will alert your supervisor. Submit anyway?`,
         [
           { text: "Go Back", style: "cancel" },
           { text: "Submit Anyway", style: "destructive", onPress: doSubmit },
@@ -160,11 +191,31 @@ const SiteGRNScreen = ({ route }) => {
             />
           }
         >
-          <EmptyState
-            icon="cube-outline"
-            title="No GRN available"
-            subtitle={error}
-          />
+          {error === NOT_ASSIGNED_MESSAGE ? (
+            <EmptyState
+              icon="cube-outline"
+              title="No GRN available"
+              subtitle={error}
+            />
+          ) : (
+            <>
+              <EmptyState
+                icon="alert-circle-outline"
+                title="Couldn't load GRNs"
+                subtitle={error}
+              />
+              <Button
+                variant="outline"
+                onPress={handleRefresh}
+                accessibilityRole="button"
+                accessibilityLabel="Try loading again"
+                className="mt-4"
+              >
+                <Ionicons name="refresh-outline" size={typography.body.fontSize} color={colors.text} />
+                <Text>Try again</Text>
+              </Button>
+            </>
+          )}
         </ScrollView>
       </SafeAreaView>
     );
@@ -174,7 +225,7 @@ const SiteGRNScreen = ({ route }) => {
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
         <ScrollView
-          contentContainerStyle={{ padding: spacing.md, paddingBottom: spacing.xl * 3 }}
+          contentContainerStyle={{ padding: spacing.md, paddingBottom: TAB_BAR_CLEARANCE }}
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
           refreshControl={
@@ -189,20 +240,7 @@ const SiteGRNScreen = ({ route }) => {
             eyebrow="Goods Receipt"
             title="Site GRN"
             subtitle={`${grns.length} pending deliver${grns.length === 1 ? "y" : "ies"}`}
-            right={
-              <View
-                style={{
-                  width: spacing.xl + spacing.sm,
-                  height: spacing.xl + spacing.sm,
-                  borderRadius: radii.lg,
-                  backgroundColor: colors.primaryLight,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons name="cube-outline" size={24} color={colors.primary} />
-              </View>
-            }
+            right={<IconTile icon="cube-outline" color={colors.primary} backgroundColor={colors.primaryLight} />}
           />
 
           {error ? <Notice tone="warning" title="Showing saved GRNs" message={error} className="mb-4" /> : null}
@@ -226,18 +264,7 @@ const SiteGRNScreen = ({ route }) => {
                   className="mb-3 h-auto w-full flex-row justify-between gap-3 rounded-2xl bg-card p-4"
                   style={colors.shadowSm}
                 >
-                  <View
-                    className="bg-warning-muted"
-                    style={{
-                      width: spacing.xl + spacing.sm,
-                      height: spacing.xl + spacing.sm,
-                      borderRadius: radii.lg,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Ionicons name="time-outline" size={typography.title2.fontSize} color={colors.warning} />
-                  </View>
+                  <IconTile icon="time-outline" color={colors.warning} className="bg-warning-muted" />
                   <View style={{ flex: 1, minWidth: 0, gap: spacing.xxs }}>
                     <Text
                       numberOfLines={1}
@@ -269,7 +296,7 @@ const SiteGRNScreen = ({ route }) => {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
       <ScrollView
-        contentContainerStyle={{ padding: spacing.md, paddingBottom: spacing.xl * 7 }}
+        contentContainerStyle={{ padding: spacing.md, paddingBottom: PACKAGE_LIST_BOTTOM_PAD }}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -303,20 +330,7 @@ const SiteGRNScreen = ({ route }) => {
               ? `${grn.source_document} · ${grn.odoo_picking_name}`
               : grn.source_document
           }
-          right={
-            <View
-              style={{
-                width: spacing.xl + spacing.sm,
-                height: spacing.xl + spacing.sm,
-                borderRadius: radii.lg,
-                backgroundColor: colors.primaryLight,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Ionicons name="cube-outline" size={24} color={colors.primary} />
-            </View>
-          }
+          right={<IconTile icon="cube-outline" color={colors.primary} backgroundColor={colors.primaryLight} />}
         />
 
         {/* Submitted status */}
@@ -394,16 +408,17 @@ const SiteGRNScreen = ({ route }) => {
                   checked: isReceived,
                   disabled: submitted,
                 }}
-                className={`mb-2.5 h-auto w-full flex-row justify-between p-4 ${isReceived ? "border-success bg-success-muted" : "border-border bg-surface"}`}
+                className={`mb-2.5 h-auto w-full flex-row justify-between p-4 ${isReceived ? "bg-success-muted" : "bg-surface"}`}
                 style={{
+                  // Border colour lives here (state-driven); the className only sets the fill.
                   borderColor: isReceived ? colors.success : colors.border,
                   ...colors.shadowSm,
                 }}
               >
                 <View
                   style={{
-                    width: typography.title1.fontSize,
-                    height: typography.title1.fontSize,
+                    width: CHECKBOX_SIZE,
+                    height: CHECKBOX_SIZE,
                     borderRadius: radii.pill,
                     borderWidth: 2,
                     borderColor: isReceived ? colors.success : colors.border,
@@ -450,7 +465,7 @@ const SiteGRNScreen = ({ route }) => {
             left: 0,
             right: 0,
             padding: spacing.md,
-            paddingBottom: insets.bottom + spacing.xl * 3,
+            paddingBottom: insets.bottom + TAB_BAR_CLEARANCE,
             backgroundColor: colors.background,
             borderTopWidth: 1,
             borderTopColor: colors.border,

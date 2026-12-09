@@ -1,32 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
-import { getApiErrorMessage } from '@/lib/apiError';
+import { Phone, MapPin, RefreshCw, Search, Users } from 'lucide-react';
+import { toast } from 'sonner';
 import { adminAPI, type IPUser } from '@/api/services';
 import { useIPUsers, IP_USERS_QUERY_KEY } from '@/hooks/useIPUsers';
-import {
-  Users, CheckCircle, XCircle, Search, MapPin, Phone, Calendar,
-  CreditCard, Building2, Award, Briefcase, RefreshCw, Eye, AlertCircle
-} from 'lucide-react';
-import { StatCard } from '@/components/StatCard';
+import { getApiErrorMessage } from '@/lib/apiError';
 import { PageHeader } from '@/components/PageHeader';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card";
+import { StatusBadge } from '@/components/StatusBadge';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
   DialogContent,
@@ -34,284 +19,189 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Progress } from "@/components/ui/progress";
-import { Skeleton } from "@/components/ui/skeleton";
-import { toast } from "sonner";
+} from '@/components/ui/dialog';
+
+type Filter = 'all' | 'check' | 'verified' | 'free';
+
+const fullName = (w: IPUser) => `${w.first_name} ${w.last_name}`.trim();
+
+// is_id_verified is the one the supervisor acts on; the others are shown for information.
+const CHECKS = (w: IPUser) => [
+  { label: 'ID document', ok: w.is_id_verified },
+  { label: 'Account', ok: w.is_verified },
+  { label: 'PAN card', ok: w.is_pan_verified },
+  { label: 'Bank account', ok: w.is_bank_details_verified },
+];
 
 const Workers: React.FC = () => {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'verified' | 'pending' | 'unassigned'>('all');
-  const [selectedWorker, setSelectedWorker] = useState<IPUser | null>(null);
-  const [showDetails, setShowDetails] = useState(false);
-  const [pendingVerifyPhone, setPendingVerifyPhone] = useState<string | null>(null);
   const queryClient = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [verifyId, setVerifyId] = useState<number | null>(null);
 
-  const { data, isLoading, error, refetch } = useIPUsers();
-  const verifyMutation = useMutation({
-    mutationFn: (phoneNumber: string) => adminAPI.verifyIPUser(phoneNumber),
-    onSuccess: () => {
+  const { data, isLoading, isError, error, refetch, isFetching } = useIPUsers();
+  const workers = data ?? [];
+  const opened = workers.find((w) => w.id === openId) ?? null;
+  const verifying = workers.find((w) => w.id === verifyId) ?? null;
+
+  const verify = useMutation({
+    mutationFn: (w: IPUser) => adminAPI.verifyIPUser(w.phone_number),
+    onSuccess: (_, w) => {
       queryClient.invalidateQueries({ queryKey: IP_USERS_QUERY_KEY });
-      toast.success("Worker verified successfully");
-      setShowDetails(false);
+      toast.success(`${fullName(w)}'s identity is approved. They can now be given jobs.`);
+      setVerifyId(null);
+      setOpenId(null);
     },
-    onError: (error: AxiosError<{ message: string }>) => {
-      toast.error(error.response?.data?.message || "Failed to verify worker");
-    },
+    onError: (err) => toast.error(getApiErrorMessage(err, 'The approval did not go through. Check your connection and try again.')),
   });
 
-  const openWorkerDetails = (worker: IPUser) => {
-    setSelectedWorker(worker);
-    setShowDetails(true);
-  };
-
-  useEffect(() => {
-    const timeoutId = globalThis.setTimeout(() => {
-      setDebouncedSearchTerm(searchTerm);
-    }, 300);
-
-    return () => globalThis.clearTimeout(timeoutId);
-  }, [searchTerm]);
-
-  const onSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchTerm(e.target.value);
-  };
-
-  const workers = data || [];
-  const pendingVerifyWorker = workers.find(worker => worker.phone_number === pendingVerifyPhone);
-  const { data: identityDocuments = [], isFetching: documentsLoading, isError: documentsError, refetch: reloadDocuments } = useQuery({
-    queryKey: ['ip-identity-documents', pendingVerifyWorker?.id],
-    queryFn: () => adminAPI.getIdentityDocuments(pendingVerifyWorker!.id),
-    enabled: Boolean(pendingVerifyWorker),
+  const documents = useQuery({
+    queryKey: ['ip-identity-documents', verifying?.id],
+    queryFn: () => adminAPI.getIdentityDocuments(verifying!.id),
+    enabled: Boolean(verifying),
   });
 
-  const filteredWorkers = workers.filter(worker => {
-    const matchesSearch =
-      worker.first_name.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
-      worker.last_name.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
-      worker.phone_number.includes(debouncedSearchTerm) ||
-      worker.city.toLowerCase().includes(debouncedSearchTerm.toLowerCase());
-
-    const matchesFilter =
-      filterStatus === 'all' ||
-      (filterStatus === 'verified' && worker.is_id_verified) ||
-      (filterStatus === 'pending' && !worker.is_id_verified) ||
-      (filterStatus === 'unassigned' && !worker.is_assigned);
-
-    return matchesSearch && matchesFilter;
+  const counts = {
+    all: workers.length,
+    check: workers.filter((w) => !w.is_id_verified).length,
+    verified: workers.filter((w) => w.is_id_verified).length,
+    free: workers.filter((w) => !w.is_assigned).length,
+  };
+  const q = search.trim().toLowerCase();
+  const shown = workers.filter((w) => {
+    const matches = !q || fullName(w).toLowerCase().includes(q) || w.phone_number.includes(q) || w.city.toLowerCase().includes(q);
+    const inFilter = filter === 'all' || (filter === 'check' && !w.is_id_verified) || (filter === 'verified' && w.is_id_verified) || (filter === 'free' && !w.is_assigned);
+    return matches && inFilter;
   });
-
-  const stats = {
-    total: workers.length,
-    verified: workers.filter(w => w.is_id_verified).length,
-    pending: workers.filter(w => !w.is_id_verified).length,
-    unassigned: workers.filter(w => !w.is_assigned).length,
-  };
-
-  const getVerificationScore = (worker: IPUser) => {
-    let score = 0;
-    if (worker.is_id_verified) score++;
-    if (worker.is_pan_verified) score++;
-    if (worker.is_bank_details_verified) score++;
-    if (worker.is_verified) score++;
-    return score;
-  };
-
-  const handleVerify = (phoneNumber: string) => {
-    setPendingVerifyPhone(phoneNumber);
-  };
-
-  const confirmVerify = () => {
-    if (!pendingVerifyPhone) return;
-    verifyMutation.mutate(pendingVerifyPhone);
-    setPendingVerifyPhone(null);
-  };
-
-  if (error) {
-    return (
-      <div className="p-3 sm:p-6">
-        <Card className="max-w-md mx-auto">
-          <CardContent className="pt-6 text-center">
-            <AlertCircle className="h-12 w-12 text-destructive mx-auto mb-4" />
-            <h3 className="text-lg font-semibold mb-2">Failed to load workers</h3>
-            <p className="text-muted-foreground mb-4">
-              {getApiErrorMessage(error, 'Could not load workers. Try refreshing.')}
-            </p>
-            <Button onClick={() => refetch()}>Retry</Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6 lg:gap-8">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 sm:gap-6">
       <PageHeader
-        title="Personnel"
-        description="Manage personnel, verifications, and assignments"
+        title="Installers"
+        description="Check new installers and see who is free for a job."
         actions={
-          <Button variant="outline" size="icon" onClick={() => refetch()} disabled={isLoading} aria-label="Refresh personnel">
-            <RefreshCw className={`size-4 ${isLoading ? 'animate-spin' : ''}`} />
+          <Button variant="outline" onClick={() => refetch()} disabled={isFetching} aria-label="Refresh installers">
+            <RefreshCw className={`size-4 ${isFetching ? 'animate-spin' : ''}`} />
+            Refresh
           </Button>
         }
       />
 
-      {/* Stats Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
-        <StatCard
-          title="Total Personnel"
-          value={stats.total}
-          icon={<Users className="h-4 w-4" />}
-          loading={isLoading}
-        />
-        <StatCard
-          title="Verified"
-          value={stats.verified}
-          icon={<CheckCircle className="h-4 w-4" />}
-          loading={isLoading}
-        />
-        <StatCard
-          title="Pending"
-          value={stats.pending}
-          icon={<AlertCircle className="h-4 w-4" />}
-          loading={isLoading}
-        />
-        <StatCard
-          title="Unassigned"
-          value={stats.unassigned}
-          icon={<Briefcase className="h-4 w-4" />}
-          loading={isLoading}
-        />
-      </div>
+      {isError ? (
+        <Alert variant="destructive">
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            {workers.length ? 'The list could not be refreshed, so it may be out of date. ' : 'The installer list could not be loaded. '}
+            {getApiErrorMessage(error, 'Check your connection and try again.')}
+            <Button variant="outline" size="sm" onClick={() => refetch()}>Try again</Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
-      {/* Workers Table */}
       <Card>
-        <CardHeader>
-          <CardTitle>Personnel List</CardTitle>
-          <CardDescription>Manage verified and pending workers</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="mb-5 flex flex-col gap-3 md:flex-row md:gap-4 lg:mb-6">
+        <CardContent className="space-y-4">
+          <div className="flex flex-col gap-3 md:flex-row">
             <div className="relative flex-1">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search by name, phone, or city..."
-                className="pl-8"
-                value={searchTerm}
-                onChange={onSearchChange}
-                aria-label="Search personnel"
-              />
+              <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+              <Input placeholder="Search by name, phone or city" className="pl-8" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search installers" />
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              {(['all', 'verified', 'pending', 'unassigned'] as const).map((filter) => (
-                <Button
-                  key={filter}
-                  variant={filterStatus === filter ? "default" : "outline"}
-                  onClick={() => setFilterStatus(filter)}
-                  className="capitalize"
-                  disabled={isLoading}
-                >
-                  {filter}
+            <div className="flex flex-wrap gap-2">
+              {([['all', 'Everyone'], ['check', 'Needs checking'], ['verified', 'Verified'], ['free', 'Without a job']] as const).map(([key, label]) => (
+                <Button key={key} variant={filter === key ? 'default' : 'outline'} aria-pressed={filter === key} onClick={() => setFilter(key)} disabled={isLoading}>
+                  {label} ({counts[key]})
                 </Button>
               ))}
             </div>
           </div>
 
           {isLoading ? (
-            <TableSkeleton />
-          ) : filteredWorkers.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              <Users className="h-12 w-12 mx-auto mb-4 opacity-30" />
-              <p>No personnel found</p>
+            <div className="space-y-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-14 w-full" />)}</div>
+          ) : shown.length === 0 ? (
+            <div className="py-8 text-center text-muted-foreground">
+              <Users className="mx-auto mb-3 size-10 opacity-30" />
+              <p>{workers.length ? 'No installer matches. Clear the search or pick "Everyone".' : isError ? '' : 'No installers have signed up yet.'}</p>
             </div>
           ) : (
-            <>
-            <div className="rounded-md border md:hidden">
-              <div className="divide-y">
-                {filteredWorkers.map((worker) => (
-                  <WorkerMobileCard
-                    key={worker.id}
-                    worker={worker}
-                    getVerificationScore={getVerificationScore}
-                    onViewDetails={() => openWorkerDetails(worker)}
-                    onVerify={handleVerify}
-                    isVerifying={verifyMutation.isPending}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="hidden rounded-md border md:block md:overflow-x-auto">
-              <Table>
-                <TableHeader className="bg-muted/60">
-                  <TableRow>
-                    <TableHead>Personnel</TableHead>
-                    <TableHead>Contact</TableHead>
-                    <TableHead>Location</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Verification</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredWorkers.map((worker) => (
-                    <WorkerRow
-                      key={worker.id}
-                      worker={worker}
-                      getVerificationScore={getVerificationScore}
-                      onViewDetails={() => openWorkerDetails(worker)}
-                      onVerify={handleVerify}
-                      isVerifying={verifyMutation.isPending}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-            </>
+            <ul className="divide-y rounded-md border">
+              {shown.map((w) => (
+                <li key={w.id} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{fullName(w)}</p>
+                    <p className="text-sm text-muted-foreground">{w.phone_number}, {w.city}</p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <StatusBadge status={w.is_id_verified ? 'success' : 'warning'}>{w.is_id_verified ? 'Verified' : 'Needs checking'}</StatusBadge>
+                    <StatusBadge status={w.is_assigned ? 'info' : 'neutral'}>{w.is_assigned ? 'Has a job' : 'No job'}</StatusBadge>
+                    <Button variant="outline" size="sm" onClick={() => setOpenId(w.id)}>Open</Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </CardContent>
       </Card>
 
-      {/* Details Modal */}
-      <DetailsModal
-        worker={selectedWorker}
-        open={showDetails}
-        onOpenChange={setShowDetails}
-        onVerify={handleVerify}
-        getVerificationScore={getVerificationScore}
-      />
+      {opened ? (
+        <Dialog open onOpenChange={(open) => !open && setOpenId(null)}>
+          <DialogContent className="flex max-h-[calc(100svh-1rem)] flex-col sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>{fullName(opened)}</DialogTitle>
+              <DialogDescription>{opened.is_internal ? 'Company employee' : 'Outside partner'}. Signed up on {new Date(opened.registered_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}.</DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+              <div className="space-y-1 text-sm">
+                <p className="flex items-center gap-2"><Phone className="size-4 text-muted-foreground" /><a className="text-primary underline underline-offset-4" href={`tel:${opened.phone_number}`}>{opened.phone_number}</a></p>
+                <p className="flex items-center gap-2"><MapPin className="size-4 text-muted-foreground" />{opened.city}, {opened.pincode}</p>
+                <p>{opened.is_assigned ? 'Has a job right now.' : 'No job right now.'}</p>
+              </div>
+              <ul className="divide-y rounded-md border">
+                {CHECKS(opened).map((c) => (
+                  <li key={c.label} className="flex items-center justify-between p-3 text-sm">
+                    <span>{c.label}</span>
+                    <StatusBadge status={c.ok ? 'success' : 'neutral'}>{c.ok ? 'Checked' : 'Not checked'}</StatusBadge>
+                  </li>
+                ))}
+              </ul>
+              {opened.pan_number || opened.account_number ? (
+                <dl className="space-y-1 text-sm">
+                  {opened.pan_number ? <div className="flex justify-between gap-3"><dt className="text-muted-foreground">PAN number</dt><dd className="font-mono">{opened.pan_number}</dd></div> : null}
+                  {opened.account_number ? <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Bank account</dt><dd className="font-mono">{opened.account_number}{opened.ifsc_code ? `, ${opened.ifsc_code}` : ''}</dd></div> : null}
+                </dl>
+              ) : null}
+            </div>
+            <DialogFooter>
+              {opened.is_id_verified
+                ? <p className="text-sm text-muted-foreground">Identity already approved.</p>
+                : <Button onClick={() => setVerifyId(opened.id)}>Review identity</Button>}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
 
-      {/* Verify Confirmation Dialog */}
-      <Dialog open={pendingVerifyPhone !== null} onOpenChange={(open) => !open && setPendingVerifyPhone(null)}>
+      <Dialog open={verifying !== null} onOpenChange={(open) => !open && setVerifyId(null)}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Review identity and approve</DialogTitle>
-            <DialogDescription>
-              Verify {pendingVerifyWorker ? `${pendingVerifyWorker.first_name} ${pendingVerifyWorker.last_name}` : 'this worker'} as an{' '}
-              <span className="font-semibold text-foreground">
-                {pendingVerifyWorker?.is_internal ? 'internal employee' : 'external partner'}
-              </span>.
-            </DialogDescription>
+            <DialogTitle>Approve {verifying ? fullName(verifying) : 'this installer'}?</DialogTitle>
+            <DialogDescription>Once approved, they can be given jobs. Open the document first and make sure it is really them.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            {documentsLoading ? <p role="status">Loading identity documents…</p> : documentsError ? (
-              <div className="space-y-2"><p role="alert" className="text-destructive">Identity documents could not be loaded.</p><Button variant="outline" onClick={() => reloadDocuments()}>Try again</Button></div>
-            ) : identityDocuments.length ? (
-              <><p className="text-muted-foreground">Open the document and confirm it belongs to this person before approving.</p>
-                {identityDocuments.map((document, index) => <a className="block font-semibold text-primary underline" key={document.id} href={document.url} target="_blank" rel="noreferrer">View identity document {index + 1}{index === 0 ? ' (latest)' : ''}</a>)}
-              </>
-            ) : <p className="text-muted-foreground">No identity document has been uploaded. Confirm this person’s identity through your existing verification process before approving.</p>}
+            {documents.isFetching ? <p role="status">Loading identity documents…</p> : documents.isError ? (
+              <div className="space-y-2">
+                <p role="alert" className="text-destructive">The identity documents could not be loaded. Check your connection and try again.</p>
+                <Button variant="outline" onClick={() => documents.refetch()}>Try again</Button>
+              </div>
+            ) : documents.data?.length ? (
+              documents.data.map((d, i) => (
+                <a className="block font-semibold text-primary underline" key={d.id} href={d.url} target="_blank" rel="noreferrer">Open identity document {i + 1}{i === 0 ? ' (newest)' : ''}</a>
+              ))
+            ) : (
+              <p className="text-muted-foreground">No document has been uploaded. Only approve if you have already confirmed who they are another way.</p>
+            )}
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setPendingVerifyPhone(null)}>
-              Cancel
-            </Button>
-            <Button onClick={confirmVerify} disabled={verifyMutation.isPending || documentsLoading || documentsError || !pendingVerifyWorker}>
-              {verifyMutation.isPending ? 'Approving...' : 'Approve identity'}
+            <Button variant="outline" onClick={() => setVerifyId(null)}>Not now</Button>
+            <Button onClick={() => verifying && verify.mutate(verifying)} disabled={verify.isPending || documents.isFetching || documents.isError || !verifying}>
+              {verify.isPending ? 'Approving…' : 'Approve identity'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -319,339 +209,5 @@ const Workers: React.FC = () => {
     </div>
   );
 };
-
-// Removed: inline StatCard moved to shared @/components/StatCard
-
-const TableSkeleton: React.FC = () => (
-  <div className="space-y-4">
-    {Array.from({ length: 5 }).map((_, i) => (
-      <div key={i} className="flex items-center justify-between rounded-lg border p-4">
-        <Skeleton className="h-10 w-10 rounded-full" />
-        <div className="ml-4 flex-1 space-y-2">
-          <Skeleton className="h-4 w-2/3 sm:w-1/4" />
-          <Skeleton className="h-3 w-1/2 sm:w-1/3" />
-        </div>
-        <Skeleton className="h-6 w-16" />
-      </div>
-    ))}
-  </div>
-);
-
-const WorkerMobileCard: React.FC<{
-  worker: IPUser;
-  getVerificationScore: (worker: IPUser) => number;
-  onViewDetails: () => void;
-  onVerify: (phoneNumber: string) => void;
-  isVerifying: boolean;
-}> = ({ worker, getVerificationScore, onViewDetails, onVerify, isVerifying }) => {
-  const score = getVerificationScore(worker);
-
-  return (
-    <article className="p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <Avatar className="h-10 w-10 shrink-0">
-            <AvatarFallback className="bg-muted font-medium text-muted-foreground">
-              {worker.first_name[0]}{worker.last_name[0]}
-            </AvatarFallback>
-          </Avatar>
-          <div className="min-w-0">
-            <h3 className="truncate text-sm font-semibold">
-              {worker.first_name} {worker.last_name}
-            </h3>
-            <Badge variant={worker.is_internal ? "default" : "secondary"} className="mt-1">
-              {worker.is_internal ? 'Internal' : 'External'}
-            </Badge>
-            <p className="mt-1 text-xs text-muted-foreground">ID: <span className="font-mono tabular-nums">{worker.id}</span></p>
-          </div>
-        </div>
-        <Badge variant={worker.is_assigned ? "secondary" : "outline"} className="shrink-0">
-          {worker.is_assigned ? 'Assigned' : 'Unassigned'}
-        </Badge>
-      </div>
-
-      <div className="mt-4 grid grid-cols-1 gap-2 text-sm text-muted-foreground">
-        <div className="flex items-center gap-2">
-          <Phone className="h-3.5 w-3.5" />
-          <span>{worker.phone_number}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <MapPin className="h-3.5 w-3.5" />
-          <span>{worker.city}, {worker.pincode}</span>
-        </div>
-      </div>
-
-      <div className="mt-4 space-y-1">
-        <div className="flex justify-between text-xs text-muted-foreground">
-          <span>Verification progress</span>
-          <span className="font-mono tabular-nums">{score}/4</span>
-        </div>
-        <Progress value={(score / 4) * 100} className="h-2" />
-      </div>
-
-      <div className="mt-4 grid grid-cols-2 gap-2">
-        <Button variant="outline" size="sm" onClick={onViewDetails}>
-          <Eye className="mr-2 h-4 w-4" />
-          Details
-        </Button>
-        {worker.is_id_verified ? (
-          <Button size="sm" variant="secondary" disabled>
-            Verified
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            onClick={() => onVerify(worker.phone_number)}
-            disabled={isVerifying}
-          >
-            {isVerifying ? 'Verifying...' : 'Verify'}
-          </Button>
-        )}
-      </div>
-    </article>
-  );
-};
-
-const WorkerRow: React.FC<{
-  worker: IPUser;
-  getVerificationScore: (worker: IPUser) => number;
-  onViewDetails: () => void;
-  onVerify: (phoneNumber: string) => void;
-  isVerifying: boolean;
-}> = ({ worker, getVerificationScore, onViewDetails, onVerify, isVerifying }) => {
-  const score = getVerificationScore(worker);
-
-  return (
-    <TableRow>
-      <TableCell>
-        <div className="flex items-center gap-3">
-          <Avatar className="h-9 w-9">
-            <AvatarFallback className="bg-muted text-muted-foreground font-medium">
-              {worker.first_name[0]}{worker.last_name[0]}
-            </AvatarFallback>
-          </Avatar>
-          <div>
-            <div className="flex items-center gap-2">
-              <p className="font-medium leading-none">{worker.first_name} {worker.last_name}</p>
-              <Badge variant={worker.is_internal ? "default" : "secondary"}>
-                {worker.is_internal ? 'Internal' : 'External'}
-              </Badge>
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">ID: <span className="font-mono tabular-nums">{worker.id}</span></p>
-          </div>
-        </div>
-      </TableCell>
-      <TableCell>
-        <div className="flex items-center gap-2 text-sm">
-          <Phone className="h-3 w-3 text-muted-foreground" />
-          {worker.phone_number}
-        </div>
-      </TableCell>
-      <TableCell>
-        <div className="flex items-center gap-2 text-sm">
-          <MapPin className="h-3 w-3 text-muted-foreground" />
-          {worker.city}, {worker.pincode}
-        </div>
-      </TableCell>
-      <TableCell>
-        <Badge variant={worker.is_assigned ? "secondary" : "outline"}>
-          {worker.is_assigned ? 'Assigned' : 'Unassigned'}
-        </Badge>
-      </TableCell>
-      <TableCell>
-        <div className="w-full max-w-[120px] space-y-1">
-          <div className="flex justify-between text-xs text-muted-foreground">
-            <span>Progress</span>
-            <span className="font-mono tabular-nums">{score}/4</span>
-          </div>
-          <Progress value={(score / 4) * 100} className="h-2" />
-        </div>
-      </TableCell>
-      <TableCell className="text-right">
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onViewDetails}
-            aria-label="View details"
-          >
-            <Eye className="h-4 w-4" />
-          </Button>
-          {!worker.is_id_verified && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onVerify(worker.phone_number)}
-              disabled={isVerifying}
-            >
-              {isVerifying ? 'Verifying...' : 'Verify'}
-            </Button>
-          )}
-        </div>
-      </TableCell>
-    </TableRow>
-  );
-};
-
-const DetailsModal: React.FC<{
-  worker: IPUser | null;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onVerify: (phoneNumber: string) => void;
-  getVerificationScore: (worker: IPUser) => number;
-}> = ({
-  worker,
-  open,
-  onOpenChange,
-  onVerify,
-  getVerificationScore,
-}) => {
-  if (!worker) return null;
-
-  const score = getVerificationScore(worker);
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100svh-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
-        <DialogHeader className="shrink-0 border-b p-4 sm:p-6">
-          <DialogTitle>Personnel Details</DialogTitle>
-        </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="space-y-6">
-            {/* Worker Header */}
-            <div className="flex items-center gap-4 rounded-xl border bg-muted/30 p-4 sm:p-6">
-              <Avatar className="h-14 w-14 shrink-0 sm:h-16 sm:w-16">
-                <AvatarFallback className="text-xl">
-                  {worker.first_name[0]}{worker.last_name[0]}
-                </AvatarFallback>
-              </Avatar>
-              <div className="min-w-0">
-                <h3 className="truncate text-lg font-bold sm:text-xl">{worker.first_name} {worker.last_name}</h3>
-                <p className="text-muted-foreground">ID: {worker.id}</p>
-              </div>
-            </div>
-
-            {/* Basic Info */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <InfoField label="Phone" value={worker.phone_number} icon={<Phone />} />
-              <InfoField label="Location" value={`${worker.city}, ${worker.pincode}`} icon={<MapPin />} />
-              <InfoField label="Registered" value={new Date(worker.registered_at).toLocaleDateString()} icon={<Calendar />} />
-              <div className="space-y-1">
-                <p className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Briefcase className="h-3 w-3" /> Registration Type
-                </p>
-                <Badge variant={worker.is_internal ? "default" : "secondary"}>
-                  {worker.is_internal ? 'Internal Employee' : 'External Partner'}
-                </Badge>
-              </div>
-              <div className="space-y-1">
-                <p className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Briefcase className="h-3 w-3" /> Status
-                </p>
-                <Badge variant={worker.is_assigned ? "secondary" : "outline"}>
-                  {worker.is_assigned ? 'Assigned' : 'Unassigned'}
-                </Badge>
-              </div>
-            </div>
-
-            <Separator />
-
-            {/* Verification Status */}
-            <div>
-              <h4 className="font-semibold mb-3 flex items-center gap-2 text-sm">
-                <Award className="h-4 w-4" /> Verification Status ({score}/4)
-              </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {[
-                  { label: 'ID Verified', value: worker.is_id_verified },
-                  { label: 'Account Verified', value: worker.is_verified },
-                  { label: 'PAN Verified', value: worker.is_pan_verified },
-                  { label: 'Bank Verified', value: worker.is_bank_details_verified },
-                ].map((item, idx) => (
-                  <div key={idx} className="p-3 rounded border flex items-center justify-between">
-                    <span className="text-sm font-medium">{item.label}</span>
-                    {item.value ?
-                      <CheckCircle className="h-4 w-4 text-primary" /> :
-                      <XCircle className="h-4 w-4 text-muted-foreground" />
-                    }
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Financial Details */}
-            {(worker.pan_number || worker.account_number) && <Separator />}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {worker.pan_number && (
-                <DetailSection
-                  title="PAN Details"
-                  icon={<CreditCard className="h-4 w-4" />}
-                  items={[
-                    { label: 'Number', value: worker.pan_number },
-                    ...(worker.pan_name ? [{ label: 'Name', value: worker.pan_name }] : []),
-                  ]}
-                />
-              )}
-
-              {worker.account_number && (
-                <DetailSection
-                  title="Bank Details"
-                  icon={<Building2 className="h-4 w-4" />}
-                  items={[
-                    { label: 'Account', value: worker.account_number },
-                    { label: 'IFSC', value: worker.ifsc_code || '' },
-                  ]}
-                />
-              )}
-            </div>
-
-            {/* Verify Button */}
-            {!worker.is_id_verified && (
-              <div className="pt-4">
-                <Button
-                  className="w-full"
-                  size="lg"
-                  onClick={() => onVerify(worker.phone_number)}
-                >
-                  Verify Personnel
-                </Button>
-              </div>
-            )}
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-};
-
-const InfoField: React.FC<{ label: string; value: string; icon: React.ReactNode }> = ({ label, value, icon }) => (
-  <div className="space-y-1">
-    <p className="text-xs text-muted-foreground flex items-center gap-1">
-      {icon} {label}
-    </p>
-    <p className="font-medium text-sm">{value}</p>
-  </div>
-);
-
-const DetailSection: React.FC<{
-  title: string;
-  icon: React.ReactNode;
-  items: Array<{ label: string; value: string }>;
-}> = ({ title, icon, items }) => (
-  <div>
-    <h4 className="font-semibold mb-3 flex items-center gap-2 text-sm">
-      {icon} {title}
-    </h4>
-    <div className="bg-muted/30 border rounded-lg p-3 space-y-2 text-sm">
-      {items.map((item, idx) => (
-        <div key={idx} className="flex flex-col gap-1 sm:flex-row sm:justify-between">
-          <span className="text-muted-foreground">{item.label}:</span>
-          <span className="break-all font-mono font-medium">{item.value}</span>
-        </div>
-      ))}
-    </div>
-  </div>
-);
 
 export default Workers;

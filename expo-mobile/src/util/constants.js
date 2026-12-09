@@ -30,21 +30,14 @@ export const JOB_STATUS = {
 };
 
 export const JOB_STATUS_LABELS = {
-  [JOB_STATUS.CREATED]: "Created",
-  [JOB_STATUS.IN_PROGRESS]: "In Progress",
-  [JOB_STATUS.COMPLETED]: "Completed",
+  [JOB_STATUS.CREATED]: "Not started",
+  pending_approval: "Waiting for approval",
+  creation_rejected: "Rejected",
+  [JOB_STATUS.IN_PROGRESS]: "Working",
+  [JOB_STATUS.COMPLETED]: "Done",
   [JOB_STATUS.PAUSED]: "Paused",
 };
 
-// NativeWind classes (used where Tailwind is available)
-export const JOB_STATUS_COLORS = {
-  [JOB_STATUS.CREATED]: "bg-surface-alt text-muted-foreground",
-  [JOB_STATUS.IN_PROGRESS]: "bg-warning-muted text-warning-muted-foreground",
-  [JOB_STATUS.COMPLETED]: "bg-success-muted text-success-muted-foreground",
-  [JOB_STATUS.PAUSED]: "bg-warning-muted text-warning-muted-foreground",
-};
-
-// Raw style values for inline RN styles (used in JobCard left-border accent)
 // Status roles, resolved against whichever palette is active — a badge should never
 // carry a hardcoded shade that only works on one background.
 export const JOB_STATUS_ROLE = {
@@ -54,28 +47,14 @@ export const JOB_STATUS_ROLE = {
   [JOB_STATUS.PAUSED]: "warning",
 };
 
-// `colors` is the object from useTheme(); tint is the badge fill behind the label.
-export const statusAccent = (colors, status) => {
-  const role = JOB_STATUS_ROLE[status] || "neutral";
-  const base = role === "neutral" ? colors.textMuted : colors[role];
-  return {
-    border: base,
-    badge: colors.surfaceAlt,
-    text: role === "neutral" ? colors.textSecondary : base,
-    dot: base,
-  };
-};
-
-
-
 // Roster day states, as computed by the backend (app/routes/roster.py::_entry_status).
 export const ROSTER_STATUS_LABEL = {
   blocked: "Not started",
   scheduled: "Scheduled",
-  check_in_open: "Check-in open",
+  check_in_open: "Check in open",
   checked_in: "On site",
   report_due: "Report due",
-  completed: "Completed",
+  completed: "Checked out",
   auto_closed: "Auto closed",
   missed: "Missed",
 };
@@ -119,7 +98,7 @@ export const ROUTES = {
   NOT_FOUND: "NotFound",
   SITE_GRN: "SiteGRN",
   ROSTER: "Roster",
-  DAILY_REPORT: "DailyReport",
+  CHECK_IN: "CheckIn",
 };
 
 // Placeholder text for form inputs
@@ -141,12 +120,10 @@ export const PLACEHOLDERS = {
 
 export const THEME = palette.light;
 
-export const DARK_THEME = palette.dark;
-
-export const getColors = (colorScheme = "light") => {
-  const theme = colorScheme === "dark" ? DARK_THEME : THEME;
-  const shadows =
-    colorScheme === "dark" ? shadowTokens.dark : shadowTokens.light;
+// The app is light-only; the dark palette was removed as dead code.
+export const getColors = () => {
+  const theme = THEME;
+  const shadows = shadowTokens.light;
 
   return {
     ...theme,

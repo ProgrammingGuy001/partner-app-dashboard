@@ -20,6 +20,8 @@ class User(Base):
     # Owns the account lifecycle (create/disable/promote admins). Kept as a flag
     # alongside is_superadmin rather than a role enum so existing checks stay valid.
     is_city_ops: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Shown to installers on their jobs so they can call the supervisor.
+    phone_number: Mapped[str | None] = mapped_column(String, nullable=True)
     is_dev: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 

@@ -16,7 +16,6 @@ from .otp_session import OTPSession  # noqa: F401
 from .attendance import DailyAttendance  # noqa: F401
 from .roster import JobRosterEntry, RosterSlotSetting  # noqa: F401
 from .invoice_request import InvoiceRequest  # noqa: F401
-from .job_approval_request import JobApprovalRequest  # noqa: F401
 from .admin_attendance import AdminAttendance  # noqa: F401
 from .refresh_token import RefreshToken  # noqa: F401
 from .site_grn import SiteGRN, GRNPackage  # noqa: F401
@@ -25,5 +24,3 @@ from .site_requisite import SiteRequisite  # noqa: F401
 from .purchase_order_request import PurchaseOrderRequest  # noqa: F401
 from .sunday_work_request import SundayWorkRequest  # noqa: F401
 from .dev_audit_log import DevAuditLog  # noqa: F401
-
-from .field import JobActiveDay, ECLocation, FieldAttendance  # noqa: F401

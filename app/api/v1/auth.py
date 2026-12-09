@@ -30,12 +30,19 @@ from app.schemas.ip import (
     MobileAuthResponse,
     RefreshTokenResponse,
 )
-from app.services.otp_service import OTPService
+from app.services.otp_service import OTPRateLimited, OTPService
 from app.utils.rate_limiter import limiter
 from app.api.deps import get_current_user
 from app.api.cookie_security import cookie_bearer
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+def _send_login_otp(db: Session, phone_number: str, first_name: str) -> dict:
+    try:
+        return OTPService.send_otp(db, phone_number, first_name)
+    except OTPRateLimited as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
 
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -48,7 +55,7 @@ def register_user(request: Request, user_data: UserRegistration, db: Session = D
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User with this phone_number number already exists"
+            detail="We could not create an account with these details. If you already registered, go back and log in."
         )
 
     # Create new ip
@@ -84,11 +91,11 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
     user = db.query(ip).filter(ip.phone_number == phone_number).first()
     if user:
         first_name = user.first_name.split()[0] if user.first_name else "User"
-        otp_result = OTPService.send_otp(db, phone_number, first_name)
+        otp_result = _send_login_otp(db, phone_number, first_name)
         if not otp_result["success"]:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to send OTP. Please try again."
+                detail="We could not send the code. Wait a moment and tap 'Send code again'."
             )
 
     return {
@@ -109,12 +116,16 @@ def verify_otp(request: Request, otp_data: OTPVerification, response: Response, 
 
     # Same error for unknown phone and wrong OTP — prevents phone enumeration.
     user = db.query(ip).filter(ip.phone_number == phone_number).first()
-    is_valid = bool(user) and OTPService.verify_otp(db, phone_number, otp_data.otp)
+    if user:
+        is_valid = OTPService.verify_otp(db, phone_number, otp_data.otp)
+    else:
+        OTPService.burn_verify_time(otp_data.otp)  # same hashing cost as a known number
+        is_valid = False
 
     if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired OTP"
+            detail="That code is wrong or has expired. Check the SMS and type it again, or tap 'Send code again'."
         )
 
     # Update user verification status
@@ -157,11 +168,11 @@ def resend_otp(request: Request, login_data: LoginRequest, db: Session = Depends
     user = db.query(ip).filter(ip.phone_number == phone_number).first()
     if user:
         first_name = user.first_name.split()[0] if user.first_name else "User"
-        otp_result = OTPService.send_otp(db, phone_number, first_name)
+        otp_result = _send_login_otp(db, phone_number, first_name)
         if not otp_result["success"]:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to send OTP. Please try again."
+                detail="We could not send the code. Wait a moment and tap 'Send code again'."
             )
 
     return {

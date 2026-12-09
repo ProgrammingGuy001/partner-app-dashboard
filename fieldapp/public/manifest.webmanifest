@@ -1,9 +1,0 @@
-{
-  "name": "Modula Field",
-  "short_name": "Field",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#fbf9f5",
-  "theme_color": "#fbf9f5",
-  "icons": [{ "src": "/logo.png", "sizes": "any", "type": "image/png" }]
-}

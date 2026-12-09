@@ -1,15 +1,16 @@
 """Inbound webhook for Odoo CRM lead stage changes.
 
-Odoo's stock "Send Webhook Notification" server action posts plain JSON with no custom
-headers, so the shared secret rides in the query string instead of an Authorization header.
+The shared secret is read from the X-Webhook-Secret header. The old `?token=` query
+parameter still works for the CRM already configured with it, but it ends up in access
+logs, so switch the CRM to the header.
 """
+import hmac
 import logging
-import secrets
 from datetime import datetime
 from functools import lru_cache
-from typing import Optional
+from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -103,7 +104,8 @@ def receive_crm_lead(
     request: Request,
     response: Response,
     payload: CrmLeadPayload,
-    token: str = Query(min_length=1),
+    token: Optional[str] = Query(None, min_length=1),
+    x_webhook_secret: Annotated[Optional[str], Header()] = None,
     db: Session = Depends(get_db),
 ):
     """Create a job for a CRM lead that entered a field-work stage.
@@ -113,7 +115,12 @@ def receive_crm_lead(
     """
     if not settings.CRM_WEBHOOK_SECRET:
         raise HTTPException(status_code=503, detail="CRM webhook is not configured")
-    if not secrets.compare_digest(token, settings.CRM_WEBHOOK_SECRET):
+    # Prefer the header: a secret in the query string lands in proxy/access logs.
+    # ponytail: query `token` kept only until the CRM is switched to X-Webhook-Secret.
+    supplied = x_webhook_secret or token or ""
+    if not hmac.compare_digest(
+        supplied.encode(), settings.CRM_WEBHOOK_SECRET.encode()
+    ):
         raise HTTPException(status_code=401, detail="Invalid webhook token")
 
     job_type = STAGE_JOB_TYPES.get(payload.stage_id)

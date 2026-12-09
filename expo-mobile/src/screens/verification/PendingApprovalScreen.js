@@ -135,7 +135,7 @@ const PendingApprovalScreen = () => {
               <View className="flex-1">
                 <Text className="text-sm font-semibold text-foreground">{item.label}</Text>
                 {item.pending && (
-                  <Text className="mt-0.5" style={[typography.micro, { color: colors.warning }]}>Pending admin review</Text>
+                  <Text className="mt-0.5" style={[typography.micro, { color: colors.warning }]}>Waiting for your supervisor</Text>
                 )}
               </View>
               {item.completed && (
@@ -149,7 +149,7 @@ const PendingApprovalScreen = () => {
         <Notice
           tone="info"
           title="What happens next?"
-          message={"An admin will review your ID document. Pull down to refresh your approval status, or log out and check again later."}
+          message={"Your supervisor will review your ID document. Pull down to refresh your approval status, or come back later."}
         />
 
         <View className="mt-5">

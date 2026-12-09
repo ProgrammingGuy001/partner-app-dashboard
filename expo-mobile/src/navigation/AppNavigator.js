@@ -9,12 +9,11 @@ import { authApi } from '../api/authApi';
 import LoginScreen from '../screens/auth/LoginScreen';
 import RegisterScreen from '../screens/auth/RegisterScreen';
 import OTPScreen from '../screens/auth/OTPScreen';
-import DashboardScreen from '../screens/dashboard/DashboardScreen';
+import DashboardScreen, { CheckInScreen } from '../screens/dashboard/DashboardScreen';
 import JobDetailScreen from '../screens/dashboard/JobDetailScreen';
 import VerificationScreen from '../screens/verification/VerificationScreen';
 import PendingApprovalScreen from '../screens/verification/PendingApprovalScreen';
 import ChecklistScreen from '../screens/checklist/ChecklistScreen';
-import DailyReportScreen from '../screens/report/DailyReportScreen';
 import SiteRequisiteScreen from '../screens/requisite/SiteRequisiteScreen';
 import BucketScreen from '../screens/requisite/BucketScreen';
 import ReviewScreen from '../screens/requisite/ReviewScreen';
@@ -33,23 +32,32 @@ import { logger } from '../util/helpers';
 import * as SecureStore from '../util/secureStore';
 import { Button } from '@/components/ui/button';
 import { radii, spacing, typography } from '../theme/designSystem';
+import { TAB_BAR_BOTTOM_MIN, TAB_BAR_HEIGHT, TAB_BAR_MARGIN, TAB_BAR_RADIUS } from './tabBarMetrics';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
+// Stack header title: midway between body (16) and title3 (18).
+const HEADER_TITLE_SIZE = (typography.body.fontSize + typography.title3.fontSize) / 2;
+
+// Square box around each tab icon — fits the 24px glyph plus the active-dot overhang.
+const TAB_ICON_BOX = spacing.xl + spacing.xs;
+
 // Tab configuration: icon names (inactive / active), label
 const TAB_CONFIG = {
-  [ROUTES.DASHBOARD]: { inactive: 'home-outline', active: 'home', label: 'Dashboard' },
-  [ROUTES.SITE_REQUISITE]: { inactive: 'construct-outline', active: 'construct', label: 'Requisites' },
-  [ROUTES.SITE_GRN]: { inactive: 'cube-outline', active: 'cube', label: 'Site GRN' },
-  [ROUTES.ROSTER]: { inactive: 'calendar-outline', active: 'calendar', label: 'Roster' },
-  [ROUTES.ACCOUNT]: { inactive: 'person-circle-outline', active: 'person-circle', label: 'Account' },
+  [ROUTES.DASHBOARD]: { inactive: 'home-outline', active: 'home', label: 'Home' },
+  [ROUTES.CHECK_IN]: { inactive: 'camera-outline', active: 'camera', label: 'Check in/out' },
+  [ROUTES.SITE_REQUISITE]: { inactive: 'construct-outline', active: 'construct', label: 'Order materials' },
+  [ROUTES.ACCOUNT]: { inactive: 'ellipsis-horizontal-circle-outline', active: 'ellipsis-horizontal-circle', label: 'More' },
 };
+
+// Reachable from More, not shown in the bar.
+const hiddenTab = { tabBarItemStyle: { display: 'none' } };
 
 const MainTabs = () => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const tabBottom = Math.max(insets.bottom, spacing.sm);
+  const tabBottom = Math.max(insets.bottom, TAB_BAR_BOTTOM_MIN);
 
   return (
     <Tab.Navigator
@@ -59,9 +67,9 @@ const MainTabs = () => {
         tabBarInactiveTintColor: colors.textMuted,
         tabBarShowLabel: true,
         tabBarLabelStyle: {
-          fontSize: typography.micro.fontSize,
-          lineHeight: typography.micro.lineHeight,
-          fontWeight: typography.micro.fontWeight,
+          fontSize: typography.caption.fontSize,
+          lineHeight: typography.caption.lineHeight,
+          fontWeight: typography.captionStrong.fontWeight,
           letterSpacing: 0,
           marginTop: 0,
           marginBottom: 0,
@@ -69,11 +77,11 @@ const MainTabs = () => {
         tabBarStyle: {
           position: 'absolute',
           bottom: tabBottom,
-          left: 16,
-          right: 16,
+          left: TAB_BAR_MARGIN,
+          right: TAB_BAR_MARGIN,
           backgroundColor: colors.surface,
-          borderRadius: (radii.xl + radii.xxl) / 2,
-          height: spacing.xl * 2 + spacing.xxs,
+          borderRadius: TAB_BAR_RADIUS,
+          height: TAB_BAR_HEIGHT,
           paddingTop: spacing.sm,
           paddingBottom: spacing.xs,
           borderTopWidth: 0,
@@ -96,8 +104,8 @@ const MainTabs = () => {
             <View style={{
               alignItems: 'center',
               justifyContent: 'center',
-              height: spacing.xl + spacing.xs,
-              width: spacing.xl + spacing.xs,
+              height: TAB_ICON_BOX,
+              width: TAB_ICON_BOX,
             }}>
               {focused && (
                 <View style={{
@@ -125,28 +133,22 @@ const MainTabs = () => {
         options={{ title: TAB_CONFIG[ROUTES.DASHBOARD].label }}
       />
       <Tab.Screen
+        name={ROUTES.CHECK_IN}
+        component={CheckInScreen}
+        options={{ title: TAB_CONFIG[ROUTES.CHECK_IN].label }}
+      />
+      <Tab.Screen
         name={ROUTES.SITE_REQUISITE}
         component={SiteRequisiteScreen}
         options={{ title: TAB_CONFIG[ROUTES.SITE_REQUISITE].label }}
       />
       <Tab.Screen
-        name={ROUTES.ROSTER}
-        component={RosterScreen}
-        options={{ title: TAB_CONFIG[ROUTES.ROSTER].label }}
-      />
-      <Tab.Screen
-        name={ROUTES.SITE_GRN}
-        component={SiteGRNScreen}
-        options={{ title: TAB_CONFIG[ROUTES.SITE_GRN].label }}
-      />
-      <Tab.Screen
         name={ROUTES.ACCOUNT}
         component={AccountScreen}
-        options={{
-          title: TAB_CONFIG[ROUTES.ACCOUNT].label,
-          tabBarItemStyle: { display: 'none' },
-        }}
+        options={{ title: TAB_CONFIG[ROUTES.ACCOUNT].label }}
       />
+      <Tab.Screen name={ROUTES.ROSTER} component={RosterScreen} options={hiddenTab} />
+      <Tab.Screen name={ROUTES.SITE_GRN} component={SiteGRNScreen} options={hiddenTab} />
     </Tab.Navigator>
   );
 };
@@ -251,11 +253,9 @@ const AppNavigator = () => {
         } catch (error) {
           logger.warn('AppNavigator', `Session hydration failed: ${error?.message}`);
           if (mounted) {
+            // Only a real auth failure ends the session. On a network or server error the
+            // saved sign-in stays; the offline banner explains and the splash still resolves.
             if (error?.status === 401) {
-              await useAuthStore.getState().clearAuth();
-            } else {
-              // Network timeout or server error - still resolve to prevent infinite splash
-              logger.warn('AppNavigator', 'Network error during session check, clearing auth');
               await useAuthStore.getState().clearAuth();
             }
           }
@@ -295,7 +295,7 @@ const AppNavigator = () => {
     },
     headerTitleStyle: {
       color: colors.text,
-      fontSize: (typography.body.fontSize + typography.title3.fontSize) / 2,
+      fontSize: HEADER_TITLE_SIZE,
       fontWeight: typography.title3.fontWeight,
       letterSpacing: 0,
     },
@@ -320,9 +320,8 @@ const AppNavigator = () => {
       ) : fullyVerified ? (
         <>
           <Stack.Screen name={ROUTES.MAIN_TABS} component={MainTabs} options={{ headerShown: false }} />
-          <Stack.Screen name={ROUTES.JOB_DETAIL} component={JobDetailScreen} options={{ title: 'Job Detail' }} />
+          <Stack.Screen name={ROUTES.JOB_DETAIL} component={JobDetailScreen} options={{ title: 'Job' }} />
           <Stack.Screen name={ROUTES.CHECKLIST} component={ChecklistScreen} options={{ title: 'Checklist' }} />
-          <Stack.Screen name={ROUTES.DAILY_REPORT} component={DailyReportScreen} options={{ title: 'Daily Report' }} />
           <Stack.Screen name={ROUTES.BUCKET} component={BucketScreen} options={{ headerShown: false }} />
           <Stack.Screen name={ROUTES.REVIEW} component={ReviewScreen} options={{ headerShown: false }} />
           <Stack.Screen name={ROUTES.SUBMIT} component={SubmitScreen} options={{ headerShown: false }} />

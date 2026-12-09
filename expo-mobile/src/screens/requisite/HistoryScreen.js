@@ -26,6 +26,9 @@ import ScreenHeader from '../../components/common/ScreenHeader';
 import { getApiErrorMessage } from '../../api/apiErrors';
 import { spacing, typography } from '../../theme/designSystem';
 
+// Generous bottom padding so the last card scrolls well clear of the screen edge (128px).
+const LIST_BOTTOM_PADDING = spacing.xl * 4;
+
 const HistoryScreen = ({ navigation }) => {
   const toast = useToast();
   const { px } = useResponsive();
@@ -140,7 +143,7 @@ const HistoryScreen = ({ navigation }) => {
   return (
     <SafeAreaView className="flex-1 bg-background">
       <ScrollView
-        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: spacing.xl * 4 }}
+        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: LIST_BOTTOM_PADDING }}
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -205,10 +208,10 @@ const HistoryScreen = ({ navigation }) => {
               onPress={handleRefresh}
               loading={refreshing}
               accessibilityRole="button"
-              accessibilityLabel="Retry loading requisite history"
+              accessibilityLabel="Try loading again"
               accessibilityState={{ disabled: refreshing, busy: refreshing }}
             >
-              <Text>Retry</Text>
+              <Text>Try again</Text>
             </Button>
           </View>
         ) : null}
@@ -265,7 +268,7 @@ const HistoryScreen = ({ navigation }) => {
                         </Text>
                       </View>
                       <Text className="text-xs text-muted-foreground font-semibold">
-                        Created: {formatters.dateTime(item.created_date) || "N/A"}
+                        Added: {formatters.dateTime(item.created_date) || "N/A"}
                       </Text>
                     </View>
                     <View className="flex-row items-center gap-2">
@@ -318,7 +321,7 @@ const HistoryScreen = ({ navigation }) => {
                             onPress={() => runAction(item.id, () => bomAPI.retrySync(item.id), 'Odoo sync retried')}
                           >
                             <Ionicons name="refresh" size={15} color={colors.primary} />
-                            <Text>Retry sync</Text>
+                            <Text>Try sync again</Text>
                           </Button>
                         ) : null}
                         <Button

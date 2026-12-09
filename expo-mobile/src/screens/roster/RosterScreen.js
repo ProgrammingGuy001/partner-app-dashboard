@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
 import Ionicons from '@react-native-vector-icons/ionicons';
 import { Text } from '@/components/ui/text';
 import ScreenHeader from '../../components/common/ScreenHeader';
@@ -12,7 +13,7 @@ import { getApiErrorMessage } from '../../api/apiErrors';
 import { getRoster } from '../../api/rosterApi';
 import { useTheme } from '../../hooks/useTheme';
 import { spacing } from '../../theme/designSystem';
-import { ROSTER_STATUS_LABEL } from '../../util/constants';
+import { ROSTER_STATUS_LABEL, ROUTES } from '../../util/constants';
 
 const toIso = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
 const fromIso = (value) => new Date(`${value}T00:00:00`);
@@ -28,6 +29,7 @@ const statusTone = {
 
 export default function RosterScreen() {
   const { colors } = useTheme();
+  const navigation = useNavigation();
   const [weekStart, setWeekStart] = useState(toIso(new Date()));
   const [selectedDay, setSelectedDay] = useState(toIso(new Date()));
   const [roster, setRoster] = useState({ slots: [], entries: [] });
@@ -58,8 +60,8 @@ export default function RosterScreen() {
     setSelectedDay(next);
   };
   const entries = roster.entries.filter((entry) => entry.work_date === selectedDay);
-  const hasAssignments = roster.entries.length > 0;
-  const hasRosterData = roster.slots.length > 0 || hasAssignments;
+  const hasJobs = roster.entries.length > 0;
+  const hasRosterData = roster.slots.length > 0 || hasJobs;
   const fatalError = Boolean(error && !hasRosterData);
   const partial = roster.slots.length !== 2 || Boolean(error && hasRosterData);
 
@@ -72,9 +74,8 @@ export default function RosterScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); try { await loadRoster(); } finally { setRefreshing(false); } }} tintColor={colors.primary} />}
       >
         <ScreenHeader
-          eyebrow="Field operations"
-          title="My roster"
-          subtitle="Your daily job and attendance status"
+          title="My schedule"
+          subtitle="Your jobs for each day"
           right={<View className="h-11 w-11 items-center justify-center rounded-2xl bg-primary-light"><Ionicons name="calendar-outline" size={22} color={colors.primary} /></View>}
         />
 
@@ -106,16 +107,16 @@ export default function RosterScreen() {
           })}
         </ScrollView>
 
-        {loading ? <Loader text="Loading roster" /> : null}
-        {!loading && fatalError ? <Notice tone="danger" title="Roster unavailable" message={error} className="mb-3" /> : null}
+        {loading ? <Loader text="Loading your schedule" /> : null}
+        {!loading && fatalError ? <Notice tone="danger" title="Your schedule did not load" message={error} className="mb-3" /> : null}
         {!loading && fatalError ? <Button variant="outline" onPress={loadRoster}><Text>Try again</Text></Button> : null}
-        {!loading && !fatalError && partial ? <Notice tone="warning" title="Roster may be incomplete" message={error || 'Assignment times are shown where available.'} className="mb-3" /> : null}
+        {!loading && !fatalError && partial ? <Notice tone="warning" title="Some times are missing" message={error || 'We show the times we have.'} className="mb-3" /> : null}
 
-        {!loading && !fatalError && !hasAssignments ? (
-          <EmptyState icon="calendar-clear-outline" title="No assignments this week" subtitle="Use the week controls to review another date range." />
+        {!loading && !fatalError && !hasJobs ? (
+          <EmptyState icon="calendar-clear-outline" title="No jobs this week" subtitle="Use the arrows to look at another week." />
         ) : null}
 
-        {!loading && !fatalError && hasAssignments ? (
+        {!loading && !fatalError && hasJobs ? (
           <View className="gap-3">
             {[1, 2].map((slotNumber) => {
               const slot = roster.slots.find((item) => item.slot_number === slotNumber);
@@ -124,7 +125,7 @@ export default function RosterScreen() {
                 <Card key={slotNumber} elevated>
                   <View className="mb-4 flex-row items-center justify-between">
                     <View>
-                      <Text className="text-xs font-extrabold uppercase text-muted-foreground">Slot {slotNumber}</Text>
+                      <Text className="text-xs font-extrabold uppercase text-muted-foreground">Time {slotNumber}</Text>
                       <Text className="mt-1 text-sm font-semibold text-foreground">{entry?.slot_start && entry?.slot_end ? `${entry.slot_start}–${entry.slot_end}` : slot ? `${slot.start_time}–${slot.end_time}` : 'Time pending'}</Text>
                     </View>
                     {entry ? <StatusBadge label={ROSTER_STATUS_LABEL[entry.status] || entry.status} tone={statusTone[entry.status]} /> : null}
@@ -137,12 +138,13 @@ export default function RosterScreen() {
                         <Text className="flex-1 text-sm text-muted-foreground">{entry.job?.customer_city || 'Location pending'}</Text>
                       </View>
                       <Text className="mt-2 text-sm text-muted-foreground">{entry.job?.type || 'Job'}{entry.job?.status ? ` · ${entry.job.status.replaceAll('_', ' ')}` : ''}</Text>
-                      {entry.status === 'blocked' ? <Text className="mt-3 text-xs text-warning">Attendance opens after the admin starts this job.</Text> : null}
+                      <Button variant="outline" className="mt-3 w-full" onPress={() => navigation.navigate(ROUTES.JOB_DETAIL, { id: entry.job_id })}><Text>Open job</Text></Button>
+                      {entry.status === 'blocked' ? <Text className="mt-3 text-xs text-warning">You cannot check in to this job yet. Open the job to see why.</Text> : null}
                     </View>
                   ) : (
                     <View className="items-center py-5">
                       <Ionicons name="calendar-clear-outline" size={24} color={colors.textMuted} />
-                      <Text className="mt-2 text-sm text-muted-foreground">No assignment</Text>
+                      <Text className="mt-2 text-sm text-muted-foreground">No job</Text>
                     </View>
                   )}
                 </Card>

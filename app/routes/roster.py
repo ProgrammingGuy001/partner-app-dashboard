@@ -7,6 +7,7 @@ from fastapi.responses import Response
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -118,6 +119,7 @@ def _job_payload(job: Job) -> dict:
         if job.assigned_ip
         else None,
         "supervisor_name": (job.user.name or job.user.email) if job.user else None,
+        "supervisor_phone": job.user.phone_number if job.user else None,
     }
 
 
@@ -173,7 +175,8 @@ def _entry_status(
         # is always overdue, whatever the clock says right now.
         overdue = entry.work_date < today or now.time() >= span_end
         return "report_due" if overdue else "checked_in"
-    if entry.job.status != "in_progress":
+    # Checking in starts the job, so only a job that cannot run at all blocks the visit.
+    if entry.job.status not in {"created", "in_progress", "paused"}:
         return "blocked"
     if entry.work_date < today:
         return "missed"
@@ -277,6 +280,17 @@ def get_admin_roster(
         jobs_query = jobs_query.filter(Job.admin_assigned.in_(allowed_ids))
     if selected_admin_id:
         jobs_query = jobs_query.filter(Job.admin_assigned == selected_admin_id)
+    # Finished jobs stay off the grid unless they were worked in this date range.
+    jobs_query = jobs_query.filter(
+        or_(
+            Job.status != "completed",
+            Job.id.in_(
+                select(JobRosterEntry.job_id).where(
+                    JobRosterEntry.work_date.between(start, end)
+                )
+            ),
+        )
+    )
     jobs = jobs_query.all()
     mapped_ips = _ip_query(db, selected_admin_id).all() if selected_admin_id else []
 
@@ -719,6 +733,7 @@ def get_my_roster(
         db.query(JobRosterEntry)
         .options(
             joinedload(JobRosterEntry.job).joinedload(Job.customer),
+            joinedload(JobRosterEntry.job).joinedload(Job.user),
             joinedload(JobRosterEntry.ip_user),
         )
         .filter(

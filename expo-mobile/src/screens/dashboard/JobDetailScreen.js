@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Alert,
   RefreshControl,
   ScrollView,
   View,
-  TextInput,
   Linking,
 } from "react-native";
 import * as Haptics from "expo-haptics";
@@ -11,17 +11,17 @@ import * as DocumentPicker from "expo-document-picker";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
-import JobDetails from "../../components/dashboard/JobDetails";
+import JobDetails, { JobContact } from "../../components/dashboard/JobDetails";
 import BillingSection from "../../components/dashboard/BillingSection";
-import EmptyState from "../../components/common/EmptyState";
 import { useAuthStore } from "../../store/authStore";
 import Loader from "../../components/common/Loader";
+import { useFocusEffect } from "@react-navigation/native";
 import { dashboardApi } from "../../api/dashboardApi";
 import { grnApi } from "../../api/grnApi";
 import { useDashboardStore } from "../../store/dashboardStore";
 import { useToast } from "../../hooks/useToast";
 import { useTheme } from "../../hooks/useTheme";
-import { ROUTES } from "../../util/constants";
+import { JOB_STATUS_LABELS, ROUTES } from "../../util/constants";
 import {
   DOCUMENT_LABELS,
   closureDocuments,
@@ -29,8 +29,33 @@ import {
 } from "../../util/jobDocuments";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { Card, Notice, StatusBadge } from '../../components/common/Primitives';
-import { getApiErrorMessage, getApiFieldErrors } from '../../api/apiErrors';
-import { spacing, typography } from '../../theme/designSystem';
+import { getApiErrorMessage } from '../../api/apiErrors';
+import { todayISO } from '../../util/isoDate';
+import { spacing } from '../../theme/designSystem';
+
+// A heading that opens and closes its content (web uses <details>).
+const Collapsible = ({ title, children, colors }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <Card className="mt-4 gap-4">
+      <Button
+        variant="ghost"
+        size="lg"
+        onPress={() => setOpen((value) => !value)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        className="justify-between"
+      >
+        <Text>{title}</Text>
+        <Ionicons name={open ? "chevron-up" : "chevron-down"} size={20} color={colors.textMuted} />
+      </Button>
+      {open ? children : null}
+    </Card>
+  );
+};
+
+// Bottom padding so the last card scrolls clear of the screen edge (40px).
+const SCROLL_BOTTOM_PADDING = spacing.xl + spacing.xs;
 
 const JobDetailScreen = ({ navigation, route }) => {
   const id = Number(route.params?.id);
@@ -52,21 +77,16 @@ const JobDetailScreen = ({ navigation, route }) => {
   const [job, setJob] = useState(cached?.job ?? null);
   const [jobError, setJobError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [otp, setOtp] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpSending, setOtpSending] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [endOtp, setEndOtp] = useState("");
-  const [endOtpSent, setEndOtpSent] = useState(false);
-  const [endOtpSending, setEndOtpSending] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const [uploadingDocument, setUploadingDocument] = useState(null);
   const [paperwork, setPaperwork] = useState(null);
   const [paperworkError, setPaperworkError] = useState("");
-  const [startFieldErrors, setStartFieldErrors] = useState({});
-  const [finishFieldErrors, setFinishFieldErrors] = useState({});
+  const [todayEntry, setTodayEntry] = useState(null);
+  const [rosterError, setRosterError] = useState("");
   const hasValidJobId = Number.isInteger(id) && id > 0;
-  const checklistCount = job?.checklists?.length ?? 0;
+  const checklists = Array.isArray(job?.checklists) ? job.checklists : [];
+  const startReady = !job?._partialError && checklists.length > 0;
   const requiredCompletionDocuments = closureDocuments(job?.type);
   const allCompletionDocumentsAttached = requiredCompletionDocuments.every((slot) =>
     completionDocumentLink(job, slot),
@@ -74,7 +94,7 @@ const JobDetailScreen = ({ navigation, route }) => {
 
   const fetchJobDetails = useCallback(async (force = false) => {
     if (!hasValidJobId) {
-      toast.error("Invalid job selected");
+      toast.error("This job could not be opened");
       navigation.goBack();
       return null;
     }
@@ -114,13 +134,32 @@ const JobDetailScreen = ({ navigation, route }) => {
     })();
   }, [id, hasValidJobId, cached, fetchJobDetails, cacheJobDetail]);
 
+  // Today's roster entry for this job decides whether Check in or Check out is offered.
+  const loadTodayEntry = useCallback(async () => {
+    if (!hasValidJobId) return;
+    try {
+      const data = await dashboardApi.getRoster({ dateFrom: todayISO(), dateTo: todayISO() });
+      const entries = (data.entries || []).filter((entry) => entry.job_id === id || entry.job?.id === id);
+      const rank = (status) => ["report_due", "checked_in", "check_in_open"].indexOf(status);
+      const open = entries.filter((entry) => rank(entry.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status));
+      if (isMountedRef.current) {
+        setTodayEntry(open[0] ?? null);
+        setRosterError("");
+      }
+    } catch (error) {
+      if (isMountedRef.current) setRosterError(getApiErrorMessage(error));
+    }
+  }, [id, hasValidJobId]);
+
+  useFocusEffect(useCallback(() => { loadTodayEntry(); }, [loadTodayEntry]));
+
   const handleRefresh = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setRefreshing(true);
-    const jobData = await fetchJobDetails(true);
+    const [jobData] = await Promise.all([fetchJobDetails(true), loadTodayEntry()]);
     if (jobData) cacheJobDetail(id, jobData);
     setRefreshing(false);
-  }, [id, fetchJobDetails, cacheJobDetail]);
+  }, [id, fetchJobDetails, cacheJobDetail, loadTodayEntry]);
 
   const handleRetry = async () => {
     setLoading(true);
@@ -130,33 +169,14 @@ const JobDetailScreen = ({ navigation, route }) => {
   };
 
 
-  const handleSendStartOtp = async () => {
-    setOtpSending(true);
-    try {
-      await dashboardApi.requestStartOtp(id);
-      setOtpSent(true);
-      toast.success(`OTP sent to the customer on ${job.customer_phone}`);
-    } catch (error) {
-      toast.error(getApiErrorMessage(error));
-    } finally {
-      if (isMountedRef.current) setOtpSending(false);
-    }
-  };
-
   const handleStartJob = async () => {
     setStarting(true);
-    setStartFieldErrors({});
     try {
-      await dashboardApi.startJob(id, {
-        otp: job.customer_phone ? otp.trim() : undefined,
-      });
-      setOtp("");
-      setOtpSent(false);
+      await dashboardApi.startJob(id);
       toast.success(job.status === "paused" ? "Job resumed" : "Job started");
       const jobData = await fetchJobDetails(true);
       if (jobData) cacheJobDetail(id, jobData);
     } catch (error) {
-      setStartFieldErrors(getApiFieldErrors(error));
       toast.error(getApiErrorMessage(error));
     } finally {
       if (isMountedRef.current) setStarting(false);
@@ -174,34 +194,15 @@ const JobDetailScreen = ({ navigation, route }) => {
     return () => { cancelled = true; };
   }, [isGrnJob, hasValidJobId, id]);
 
-  const handleSendEndOtp = async () => {
-    setEndOtpSending(true);
-    try {
-      await dashboardApi.requestEndOtp(id);
-      setEndOtpSent(true);
-      toast.success(`OTP sent to the customer on ${job.customer_phone}`);
-    } catch (error) {
-      toast.error(getApiErrorMessage(error));
-    } finally {
-      if (isMountedRef.current) setEndOtpSending(false);
-    }
-  };
-
   const handleFinishJob = async () => {
     setFinishing(true);
-    setFinishFieldErrors({});
     try {
-      await dashboardApi.finishJob(id, {
-        otp: job.customer_phone ? endOtp.trim() : undefined,
-      });
-      setEndOtp("");
-      setEndOtpSent(false);
-      toast.success("Job completed");
+      await dashboardApi.finishJob(id);
+      toast.success("Job handed over");
       const jobData = await fetchJobDetails(true);
       if (jobData) cacheJobDetail(id, jobData);
     } catch (error) {
       // The backend names the missing closure document, so surface it verbatim.
-      setFinishFieldErrors(getApiFieldErrors(error));
       toast.error(getApiErrorMessage(error));
     } finally {
       if (isMountedRef.current) setFinishing(false);
@@ -239,7 +240,7 @@ const JobDetailScreen = ({ navigation, route }) => {
   };
 
   if (loading) {
-    return <Loader fullScreen text="Loading job details..." />;
+    return <Loader fullScreen text="Loading job…" />;
   }
 
   if (!job) {
@@ -251,15 +252,47 @@ const JobDetailScreen = ({ navigation, route }) => {
           </Text>
           {jobError?.message ? <Notice tone="danger" title="Job unavailable" message={jobError.message} /> : null}
           {jobError?.status !== 404 && (
-            <Button variant="outline" onPress={handleRetry}><Text>Try again</Text></Button>
+            <Button variant="outline" size="lg" onPress={handleRetry}><Text>Try again</Text></Button>
           )}
-          <Button onPress={() => navigation.goBack()}>
-            <Text>Back to Dashboard</Text>
+          <Button size="lg" onPress={() => navigation.goBack()}>
+            <Text>Back to jobs</Text>
           </Button>
         </View>
       </SafeAreaView>
     );
   }
+
+  const canStart = job.status === "created" || job.status === "paused";
+  const canFinish = job.status === "in_progress";
+  const statusTone = job.status === "completed" ? "success" : canFinish || job.status === "paused" ? "warning" : "neutral";
+  const openGrn = () =>
+    // popTo, not navigate: v7 navigate would push a second MainTabs on the stack.
+    navigation.popTo(ROUTES.MAIN_TABS, {
+      screen: ROUTES.SITE_GRN,
+      params: { jobId: job.id, salesOrder: job.sales_order },
+    });
+  const confirmFinish = () =>
+    Alert.alert(
+      "Hand over this job?",
+      "Only do this when all work is done and the customer has checked it. This closes the job.",
+      [
+        { text: "No, go back", style: "cancel" },
+        { text: "Yes, hand over", onPress: handleFinishJob },
+      ],
+    );
+  // Same intent shape as the Today card; popTo because navigate would push a second MainTabs.
+  const openAttendance = () =>
+    navigation.popTo(ROUTES.MAIN_TABS, {
+      screen: ROUTES.CHECK_IN,
+      params: {
+        intent: {
+          rosterEntryId: todayEntry.id,
+          jobId: job.id,
+          attendanceType: todayEntry.status === "check_in_open" ? "check_in" : "check_out",
+          at: Date.now(),
+        },
+      },
+    });
 
   return (
     <SafeAreaView className="flex-1 bg-background">
@@ -267,9 +300,12 @@ const JobDetailScreen = ({ navigation, route }) => {
         contentContainerStyle={{
           paddingHorizontal: spacing.md,
           paddingTop: spacing.sm,
-          paddingBottom: spacing.xl + spacing.xs,
+          paddingBottom: SCROLL_BOTTOM_PADDING,
         }}
         contentInsetAdjustmentBehavior="automatic"
+        // Keep the code inputs visible above the keyboard (iOS; Android resizes the window).
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -280,332 +316,175 @@ const JobDetailScreen = ({ navigation, route }) => {
           />
         }
       >
-        {/* Header */}
-        <JobDetails job={job} />
+        <View className="mb-4 items-start gap-2">
+          <StatusBadge label={JOB_STATUS_LABELS[job.status] || job.status} tone={statusTone} />
+          <Text className="text-2xl font-extrabold text-foreground">{job.name}</Text>
+        </View>
 
-        {job._partialError ? <Notice tone="warning" title="Checklists unavailable" message={getApiErrorMessage(job._partialError)} className="mt-4" /> : null}
+        <JobContact job={job} />
+
+        {job._partialError ? (
+          <View className="mt-4 gap-2">
+            <Notice tone="warning" title="The job loaded, but its checklists did not" message={getApiErrorMessage(job._partialError)} />
+            <Button variant="outline" size="lg" onPress={handleRefresh}><Text>Try again</Text></Button>
+          </View>
+        ) : null}
         {paperworkError ? <Notice tone="warning" title="Order paperwork unavailable" message={paperworkError} className="mt-4" /> : null}
 
-        {/* Start / resume — an IP may start their own job, same as the supervisor */}
-        {(job.status === "created" || job.status === "paused") && (
-          <Card className="mt-4">
-            <Text style={{ fontSize: typography.callout.fontSize, lineHeight: typography.callout.lineHeight }} className="font-extrabold text-foreground">
-              {job.status === "paused" ? "Resume this job" : "Start this job"}
-            </Text>
-            <Text style={typography.caption} className="mt-1 text-muted-foreground">
-              {job.customer_phone
-                ? "Send the customer a one-time code and enter it here to go on site."
-                : "No customer phone on file, so this job starts without an OTP."}
-            </Text>
-
-            {job.customer_phone && (
-              <View className="mt-4 flex-row gap-3">
-                <TextInput
-                  value={otp}
-                  onChangeText={(value) => setOtp(value.replace(/\D/g, ""))}
-                  keyboardType="number-pad"
-                  placeholder="Customer OTP"
-                  placeholderTextColor={colors.textMuted}
-                  className="flex-1 h-12 rounded-xl border border-border bg-background px-4 text-foreground"
-                />
-                <Button
-                  variant="outline"
-                  onPress={handleSendStartOtp}
-                  disabled={otpSending}
-                  className="h-12"
-                >
-                  <Text>{otpSending ? "Sending…" : otpSent ? "Resend" : "Send OTP"}</Text>
-                </Button>
-              </View>
-            )}
-            {startFieldErrors.otp ? <Text className="mt-2 text-xs text-destructive">{startFieldErrors.otp}</Text> : null}
-
-            <Button
-              onPress={handleStartJob}
-              disabled={starting || (Boolean(job.customer_phone) && otp.trim().length === 0)}
-              className="mt-4 h-12"
-            >
-              <Text>
-                {starting
-                  ? "Starting…"
-                  : job.status === "paused"
-                    ? "Resume job"
-                    : "Start job"}
+        {canStart && (
+          <Card className="mt-4 gap-4">
+            <Text className="text-lg font-extrabold text-foreground">Next: start the job</Text>
+            {!startReady ? (
+              <Text className="text-base text-warning">
+                {job._partialError
+                  ? "Checklists did not load. Try again before starting."
+                  : "No checklist is added yet. Ask your supervisor to add one, then you can start."}
               </Text>
+            ) : null}
+            <Button size="lg" onPress={handleStartJob} disabled={starting || !startReady} loading={starting}>
+              <Text>{starting ? "Starting…" : job.status === "paused" ? "Resume job" : "Start job"}</Text>
             </Button>
           </Card>
         )}
 
-        {job.status === "in_progress" && (
-          <Card className="mt-4">
-            <Text style={{ fontSize: typography.callout.fontSize, lineHeight: typography.callout.lineHeight }} className="font-extrabold text-foreground">
-              Complete this job
-            </Text>
-            <Text style={typography.caption} className="mt-1 text-muted-foreground">
-              {job.customer_phone
-                ? "Send the customer a one-time code and enter it here to close the job."
-                : "No customer phone on file, so this job closes without an OTP."}
-            </Text>
-
-            <View
-              className="mt-4 rounded-xl border border-border bg-background p-4"
-              accessibilityLabel={`Required completion documents: ${requiredCompletionDocuments.map((slot) => DOCUMENT_LABELS[slot]).join(", ")}`}
-            >
-              <Text className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground">
-                Required before completion
-              </Text>
-              {requiredCompletionDocuments.map((slot) => {
-                const link = completionDocumentLink(job, slot);
-                const uploading = uploadingDocument === slot;
-                return (
-                  <View key={slot} className="mt-3 rounded-xl border border-border bg-surface p-3">
-                    <View className="flex-row items-center gap-3">
-                      <View className="h-8 w-8 items-center justify-center rounded-lg bg-primary-light">
-                        <Ionicons
-                          name={link ? "checkmark-circle-outline" : "document-attach-outline"}
-                          size={17}
-                          color={link ? colors.success : colors.primary}
-                        />
-                      </View>
-                      <View className="min-w-0 flex-1">
-                        <Text style={{ fontSize: typography.caption.fontSize, lineHeight: typography.caption.lineHeight }} className="font-bold text-foreground">
-                          {DOCUMENT_LABELS[slot]}
-                        </Text>
-                        <Text
-                          className="mt-0.5 font-semibold"
-                          style={{ fontSize: typography.micro.fontSize, lineHeight: typography.micro.lineHeight, color: link ? colors.success : colors.textMuted }}
-                        >
-                          {link ? "Attached and ready" : "Upload required"}
-                        </Text>
-                      </View>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onPress={() => handleCompletionDocumentUpload(slot)}
-                        disabled={uploading}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${link ? "Replace" : "Upload"} ${DOCUMENT_LABELS[slot]}`}
-                        accessibilityState={{ disabled: uploading, busy: uploading }}
-                      >
-                        <Text>{uploading ? "Uploading…" : link ? "Replace" : "Upload"}</Text>
-                      </Button>
-                    </View>
-                    {link && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onPress={() => Linking.openURL(link)}
-                        accessibilityRole="link"
-                        accessibilityLabel={`View ${DOCUMENT_LABELS[slot]}`}
-                        className="mt-2 self-start"
-                      >
-                        <Text>View attached file</Text>
-                      </Button>
-                    )}
-                  </View>
-                );
-              })}
-            </View>
-
-            {job.customer_phone && (
-              <View className="mt-4 flex-row gap-3">
-                <TextInput
-                  value={endOtp}
-                  onChangeText={(value) => setEndOtp(value.replace(/\D/g, ""))}
-                  keyboardType="number-pad"
-                  placeholder="Customer OTP"
-                  placeholderTextColor={colors.textMuted}
-                  className="flex-1 h-12 rounded-xl border border-border bg-background px-4 text-foreground"
-                />
+        {canFinish && (
+          <Card className="mt-4 gap-3">
+            <Text className="text-lg font-extrabold text-foreground">Next: do the checklist</Text>
+            {checklists.length ? (
+              checklists.map((checklist, index) => (
                 <Button
-                  variant="outline"
-                  onPress={handleSendEndOtp}
-                  disabled={endOtpSending}
-                  className="h-12"
+                  key={checklist.id}
+                  variant={index === 0 ? "default" : "outline"}
+                  size="lg"
+                  onPress={() =>
+                    navigation.navigate(ROUTES.CHECKLIST, { jobId: job.id, checklistId: checklist.id })
+                  }
+                  accessibilityLabel={`Open checklist: ${checklist.name}`}
+                  className="justify-between"
                 >
-                  <Text>{endOtpSending ? "Sending…" : endOtpSent ? "Resend" : "Send OTP"}</Text>
+                  <Text className="flex-1" numberOfLines={2}>{checklist.name}</Text>
+                  <Text>Open</Text>
                 </Button>
-              </View>
+              ))
+            ) : (
+              <Text className="text-base text-muted-foreground">
+                {job._partialError ? "Checklists did not load. Try again above." : "No checklist is added yet. Ask your supervisor to add one."}
+              </Text>
             )}
-            {finishFieldErrors.otp ? <Text className="mt-2 text-xs text-destructive">{finishFieldErrors.otp}</Text> : null}
-
-            <Button
-              onPress={handleFinishJob}
-              disabled={finishing || !allCompletionDocumentsAttached || (Boolean(job.customer_phone) && endOtp.trim().length === 0)}
-              className="mt-4 h-12"
-            >
-              <Text>{finishing ? "Completing…" : "Complete job"}</Text>
-            </Button>
           </Card>
         )}
 
-        {isGrnJob && paperwork && (
-          <Card className="mt-4">
-            <Text style={{ fontSize: typography.callout.fontSize, lineHeight: typography.callout.lineHeight }} className="font-extrabold text-foreground">Order paperwork</Text>
+        {rosterError ? (
+          <View className="mt-4 gap-2">
+            <Notice tone="warning" title="Check in did not load" message={rosterError} />
+            <Button variant="outline" size="lg" onPress={loadTodayEntry}><Text>Try again</Text></Button>
+          </View>
+        ) : null}
+        {todayEntry ? (
+          <Card className="mt-4 gap-3">
+            <Text className="text-lg font-extrabold text-foreground">Today</Text>
+            <Button size="lg" onPress={openAttendance}>
+              <Text>{todayEntry.status === "check_in_open" ? "Check in" : "Send report and check out"}</Text>
+            </Button>
+          </Card>
+        ) : null}
 
-            <View className="mt-3 flex-row items-start justify-between gap-3">
-              <Text style={typography.caption} className="text-muted-foreground">Sales order</Text>
-              <Text style={{ fontSize: typography.caption.fontSize, lineHeight: typography.caption.lineHeight }} className="flex-1 text-right font-semibold text-foreground">
-                {paperwork.sales_order || "Not set yet"}
-              </Text>
-            </View>
+        {job.status === "completed" ? (
+          <Text className="mt-4 text-lg font-bold text-success" accessibilityRole="text">This job is done.</Text>
+        ) : null}
 
-            <View className="mt-2 flex-row items-start justify-between gap-3">
-              <Text style={typography.caption} className="text-muted-foreground">Repair order</Text>
-              <Text style={{ fontSize: typography.caption.fontSize, lineHeight: typography.caption.lineHeight }} className="flex-1 text-right font-semibold text-foreground">
+        {canFinish && (
+          <Collapsible title="Hand over to customer" colors={colors}>
+            <Text className="text-base text-muted-foreground">
+              Only when all work is done and the customer has checked it. This closes the job.
+            </Text>
+            {requiredCompletionDocuments.map((slot) => {
+              const link = completionDocumentLink(job, slot);
+              const uploading = uploadingDocument === slot;
+              return (
+                <View key={slot} className="gap-2 rounded-xl border border-border p-3">
+                  <Text className="text-base font-semibold text-foreground">{DOCUMENT_LABELS[slot]}</Text>
+                  <Text className={`text-base ${link ? "text-success" : "text-warning"}`}>{link ? "Added" : "Not added yet"}</Text>
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    onPress={() => handleCompletionDocumentUpload(slot)}
+                    disabled={uploading}
+                    loading={uploading}
+                    accessibilityLabel={`${link ? "Replace" : "Add"} ${DOCUMENT_LABELS[slot]}`}
+                  >
+                    <Text>{uploading ? "Uploading…" : link ? "Replace file" : "Add file"}</Text>
+                  </Button>
+                  {link ? (
+                    <Button variant="ghost" size="lg" onPress={() => Linking.openURL(link)} accessibilityRole="link">
+                      <Text className="text-primary">See file</Text>
+                    </Button>
+                  ) : null}
+                </View>
+              );
+            })}
+            {!allCompletionDocumentsAttached ? <Text className="text-base text-muted-foreground">Add the documents above first.</Text> : null}
+            <Button
+              size="lg"
+              onPress={confirmFinish}
+              disabled={finishing || !allCompletionDocumentsAttached}
+              loading={finishing}
+            >
+              <Text>{finishing ? "Handing over…" : "Hand over to customer"}</Text>
+            </Button>
+          </Collapsible>
+        )}
+
+        <Collapsible title="More details" colors={colors}>
+          <JobDetails job={job} />
+
+          {isGrnJob && paperwork ? (
+            <View className="gap-2">
+              <Text className="text-lg font-extrabold text-foreground">Order paperwork</Text>
+              <Text className="text-base text-foreground">Sales order: {paperwork.sales_order || "Not set yet"}</Text>
+              <Text className="text-base text-foreground">
+                Repair order:{" "}
                 {paperwork.repair_orders.length
                   ? paperwork.repair_orders.map((order) => order.name).join(", ")
                   : paperwork.lookup_error
                     ? "Could not reach Odoo"
                     : "None linked"}
               </Text>
-            </View>
-
-            {paperwork.grns.length === 0 ? (
-              <Text className="mt-3 text-xs text-muted-foreground">
-                No GRN has been raised for this job yet.
-              </Text>
-            ) : (
-              paperwork.grns.map((grn) => (
-                <View key={grn.id} className="mt-3 rounded-xl border border-border bg-background p-3">
-                  <Text style={{ fontSize: typography.caption.fontSize, lineHeight: typography.caption.lineHeight }} className="font-semibold text-foreground">
-                    {grn.odoo_picking_name || grn.source_document}
+              {paperwork.grns.length === 0 ? (
+                <Text className="text-base text-muted-foreground">No GRN has been raised for this job yet.</Text>
+              ) : (
+                paperwork.grns.map((grn) => (
+                  <Text key={grn.id} className="text-base text-foreground">
+                    {grn.odoo_picking_name || grn.source_document}: {grn.status.replaceAll("_", " ")}
+                    {grn.has_missing ? ", packages missing" : ""}
                   </Text>
-                  <Text className="mt-1 text-xs text-muted-foreground">
-                    {grn.status.replaceAll("_", " ")}
-                    {grn.has_missing ? " · packages missing" : ""}
-                  </Text>
-                </View>
-              ))
-            )}
-
-            {paperwork.grns.some((grn) => grn.status === "pending") && (
-              <Button
-                variant="outline"
-                onPress={() => navigation.navigate(ROUTES.MAIN_TABS, {
-                  screen: ROUTES.SITE_GRN,
-                  params: { jobId: job.id, salesOrder: job.sales_order },
-                })}
-                className="mt-4 h-12"
-              >
-                <Text>Close pending GRN</Text>
-              </Button>
-            )}
-          </Card>
-        )}
-
-        {/* Mission Control Quick Actions */}
-        <View className="flex-row gap-3 mt-4">
-          <Button
-            variant="outline"
-            onPress={() => navigation.navigate(ROUTES.MAIN_TABS, {
-              screen: ROUTES.SITE_GRN,
-              params: { jobId: job.id, salesOrder: job.sales_order },
-            })}
-            accessibilityRole="button"
-            accessibilityLabel={`Open site GRN for ${job.name}`}
-            className="h-auto flex-1 flex-col p-4"
-          >
-            <View className="w-12 h-12 rounded-full bg-primary-light items-center justify-center mb-2">
-              <Ionicons name="cube" size={typography.title2.fontSize} color={colors.primary} />
+                ))
+              )}
+              {paperwork.grns.some((grn) => grn.status === "pending") && (
+                <Button variant="outline" size="lg" onPress={openGrn}><Text>Close pending GRN</Text></Button>
+              )}
             </View>
+          ) : null}
+
+          <Button variant="outline" size="lg" onPress={openGrn} accessibilityLabel={`Open site GRN for ${job.name}`}>
             <Text>Upload GRN</Text>
           </Button>
-
           <Button
             variant="outline"
-            onPress={() => navigation.navigate(ROUTES.MAIN_TABS, {
-              screen: ROUTES.SITE_REQUISITE,
-              params: { salesOrder: job.sales_order },
-            })}
-            accessibilityRole="button"
+            size="lg"
+            onPress={() =>
+              navigation.popTo(ROUTES.MAIN_TABS, {
+                screen: ROUTES.SITE_REQUISITE,
+                params: { salesOrder: job.sales_order },
+              })
+            }
             accessibilityLabel={`Create a site requisite for ${job.name}`}
-            className="h-auto flex-1 flex-col p-4"
           >
-            <View className="w-12 h-12 rounded-full bg-primary-light items-center justify-center mb-2">
-              <Ionicons name="construct" size={typography.title2.fontSize} color={colors.primary} />
-            </View>
             <Text>Missing part</Text>
           </Button>
-        </View>
 
-        {/* Billing Section — external IP users only */}
-        {isExternalIP && <BillingSection job={job} />}
-
-        {/* Checklists Section */}
-        <Card padded={false} className="mt-4 overflow-hidden">
-          <View className="px-5 py-4 border-b border-border flex-row items-center justify-between gap-3">
-            <View className="flex-1">
-              <Text className="text-base font-extrabold text-foreground">
-                Required Tasks
-              </Text>
-              <Text className="text-xs font-medium text-muted-foreground mt-0.5">
-                Checklist workflow for this job
-              </Text>
-            </View>
-            {checklistCount > 0 ? (
-              <StatusBadge label={`${checklistCount} item${checklistCount === 1 ? "" : "s"}`} tone="primary" />
-            ) : null}
-          </View>
-          {job.checklists?.length ? (
-            <View>
-              {job.checklists.map((checklist, index) => (
-                <Button
-                  variant="ghost"
-                  key={checklist.id}
-                  onPress={() =>
-                    navigation.navigate(ROUTES.CHECKLIST, {
-                      jobId: job.id,
-                      checklistId: checklist.id,
-                    })
-                  }
-                  accessible={true}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open checklist: ${checklist.name}`}
-                  accessibilityHint="Double tap to open this checklist"
-                  className="h-auto w-full flex-row items-center justify-between rounded-none px-5 py-4"
-                  style={{
-                    minHeight: 64,
-                    borderBottomWidth:
-                      index === job.checklists.length - 1 ? 0 : 1,
-                    borderBottomColor: colors.border,
-                  }}
-                >
-                  <View className="flex-row items-center gap-3 flex-1">
-                    <View className="w-9 h-9 rounded-lg bg-primary-light items-center justify-center">
-                      <Ionicons
-                        name="checkbox-outline"
-                        size={18}
-                        color={colors.primary}
-                      />
-                    </View>
-                    <Text
-                      style={{ fontSize: typography.callout.fontSize, lineHeight: typography.callout.lineHeight }}
-                      className="flex-1 font-bold text-foreground"
-                      numberOfLines={2}
-                    >
-                      {checklist.name}
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name="chevron-forward"
-                    size={18}
-                    color={colors.textMuted}
-                  />
-                </Button>
-              ))}
-            </View>
-          ) : (
-            <View className="p-5">
-              <EmptyState
-                icon="checkbox-outline"
-                title="No checklists assigned"
-                subtitle="Required tasks for this job will appear here when assigned."
-              />
-            </View>
-          )}
-        </Card>
-
+          {isExternalIP && <BillingSection job={job} />}
+        </Collapsible>
       </ScrollView>
     </SafeAreaView>
   );

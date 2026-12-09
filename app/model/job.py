@@ -116,8 +116,6 @@ class Job(Base):
     # Planned visit hours; attendance remains available throughout the business day.
     slot_start: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
     slot_end: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
-    start_otp_verified: Mapped[bool] = mapped_column(Boolean, default=False)
-    end_otp_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     handover_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     ncr_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     project_report_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
@@ -203,6 +201,14 @@ class Job(Base):
         if not self.user:
             return None
         return self.user.name or self.user.email
+
+    @property
+    def supervisor_name(self) -> Optional[str]:
+        return self.assigned_admin_name
+
+    @property
+    def supervisor_phone(self) -> Optional[str]:
+        return self.user.phone_number if self.user else None
 
 
 class Checklist(Base):

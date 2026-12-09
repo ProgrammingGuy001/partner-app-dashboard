@@ -10,7 +10,7 @@ export function Input({ className, editable = true, allowFontScaling = true, ...
   return (
     <PrimitiveTextInput
       className={cn(
-        'dark:bg-input/30 border-input bg-card text-foreground flex min-h-12 w-full min-w-0 flex-row items-center rounded-xl border px-4 py-3 text-base leading-5 shadow-sm shadow-black/5',
+        'dark:bg-input/30 border-input bg-card text-foreground flex min-h-12 w-full min-w-0 flex-row items-center rounded-xl border px-4 py-3 text-base leading-5',
         editable === false &&
           cn(
             'opacity-50',

@@ -22,7 +22,9 @@ class UserResponse(UserBase):
     id:int
     class Config:
         from_attributes = True
+    phone_number: str | None = None
 
 
 class UserNameUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    phone_number: str | None = Field(default=None, max_length=20)

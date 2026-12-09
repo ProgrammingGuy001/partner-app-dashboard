@@ -1,70 +1,95 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { View } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Linking, View } from "react-native";
+import { useFocusEffect } from "@react-navigation/native";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { dashboardApi } from "../../api/dashboardApi";
+import { useDashboardStore } from "../../store/dashboardStore";
 import { useTheme } from "../../hooks/useTheme";
 import { todayISO } from "../../util/isoDate";
-import { ROSTER_STATUS_LABEL } from "../../util/constants";
-import { Card, StatusBadge } from "../common/Primitives";
+import { getApiErrorMessage } from "../../api/apiErrors";
+import { Card } from "../common/Primitives";
 import { typography } from "../../theme/designSystem";
 
+// Mirrors JOBS_TTL in store/dashboardStore.js — refocusing inside this window
+// reuses what is on screen instead of refetching.
+const ROSTER_STALE_MS = 90_000;
+
 // The backend decides where the day stands (app/routes/roster.py::_entry_status).
-// Each state gets one line of copy and one primary action.
+// Each state gets one sentence and one primary action, same words as the web app.
 const STATE_COPY = {
   blocked: {
-    headline: "Start the job to open attendance",
-    body: "Attendance and the checklist unlock once this job is started.",
+    headline: "Job not ready",
+    body: "You cannot check in yet. Open the job to see why.",
     action: "open_job",
     actionLabel: "Open job",
   },
   scheduled: {
-    headline: "You are scheduled",
-    body: (entry) => `Check-in opens shortly before ${entry.slot_start}.`,
+    headline: "Check in not open yet",
+    body: (entry) => `Check in opens at ${entry.slot_start}.`,
     action: "open_job",
-    actionLabel: "View job",
+    actionLabel: "Open job",
   },
+  // Check-in starts or resumes the job, so the words follow the job's status.
   check_in_open: {
+    headline: "Job not started",
+    body: "Take a photo at the site. Checking in starts the job.",
+    action: "check_in",
+    actionLabel: "Check in and start work",
+  },
+  check_in_open_paused: {
+    headline: "Paused",
+    body: "Take a photo at the site to carry on.",
+    action: "check_in",
+    actionLabel: "Check in to resume work",
+  },
+  check_in_open_started: {
     headline: "Check in now",
-    body: "Take your site photo to start the slot.",
+    body: "Take a photo at the site to begin.",
     action: "check_in",
     actionLabel: "Check in",
   },
   checked_in: {
     headline: "You are on site",
-    body: "Work through the checklist, then check out before the slot ends.",
+    body: "Do the checklist. When you leave, send your report and check out.",
     action: "open_job",
     actionLabel: "Open job",
     secondary: "check_out",
     secondaryLabel: "Check out",
   },
   report_due: {
-    headline: "Submit your daily report",
-    body: "The slot has ended. Generate the report, then check out.",
-    action: "daily_report",
-    actionLabel: "Daily report",
-    secondary: "check_out",
-    secondaryLabel: "Check out",
+    headline: "Send your report",
+    body: "Your time on this job is over. Send the report and check out.",
+    action: "check_out",
+    actionLabel: "Send report and check out",
   },
   completed: {
-    headline: "Day complete",
-    body: "Checked out and reported. Nothing else is due today.",
+    headline: "Checked out",
+    body: "Your check out and report are saved.",
     action: "open_job",
-    actionLabel: "View job",
+    actionLabel: "Open job",
   },
   auto_closed: {
-    headline: "Closed automatically",
-    body: "You were checked out by the system. Tell your supervisor if that is wrong.",
+    headline: "Checked out for you",
+    body: "The app checked you out. Tell your supervisor if this is wrong.",
     action: "open_job",
-    actionLabel: "View job",
+    actionLabel: "Open job",
   },
   missed: {
-    headline: "Slot missed",
-    body: "No check-in was recorded for this slot.",
+    headline: "You missed check in",
+    body: "No check in was saved for this time.",
     action: "open_job",
-    actionLabel: "View job",
+    actionLabel: "Open job",
   },
+};
+
+const copyFor = (entry) => {
+  if (entry.status !== "check_in_open") return STATE_COPY[entry.status] || STATE_COPY.scheduled;
+  const jobStatus = entry.job?.status;
+  if (jobStatus === "paused") return STATE_COPY.check_in_open_paused;
+  if (jobStatus === "in_progress") return STATE_COPY.check_in_open_started;
+  return STATE_COPY.check_in_open;
 };
 
 // What needs attention first, not whatever sits earliest in the day.
@@ -79,20 +104,34 @@ const TodayCard = ({ onAction }) => {
   const { colors } = useTheme();
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const lastLoadedRef = useRef(0);
+  // A successful attendance submission changes the day-state — reload then.
+  const attendanceVersion = useDashboardStore((state) => state.attendanceVersion);
+  const getJobDetailFromCache = useDashboardStore((state) => state.getJobDetailFromCache);
 
   const load = useCallback(async () => {
     try {
       const data = await dashboardApi.getRoster({ dateFrom: todayISO(), dateTo: todayISO() });
       setEntries(data.entries || []);
-    } catch {
-      // A roster outage must not hide the dashboard — the card just stays away.
-      setEntries([]);
+      setError("");
+      lastLoadedRef.current = Date.now();
+    } catch (err) {
+      // A roster outage must not hide the dashboard — say so and offer a retry.
+      setError(getApiErrorMessage(err));
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, attendanceVersion]);
+
+  // Refetch on screen refocus, but only once what is shown has gone stale.
+  useFocusEffect(
+    useCallback(() => {
+      if (Date.now() - lastLoadedRef.current > ROSTER_STALE_MS) load();
+    }, [load]),
+  );
 
   if (loading) {
     return (
@@ -104,69 +143,97 @@ const TodayCard = ({ onAction }) => {
     );
   }
 
+  if (error && entries.length === 0) {
+    return (
+      <Card className="mt-4">
+        <Text style={typography.title3} className="text-foreground">Could not load your schedule</Text>
+        <Text style={typography.callout} className="mt-1 text-muted-foreground">{error}</Text>
+        <Button variant="outline" className="mt-3" onPress={() => { setLoading(true); load(); }}>
+          Try again
+        </Button>
+      </Card>
+    );
+  }
+
   if (entries.length === 0) {
     return (
       <Card className="mt-4">
-        <Text style={{ fontSize: typography.callout.fontSize, lineHeight: typography.callout.lineHeight }} className="font-extrabold text-foreground">No assignment today</Text>
-        <Text style={typography.caption} className="mt-1 text-muted-foreground">
-          Your supervisor has not rostered you for a slot today. Your jobs are listed below.
+        <Text style={typography.title3} className="text-foreground">No job today</Text>
+        <Text style={typography.callout} className="mt-1 text-muted-foreground">
+          Your supervisor has not scheduled a job for you today. Your jobs are below.
         </Text>
       </Card>
     );
   }
 
   const entry = pickEntry(entries);
-  const copy = STATE_COPY[entry.status] || STATE_COPY.scheduled;
+  const copy = copyFor(entry);
+  // The roster does not carry checklists; the job screen caches them once opened.
+  const cachedJob = getJobDetailFromCache(entry.job_id)?.job;
+  const noChecklist = Boolean(cachedJob) && !cachedJob._partialError && !(cachedJob.checklists || []).length;
+  const supervisorPhone = entry.job?.supervisor_phone;
   const body = typeof copy.body === "function" ? copy.body(entry) : copy.body;
   const remaining = entries.length - 1;
 
   return (
     <Card className="mt-4">
-      <View className="flex-row items-start justify-between gap-3">
-        <View className="flex-1">
-          <Text style={typography.micro} className="uppercase tracking-wider text-muted-foreground">Today</Text>
-          <Text style={{ fontSize: (typography.body.fontSize + typography.title3.fontSize) / 2, lineHeight: typography.title3.lineHeight }} className="mt-1 font-extrabold text-foreground" numberOfLines={2}>
-            {entry.job?.name}
+      {error ? (
+        <View className="mb-3 gap-2">
+          <Text style={typography.callout} className="text-warning-muted-foreground">
+            Showing your saved schedule. Latest changes could not be loaded.
           </Text>
+          <Button variant="outline" onPress={load}>Try again</Button>
         </View>
-        <StatusBadge label={ROSTER_STATUS_LABEL[entry.status] || entry.status} />
-      </View>
+      ) : null}
+      <Text style={typography.callout} className="font-semibold text-muted-foreground">Today</Text>
+      <Text style={typography.title1} className="mt-1 text-foreground">{copy.headline}</Text>
+      <Text style={typography.callout} className="mt-1 text-muted-foreground">{body}</Text>
 
       <View className="mt-3 gap-1.5">
+        <Text style={typography.bodyStrong} className="text-foreground" numberOfLines={2}>{entry.job?.name}</Text>
         <View className="flex-row items-center gap-2">
-          <Ionicons name="time-outline" size={15} color={colors.textMuted} />
-          <Text style={typography.caption} className="text-muted-foreground">
-            Slot {entry.slot_number} · {entry.slot_start}–{entry.slot_end}
-          </Text>
+          <Ionicons name="time-outline" size={typography.body.fontSize} color={colors.textMuted} />
+          <Text style={typography.callout} className="text-muted-foreground">{entry.slot_start}–{entry.slot_end}</Text>
         </View>
         <View className="flex-row items-center gap-2">
-          <Ionicons name="location-outline" size={15} color={colors.textMuted} />
-          <Text style={typography.caption} className="flex-1 text-muted-foreground" numberOfLines={1}>
-            {entry.job?.service_location || entry.job?.customer_city || "Location pending"}
+          <Ionicons name="location-outline" size={typography.body.fontSize} color={colors.textMuted} />
+          <Text style={typography.callout} className="flex-1 text-muted-foreground" numberOfLines={1}>
+            {entry.job?.service_location || entry.job?.customer_city || "Location not set"}
           </Text>
         </View>
       </View>
 
-      <Text style={typography.caption} className="mt-4 text-foreground">
-        <Text className="font-bold">{copy.headline}. </Text>
-        <Text className="text-muted-foreground">{body}</Text>
-      </Text>
+      {noChecklist ? (
+        <View className="mt-3 gap-2">
+          <Text style={typography.callout} className="text-warning-muted-foreground">
+            Your supervisor has not added a checklist yet. Call your supervisor.
+          </Text>
+          {supervisorPhone ? (
+            <Button
+              variant="outline"
+              onPress={() => Linking.openURL(`tel:${supervisorPhone}`)}
+              accessibilityRole="link"
+              accessibilityLabel={`Call your supervisor ${supervisorPhone}`}
+            >
+              Call your supervisor
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
 
-      <Button className="mt-4 h-12" onPress={() => onAction?.(copy.action, entry)}>
-        <Text>{copy.actionLabel}</Text>
+      <Button size="lg" className="mt-4" onPress={() => onAction?.(copy.action, entry)}>
+        {copy.actionLabel}
       </Button>
 
       {copy.secondary ? (
-        <Button variant="outline" className="mt-2 h-12" onPress={() => onAction?.(copy.secondary, entry)}>
-          <Text>{copy.secondaryLabel}</Text>
+        <Button variant="outline" className="mt-2" onPress={() => onAction?.(copy.secondary, entry)}>
+          {copy.secondaryLabel}
         </Button>
       ) : null}
 
       {remaining > 0 ? (
-        <Button variant="link" size="sm" className="mt-3 h-auto" onPress={() => onAction?.("roster", entry)} accessibilityRole="button">
-          <Text className="text-center font-bold text-primary">
-            +{remaining} more slot{remaining === 1 ? "" : "s"} today
-          </Text>
+        <Button variant="ghost" className="mt-2" onPress={() => onAction?.("roster", entry)}>
+          See {remaining} more today
         </Button>
       ) : null}
     </Card>

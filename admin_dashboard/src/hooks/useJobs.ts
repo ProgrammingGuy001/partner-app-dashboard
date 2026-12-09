@@ -87,7 +87,7 @@ export const useCreateJob = () => {
     onSuccess: (job) => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
-      toast.success(job.status === 'pending_approval' ? "Job sent for superadmin approval" : "Job created successfully");
+      toast.success(job.status === 'pending_approval' ? "Job sent to a manager for approval" : "Job created");
     },
     onError: (error: unknown) => {
       toast.error(getJobErrorMessage(error, "Failed to create job"));
@@ -110,7 +110,7 @@ export const useUpdateJob = () => {
         refetchType: 'active'  // Only refetch if actively being rendered
       });
 
-      toast.success("Job updated successfully");
+      toast.success("Job updated");
     },
     onError: (error: unknown) => {
       toast.error(getJobErrorMessage(error, "Failed to update job"));
@@ -128,10 +128,10 @@ export const useDeleteJob = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
-      toast.success("Job deleted successfully");
+      toast.success("Job deleted");
     },
     onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Failed to delete job"));
+      toast.error(getJobErrorMessage(error, "The job was not deleted. Try again."));
     },
   });
 };
@@ -143,10 +143,10 @@ export const useApproveJobCreation = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
-      toast.success("Job approved — now active");
+      toast.success("Job approved");
     },
     onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Failed to approve job"));
+      toast.error(getJobErrorMessage(error, "The job was not approved. Try again."));
     },
   });
 };
@@ -161,83 +161,7 @@ export const useRejectJobCreation = () => {
       toast.success("Job rejected");
     },
     onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Failed to reject job"));
-    },
-  });
-};
-
-// ── Superadmin approval — the fallback when the customer OTP can't be used ──
-
-export const useJobApprovalRequests = (id?: number) => {
-  return useQuery({
-    queryKey: ['jobs', id, 'approval-requests'],
-    queryFn: () => jobAPI.getApprovalRequests(id!),
-    enabled: !!id,
-    staleTime: 1000 * 30,
-  });
-};
-
-export const usePendingJobApprovalRequests = (enabled = true) => {
-  return useQuery({
-    queryKey: ['jobs', 'approval-requests', 'pending'],
-    queryFn: () => jobAPI.getPendingApprovalRequests(),
-    enabled,
-    staleTime: 1000 * 60,
-  });
-};
-
-const invalidateApprovalQueries = (queryClient: ReturnType<typeof useQueryClient>) => {
-  queryClient.invalidateQueries({ queryKey: ['jobs'] });
-};
-
-export const useCreateJobApprovalRequest = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, action, reason, documents }: {
-      id: number;
-      action: 'start' | 'finish';
-      reason: string;
-      documents?: CompletionDocumentLinks;
-    }) => jobAPI.createApprovalRequest(id, { action, reason, ...documents }),
-    onSuccess: (request) => {
-      invalidateApprovalQueries(queryClient);
-      toast.success(
-        request.status === 'approved'
-          ? `Job ${request.action === 'start' ? 'started' : 'completed'} without customer OTP`
-          : 'Sent to superadmin for approval',
-      );
-    },
-    onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Failed to request approval"));
-    },
-  });
-};
-
-export const useApproveJobApprovalRequest = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (requestId: number) => jobAPI.approveApprovalRequest(requestId),
-    onSuccess: (request) => {
-      invalidateApprovalQueries(queryClient);
-      toast.success(`Job ${request.action === 'start' ? 'started' : 'completed'}`);
-    },
-    onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Failed to approve request"));
-    },
-  });
-};
-
-export const useRejectJobApprovalRequest = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ requestId, reason }: { requestId: number; reason?: string }) =>
-      jobAPI.rejectApprovalRequest(requestId, reason),
-    onSuccess: () => {
-      invalidateApprovalQueries(queryClient);
-      toast.success("Request rejected");
-    },
-    onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Failed to reject request"));
+      toast.error(getJobErrorMessage(error, "The job was not rejected. Try again."));
     },
   });
 };
@@ -250,6 +174,8 @@ export const useJobHistory = (id?: number) => {
     staleTime: 5 * 60 * 1000, // 5 minutes
   });
 };
+
+const ACTION_TOAST = { start: 'Job started', pause: 'Job paused', finish: 'Job marked as done' } as const;
 
 export const useJobAction = () => {
   const queryClient = useQueryClient();
@@ -271,10 +197,10 @@ export const useJobAction = () => {
       // Invalidate history
       queryClient.invalidateQueries({ queryKey: ['jobs', variables.id, 'history'] });
 
-      toast.success(`Job ${variables.action}ed successfully`);
+      toast.success(ACTION_TOAST[variables.action]);
     },
     onError: (error: unknown) => {
-      toast.error(getJobErrorMessage(error, "Action failed"));
+      toast.error(getJobErrorMessage(error, "That did not work. Try again."));
     },
   });
 };

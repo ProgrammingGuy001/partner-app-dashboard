@@ -2,7 +2,6 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import { logger, toRNFile } from '../util/helpers';
-import { generateDailyReport as generateDailyReportRequest } from './dailyReportGeneratedApi';
 import { getJobsPage } from './jobsGeneratedApi';
 import { getRoster as getRosterRequest } from './rosterApi';
 import * as generated from './dashboardGeneratedApi';
@@ -62,32 +61,14 @@ export const dashboardApi = {
     };
   },
 
-  requestStartOtp: async (jobId) => {
+  startJob: async (jobId, { notes } = {}) => {
     const id = assertPositiveId(jobId, 'job id');
-    return generated.requestStartOtp(id);
+    return extractJob(await generated.startJob(id, { notes }));
   },
 
-  // otp omitted for jobs with no customer phone on file — the backend has no OTP for them.
-  startJob: async (jobId, { otp, notes } = {}) => {
+  finishJob: async (jobId, { notes, ...documents } = {}) => {
     const id = assertPositiveId(jobId, 'job id');
-    const response = otp
-      ? await generated.verifyStartOtp(id, { otp, notes })
-      : await generated.startJob(id, { notes });
-    return extractJob(response);
-  },
-
-  requestEndOtp: async (jobId) => {
-    const id = assertPositiveId(jobId, 'job id');
-    return generated.requestEndOtp(id);
-  },
-
-  // Same shape as startJob: no otp means the job has no customer phone on file.
-  finishJob: async (jobId, { otp, notes, ...documents } = {}) => {
-    const id = assertPositiveId(jobId, 'job id');
-    const response = otp
-      ? await generated.verifyEndOtp(id, { otp, notes, ...documents })
-      : await generated.finishJob(id, { notes, ...documents });
-    return extractJob(response);
+    return extractJob(await generated.finishJob(id, { notes, ...documents }));
   },
 
   uploadCompletionDocument: async (jobId, documentType, file) => {
@@ -97,7 +78,7 @@ export const dashboardApi = {
     return generated.uploadCompletionDocument(id, documentType, rnFile);
   },
 
-  recordAttendance: async ({ jobId, rosterEntryId, latitude, longitude, manualLocation, photoUri, attendanceType, reportFile, sundayReason }) => {
+  recordAttendance: async ({ jobId, rosterEntryId, latitude, longitude, manualLocation, photoUri, attendanceType, reportFile, reportData, progressPhotos = [], sundayReason }) => {
     const filename = photoUri.split('/').pop();
     const ext = filename?.split('.').pop()?.toLowerCase() ?? 'jpg';
     const mimeType = ext === 'png' ? 'image/png' : 'image/jpeg';
@@ -110,27 +91,12 @@ export const dashboardApi = {
       attendance_type: attendanceType || 'check_in',
       photo: { uri: photoUri, name: filename || 'photo.jpg', type: mimeType },
       report_file: reportFile ? toRNFile(reportFile) : null,
+      report_data: reportData ? JSON.stringify(reportData) : null,
+      progress_photos: progressPhotos
+        .filter((photo) => photo?.uri)
+        .map((photo, index) => ({ uri: photo.uri, name: photo.name || `progress-${index + 1}.jpg`, type: photo.mimeType || 'image/jpeg' })),
       sunday_reason: sundayReason || null,
     });
-  },
-
-  // Standalone report generation: returns the PDF, writes nothing.
-  generateDailyReport: async ({ jobId, manualJob, reportDate, reportData, progressPhotos = [] }) => {
-    const id = jobId === 'manual' ? 'manual' : assertPositiveId(jobId, 'job id');
-    const response = await generateDailyReportRequest({ jobId: id, manualJob, reportDate, reportData, progressPhotos });
-    const disposition = String(response.headers?.['content-disposition'] || '');
-    const filename = disposition.match(/filename="?([^";]+)/i)?.[1]
-      || 'daily-installation-report.pdf';
-    const file = new File(Paths.cache, filename);
-    file.create({ overwrite: true, intermediates: true });
-    file.write(new Uint8Array(response.data));
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(file.uri, {
-        mimeType: 'application/pdf',
-        dialogTitle: filename,
-        UTI: 'com.adobe.pdf',
-      });
-    }
   },
 
   getAttendance: async (skip = 0, limit = 50) => {

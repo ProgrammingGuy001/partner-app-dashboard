@@ -26,6 +26,8 @@ from PIL import Image
 from playwright.async_api import async_playwright
 from pypdf import PdfReader, PdfWriter
 
+from app.utils.attendance_policy import now_ist
+
 logger = logging.getLogger(__name__)
 
 # ── Canvas ───────────────────────────────────────────────────────────────────
@@ -174,7 +176,7 @@ def _build_report_page(d: dict) -> str:
     project_rows = ""
     for label, value in [
         ("Project Name", d.get("projectName")),
-        ("Report Date", d.get("reportDate") or date.today().strftime("%d/%m/%Y")),
+        ("Report Date", d.get("reportDate") or now_ist().date().strftime("%d/%m/%Y")),
         ("Sales Order", d.get("salesOrder")),
         ("Project Supervisor", d.get("projectSupervisor")),
         ("Site Address", d.get("siteAddress")),

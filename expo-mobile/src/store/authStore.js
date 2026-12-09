@@ -2,6 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { clearTokenCache } from '../api/axiosConfig';
 import { authApi } from '../api/authApi';
+import useChecklistStore from './checklistStore';
+import { useDashboardStore } from './dashboardStore';
+import useRequisiteStore from './requisiteStore';
+import { useVerificationStore } from './verificationStore';
 import { STORAGE_KEYS } from '../util/constants';
 import * as SecureStore from '../util/secureStore';
 
@@ -47,6 +51,11 @@ export const useAuthStore = create((set) => ({
     await SecureStore.deleteItemAsync(STORAGE_KEYS.AUTH_TOKEN);
     await SecureStore.deleteItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
     await AsyncStorage.removeItem(USER_PROFILE_KEY);
+    // The next person to sign in on this phone must not see this user's jobs, checklists or KYC state.
+    useDashboardStore.getState().resetDashboard();
+    useChecklistStore.getState().resetStore();
+    useRequisiteStore.getState().clearBucket();
+    useVerificationStore.getState().resetVerification();
     set({
       user: null,
       phoneNumber: null,

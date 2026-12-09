@@ -1,20 +1,19 @@
 from typing import Annotated, List, Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, status, UploadFile, File, Path, Query, Response
+from fastapi import APIRouter, Depends, Form, HTTPException, status, UploadFile, File, Path, Query, Response
 from fastapi.responses import FileResponse
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field, ValidationError
 from app.config import settings
 from app.database import get_db
 from app.model.ip import ip
-from app.model.job import ChecklistItem, JobChecklist
+from app.model.job import ChecklistItem, JobChecklist, JobChecklistItemStatus
 from app.schemas.job import (
     JobFinish,
-    JobFinishWithOTP,
     JobResponse,
     JobStart,
-    JobStartWithOTP,
-    OTPResponse,
 )
 from app.schemas.checklist import (
     JobChecklistItemStatusUpdate,
@@ -22,7 +21,6 @@ from app.schemas.checklist import (
 )
 from app.schemas.job_status_log import JobStatusLogResponse, JobStatusLogCreate
 from app.api.deps import get_fully_verified_user
-from app.services.customer_otp_service import CustomerOTPService
 from app.services.s3_service import async_upload_file_to_s3
 from app.services.upload_service import read_validated_upload
 from app.services.billing_service import BillingService
@@ -34,6 +32,7 @@ from app.services.invoice_request_service import (
 )
 from app.crud.checklist import (
     get_assigned_job_checklist,
+    get_job_checklist_item_status,
     get_job_checklists_status,
     update_job_checklist_item_status,
 )
@@ -43,8 +42,6 @@ from app.crud.job import (
     finish_job,
     get_ip_job_by_id,
     start_job,
-    validate_job_completion,
-    validate_job_start,
     get_job_checklist_items_with_status,
     get_job_checklists_overview,
     get_job_status_history,
@@ -81,6 +78,16 @@ class CreateInvoiceRequestRequest(BaseModel):
 
 class ChecklistDocumentUpdate(BaseModel):
     document_link: str = Field(..., min_length=1, max_length=2048)
+
+
+def _web_link(value: str | None) -> str | None:
+    """Evidence links are shown as clickable links in the admin, so only web links go in."""
+    if value is not None and urlsplit(value.strip()).scheme not in {"http", "https"}:
+        raise HTTPException(
+            status_code=422,
+            detail="That link does not look right. Upload the file again, or paste a link that starts with https://",
+        )
+    return value
 
 
 router = APIRouter(prefix="/dashboard/jobs", tags=["Dashboard"])
@@ -137,46 +144,6 @@ def get_job_history(
 # ============ Start (same rights as the job's supervisor) ============
 
 
-@router.post("/{job_id}/request-start-otp", response_model=OTPResponse)
-def request_start_otp(
-    job_id: Annotated[int, Path(gt=0)],
-    background_tasks: BackgroundTasks,
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Send the customer the start OTP for a job this IP is on."""
-    job = validate_job_start(db, job_id, ip_id=current_user.id)
-    if not job.customer_phone:
-        raise HTTPException(status_code=400, detail="Customer phone not set for this job")
-
-    otp = CustomerOTPService.create_start_otp(db, job_id)
-    background_tasks.add_task(
-        CustomerOTPService.send_customer_sms,
-        job.customer_phone,
-        job.customer_name or "Customer",
-        otp,
-        "start",
-    )
-    return OTPResponse(success=True, message="OTP generated and SMS queued")
-
-
-@router.post("/{job_id}/verify-start-otp", response_model=JobResponse)
-def verify_start_otp_and_start(
-    job_id: Annotated[int, Path(gt=0)],
-    otp_data: JobStartWithOTP,
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Verify the customer OTP and start the job."""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
-
-    # Jobs with no customer phone never got an OTP; the legacy /start covers them.
-    if job.customer_phone and not CustomerOTPService.verify_start_otp(db, job_id, otp_data.otp):
-        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-
-    return start_job(db, job_id, ip_id=current_user.id, notes=otp_data.notes)
-
-
 @router.post("/{job_id}/start", response_model=JobResponse)
 def start_assigned_job(
     job_id: Annotated[int, Path(gt=0)],
@@ -184,77 +151,11 @@ def start_assigned_job(
     current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
-    """Start or resume a job with no customer phone on file (no OTP possible)."""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
-    if job.customer_phone:
-        raise HTTPException(
-            status_code=400,
-            detail="This job requires OTP verification. Use /request-start-otp then /verify-start-otp",
-        )
+    """Start or resume a job this IP is on."""
     return start_job(db, job_id, ip_id=current_user.id, notes=job_start.notes)
 
 
 # ============ Finish (same rights as the job's supervisor) ============
-
-
-@router.post("/{job_id}/request-end-otp", response_model=OTPResponse)
-def request_end_otp(
-    job_id: Annotated[int, Path(gt=0)],
-    background_tasks: BackgroundTasks,
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Send the customer the completion OTP for a job this IP is on."""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
-    if not job.customer_phone:
-        raise HTTPException(status_code=400, detail="Customer phone not set for this job")
-
-    otp = CustomerOTPService.create_end_otp(db, job_id)
-    background_tasks.add_task(
-        CustomerOTPService.send_customer_sms,
-        job.customer_phone,
-        job.customer_name or "Customer",
-        otp,
-        "complete",
-    )
-    return OTPResponse(success=True, message="OTP generated and SMS queued")
-
-
-@router.post("/{job_id}/verify-end-otp", response_model=JobResponse)
-def verify_end_otp_and_finish(
-    job_id: Annotated[int, Path(gt=0)],
-    otp_data: JobFinishWithOTP,
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Verify the customer OTP and complete the job."""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
-
-    # Jobs with no customer phone never got an OTP; the legacy /finish covers them.
-    if job.customer_phone:
-        # Checked before the OTP is consumed, so a missing document does not burn it.
-        validate_job_completion(
-            db,
-            job_id,
-            ip_id=current_user.id,
-            handover_document_link=otp_data.handover_document_link,
-            ncr_document_link=otp_data.ncr_document_link,
-            project_report_document_link=otp_data.project_report_document_link,
-            site_report_document_link=otp_data.site_report_document_link,
-        )
-        if not CustomerOTPService.verify_end_otp(db, job_id, otp_data.otp):
-            raise HTTPException(status_code=400, detail="Invalid or expired OTP")
-
-    return finish_job(
-        db,
-        job_id,
-        ip_id=current_user.id,
-        notes=otp_data.notes,
-        handover_document_link=otp_data.handover_document_link,
-        ncr_document_link=otp_data.ncr_document_link,
-        project_report_document_link=otp_data.project_report_document_link,
-        site_report_document_link=otp_data.site_report_document_link,
-    )
 
 
 @router.post("/{job_id}/finish", response_model=JobResponse)
@@ -264,13 +165,7 @@ def finish_assigned_job(
     current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
-    """Finish a job with no customer phone on file (no OTP possible)."""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
-    if job.customer_phone:
-        raise HTTPException(
-            status_code=400,
-            detail="This job requires OTP verification. Use /request-end-otp then /verify-end-otp",
-        )
+    """Finish a job this IP is on."""
     return finish_job(
         db,
         job_id,
@@ -291,7 +186,7 @@ def add_job_note(
     db: Session = Depends(get_db)
 ):
     """Add a note to job history - IP users can add notes to track progress"""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
+    job = get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
 
     if not note_data.notes or not note_data.notes.strip():
         raise HTTPException(
@@ -375,7 +270,7 @@ async def upload_progress_update(
     db: Session = Depends(get_db)
 ):
     """Upload a file for job progress - with validation"""
-    get_ip_job_by_id(db, job_id, current_user.id)
+    get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
     upload = await read_validated_upload(file)
 
     file_url = await async_upload_file_to_s3(
@@ -409,7 +304,7 @@ async def upload_completion_document(
     db: Session = Depends(get_db),
 ):
     """Upload or replace completion evidence for a job assigned to this IP."""
-    job = get_ip_job_by_id(db, job_id, current_user.id)
+    job = get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
     if document_type not in closure_documents(job.type):
         raise HTTPException(
             status_code=422,
@@ -475,10 +370,32 @@ def get_job_checklists(
     get_ip_job_by_id(db, job_id, current_user.id)
     job_checklists = get_job_checklists_overview(db, job_id)
 
+    # One grouped query: total items and items the partner marked done, per checklist.
+    counts = {
+        cid: (total, done or 0)
+        for cid, total, done in db.execute(
+            select(
+                ChecklistItem.checklist_id,
+                func.count(ChecklistItem.id),
+                func.sum(case((JobChecklistItemStatus.checked.is_(True), 1), else_=0)),
+            )
+            .outerjoin(
+                JobChecklistItemStatus,
+                (JobChecklistItemStatus.checklist_item_id == ChecklistItem.id)
+                & (JobChecklistItemStatus.job_id == job_id),
+            )
+            .where(ChecklistItem.checklist_id.in_([jc.checklist_id for jc in job_checklists]))
+            .group_by(ChecklistItem.checklist_id)
+        )
+    }
+
     result = []
     for jc in job_checklists:
         checklist = jc.checklist
+        total, done = counts.get(checklist.id, (0, 0))
         result.append({
+            "done_count": int(done),
+            "total_count": total,
             "id": checklist.id,
             "name": checklist.name,
             "description": checklist.description,
@@ -668,7 +585,7 @@ async def upload_checklist_document(
     db: Session = Depends(get_db),
 ):
     """Upload a completed checklist document and attach it to the job checklist."""
-    get_ip_job_by_id(db, job_id, current_user.id)
+    get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
     job_checklist = get_assigned_job_checklist(db, job_id, checklist_id)
     upload = await read_validated_upload(
         file, allowed_extensions=[".pdf", ".jpg", ".jpeg", ".png", ".doc", ".docx"]
@@ -702,10 +619,11 @@ def update_checklist_document(
     db: Session = Depends(get_db)
 ):
     """Store a document URL against the job's checklist record"""
-    get_ip_job_by_id(db, job_id, current_user.id)
+    get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
 
     job_checklist = get_assigned_job_checklist(db, job_id, checklist_id)
 
+    _web_link(body.document_link)
     job_checklist.completed_by_pdf = False
     job_checklist.document_link = body.document_link
     db.commit()
@@ -723,7 +641,7 @@ def update_checklist_item_status(
     db: Session = Depends(get_db)
 ):
     """Update checklist item status - IP users can mark as checked and add comments"""
-    get_ip_job_by_id(db, job_id, current_user.id)
+    get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
 
     # Verify checklist item exists
     item = db.get(ChecklistItem, item_id)
@@ -739,7 +657,12 @@ def update_checklist_item_status(
         include={'checked', 'comment', 'document_link'},
         exclude_unset=True
     )
-    if update_data.get('checked') is True:
+    _web_link(update_data.get('document_link'))
+    existing = get_job_checklist_item_status(db, job_id, item_id)
+    # Any evidence edit on an approved item sends it back for the supervisor to re-check.
+    if update_data.get('checked') is True or (
+        update_data and existing is not None and (existing.review_status == 'approved' or existing.is_approved)
+    ):
         update_data.update(review_status='pending', is_approved=False)
 
     filtered_update = JobChecklistItemStatusUpdate(**update_data)

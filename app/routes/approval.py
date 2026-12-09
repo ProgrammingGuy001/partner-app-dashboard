@@ -1,8 +1,7 @@
 from app.utils.admin_scope import is_global, is_manager, supervisor_ids, require_supervisor
-from datetime import datetime, date, time
+from datetime import datetime, date, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Path, Query
-from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Annotated, List, Optional
@@ -17,10 +16,10 @@ from app.model.attendance import DailyAttendance
 from app.model.job import Customer, Job
 from app.model.admin_attendance import AdminAttendance
 from app.services.attendance_export import build_attendance_workbook
-from app.services.s3_service import async_upload_file_to_s3
+from app.services.s3_service import async_upload_file_to_s3, presigned_get_url
 from app.services.sunday_attendance import (
     find_request as find_sunday_request,
-    park_attendance as park_sunday_attendance,
+    flag_for_review as flag_sunday_work,
 )
 from app.services.upload_service import read_validated_upload
 from app.api.v1.attendance import _report_status
@@ -32,6 +31,7 @@ from app.utils.attendance_policy import (
     filter_attendance_time,
     is_sunday,
     now_ist,
+    to_ist_date,
 )
 from app.utils.geo import nearest_job_status
 from app.utils.ip_assignment import is_admin_allowed_for_ip
@@ -72,15 +72,30 @@ def _visible_ip_users(db: Session, current_user: User, phone: Optional[str] = No
     return query.all()
 
 
-def _ip_completion_summary(db: Session, ip_users: list[ip]) -> list[dict]:
+DEFAULT_ATTENDANCE_WINDOW_DAYS = 30
+
+
+def _window_registered_at(registered_at: datetime | None, window_start: date | None):
+    if window_start and (registered_at is None or to_ist_date(registered_at) < window_start):
+        return datetime.combine(window_start, time.min)
+    return registered_at
+
+
+def _ip_completion_summary(
+    db: Session, ip_users: list[ip], window_start: date | None = None
+) -> list[dict]:
+    """Completion per IP; with window_start, only days from that date on are counted."""
     phones = [ip_user.phone_number for ip_user in ip_users if ip_user.phone_number]
     attendance_by_phone: dict[str, list[datetime]] = {phone: [] for phone in phones}
     if phones:
-        rows = (
-            db.query(DailyAttendance.phone, DailyAttendance.recorded_at)
-            .filter(DailyAttendance.phone.in_(phones))
-            .all()
+        query = db.query(DailyAttendance.phone, DailyAttendance.recorded_at).filter(
+            DailyAttendance.phone.in_(phones)
         )
+        if window_start:
+            query = query.filter(
+                DailyAttendance.recorded_at >= datetime.combine(window_start, time.min)
+            )
+        rows = query.all()
         for phone, recorded_at in rows:
             attendance_by_phone.setdefault(phone, []).append(recorded_at)
 
@@ -92,7 +107,7 @@ def _ip_completion_summary(db: Session, ip_users: list[ip]) -> list[dict]:
             ) or ip_user.phone_number,
             "phone": ip_user.phone_number,
             **build_attendance_completion(
-                ip_user.created_at,
+                _window_registered_at(ip_user.created_at, window_start),
                 attendance_by_phone.get(ip_user.phone_number, []),
             ),
         }
@@ -183,7 +198,7 @@ def get_ip_identity_documents(
         MediaDocument.owner_id == ip_id,
         MediaDocument.status == "id_document_pending_review",
     ).order_by(MediaDocument.uploaded_at.desc(), MediaDocument.id.desc()).limit(20).all()
-    return [{"id": doc.id, "url": doc.doc_link, "uploaded_at": doc.uploaded_at} for doc in documents]
+    return [{"id": doc.id, "url": presigned_get_url(doc.doc_link), "uploaded_at": doc.uploaded_at} for doc in documents]
 
 
 @router.post("/verify-ip/{phone_number}")
@@ -455,7 +470,13 @@ def get_all_attendance(
     query = filter_attendance_time(query, DailyAttendance.recorded_at, time_from, time_to)
     total = query.count()
     records = query.order_by(DailyAttendance.recorded_at.desc()).offset(skip).limit(limit).all()
-    attendance_rows = query.with_entities(
+    # Missing-report pairing and the completion summary cover a bounded window (default
+    # the last 30 days; date_from/date_to override) so they never scan all history.
+    window_start = date_from or (now_ist().date() - timedelta(days=DEFAULT_ATTENDANCE_WINDOW_DAYS))
+    attendance_rows = query.filter(
+        DailyAttendance.recorded_at >= datetime.combine(window_start, time.min),
+        DailyAttendance.attendance_type.in_(("check_in", "check_out")),
+    ).with_entities(
         DailyAttendance.ip_user_id,
         DailyAttendance.phone,
         DailyAttendance.job_id,
@@ -502,7 +523,7 @@ def get_all_attendance(
         "total": total,
         "skip": skip,
         "limit": limit,
-        "completion_summary": _ip_completion_summary(db, visible_ips),
+        "completion_summary": _ip_completion_summary(db, visible_ips, window_start),
         "missing_reports": missing_reports,
         "records": [
             {
@@ -649,31 +670,14 @@ async def mark_admin_attendance(
         )
     ensure_attendance_window_open()
 
-    # Same handling as the IP check-in path (app/api/v1/attendance.py): an approved
-    # request unlocks the day, an absent one is filed from this attempt and parked,
-    # pending and rejected both stop here.
+    # Same handling as the IP check-in path (app/api/v1/attendance.py): Sunday work is
+    # recorded straight away, and flagged for superadmin review if not already filed.
     business_date = attendance_business_date()
-    park_for_approval = False
-    if is_sunday(business_date):
-        sunday_request = find_sunday_request(db, business_date, admin_id=current_user.id)
-        if sunday_request is None:
-            park_for_approval = True
-        elif sunday_request.status == "pending":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "Your Sunday work request is already with the superadmin. "
-                    "Your attendance will be recorded once it is approved."
-                ),
-            )
-        elif sunday_request.status == "rejected":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "Your Sunday work request for today was rejected, "
-                    "so attendance cannot be marked."
-                ),
-            )
+    sunday_request = (
+        find_sunday_request(db, business_date, admin_id=current_user.id)
+        if is_sunday(business_date)
+        else None
+    )
 
     notes: str | None = None
     manual_location: str | None = None
@@ -738,35 +742,9 @@ async def mark_admin_attendance(
         candidate_jobs, latitude, longitude
     )
 
-    if park_for_approval:
-        request = park_sunday_attendance(
-            db,
-            business_date,
-            {
-                "latitude": latitude,
-                "longitude": longitude,
-                "manual_location": manual_location.strip() if manual_location else None,
-                "matched_job_id": matched_job_id,
-                "distance_meters": fence_distance,
-                "within_geofence": fence_within,
-                "photo_url": photo_url,
-                "notes": notes.strip() if notes else None,
-            },
-            admin_id=current_user.id,
-            reason=notes,
-        )
-        db.commit()
-        db.refresh(request)
-        return JSONResponse(
-            status_code=status.HTTP_202_ACCEPTED,
-            content={
-                "status": "pending_approval",
-                "message": (
-                    "Approval request sent to superadmin. "
-                    "Your attendance will be recorded once it is approved."
-                ),
-                "sunday_request_id": request.id,
-            },
+    if is_sunday(business_date) and sunday_request is None:
+        sunday_request = flag_sunday_work(
+            db, business_date, admin_id=current_user.id, reason=notes
         )
 
     record = AdminAttendance(
@@ -787,6 +765,11 @@ async def mark_admin_attendance(
         "message": "Attendance marked",
         "record": _serialize_admin_attendance(
             record, current_user.email, _admin_attendance_job_names(db, [record])
+        ),
+        **(
+            {"warning": "Sunday work is flagged for superadmin review."}
+            if sunday_request is not None and sunday_request.status == "pending"
+            else {}
         ),
     }
 

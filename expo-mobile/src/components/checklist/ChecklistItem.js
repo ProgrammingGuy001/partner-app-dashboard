@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Alert, Linking, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { Linking, View } from "react-native";
 import * as Haptics from "expo-haptics";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { Button, Input, Text } from "@/components/ui";
@@ -7,156 +7,159 @@ import useChecklistStore from "../../store/checklistStore";
 import { useFileUpload } from "../../hooks/useFileUpload";
 import { useTheme } from "../../hooks/useTheme";
 import { getApiErrorMessage } from "../../api/apiErrors";
-import { Card, IconButton, Notice, StatusBadge } from "../common/Primitives";
+import { Card, Notice, StatusBadge } from "../common/Primitives";
 
 const STATUS = {
-  pending: { label: "Pending", tone: "neutral" },
-  checked: { label: "Under review", tone: "warning" },
-  is_approved: { label: "Approved", tone: "success" },
-  rejected: { label: "Rejected", tone: "danger" },
+  approved: { label: "Approved", tone: "success" },
+  rejected: { label: "Needs fixing", tone: "danger" },
+  checked: { label: "Sent for checking", tone: "warning" },
+  pending: { label: "Not done", tone: "neutral" },
 };
 
+const statusKey = (item) => {
+  if (item.review_status === "approved") return "approved";
+  if (item.review_status === "rejected") return "rejected";
+  return item.checked ? "checked" : "pending";
+};
+
+// Every action saves straight away. If a save fails the typed note stays on
+// screen and "Try again" repeats the same save.
 const ChecklistItem = ({ item }) => {
   const { colors } = useTheme();
-  const [isEditingComment, setIsEditingComment] = useState(false);
-  const [commentValue, setCommentValue] = useState(item.comment || "");
-  const [isUploading, setIsUploading] = useState(false);
-  const toggleCheckbox = useChecklistStore((state) => state.toggleCheckbox);
-  const updateComment = useChecklistStore((state) => state.updateComment);
+  const [note, setNote] = useState(item.comment || "");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const retry = useRef(null);
+  const saveItem = useChecklistStore((state) => state.saveItem);
   const uploadDocument = useChecklistStore((state) => state.uploadDocument);
-  const { handleFileSelect, file, clearFile } = useFileUpload();
+  const { handleCameraCapture, file, clearFile } = useFileUpload();
 
-  React.useEffect(() => setCommentValue(item.comment || ""), [item.comment]);
+  useEffect(() => {
+    // Do not wipe what the installer typed while a save is waiting for a retry.
+    if (!retry.current) setNote(item.comment || "");
+  }, [item.comment]);
 
-  const statusKey = item.review_status === "approved"
-    ? "is_approved"
-    : item.review_status === "rejected"
-      ? "rejected"
-      : item.checked ? "checked" : "pending";
-  const status = STATUS[statusKey];
-
-  const handleToggle = () => {
-    if (!item.checked && !item.document_link) {
-      Alert.alert("Photo required", "Please upload a photo before marking this item complete.");
-      return;
+  const run = async (action) => {
+    retry.current = action;
+    setProblem("");
+    setBusy(true);
+    try {
+      await action();
+      retry.current = null;
+    } catch (error) {
+      setProblem(getApiErrorMessage(error));
+    } finally {
+      setBusy(false);
     }
-    if (!item.checked && !item.comment?.trim()) {
-      Alert.alert("Notes required", "Please add notes before marking this item complete.");
-      return;
-    }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    toggleCheckbox(item.id);
   };
 
-  const handleUpload = async () => {
-    if (!file || isUploading) return;
-    setIsUploading(true);
-    try {
+  const save = (changes) => run(() => saveItem(item.id, changes));
+
+  // Photo is sent as soon as the camera returns it.
+  useEffect(() => {
+    if (!file) return;
+    run(async () => {
       await uploadDocument(item.id, file);
       clearFile();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file]);
+
+  const takePhoto = async () => {
+    setProblem("");
+    try {
+      await handleCameraCapture();
     } catch (error) {
-      Alert.alert("Upload failed", getApiErrorMessage(error));
-    } finally {
-      setIsUploading(false);
+      setProblem(getApiErrorMessage(error));
     }
   };
 
-  const saveComment = () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    updateComment(item.id, commentValue);
-    setIsEditingComment(false);
+  const hasPhoto = Boolean(item.document_link);
+  const hasNote = Boolean(note.trim());
+  const canMarkDone = hasPhoto && hasNote;
+
+  const markDone = () => {
+    if (!canMarkDone) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    save({ checked: true, comment: note.trim() });
   };
 
+  const saveNote = () => {
+    if (note !== (item.comment || "")) save({ comment: note });
+  };
+
+  const status = STATUS[statusKey(item)];
+
   return (
-    <View className="flex-row gap-3 border-b border-border px-3 py-4">
-      <Button
-        variant="ghost"
-        size="icon"
-        onPress={handleToggle}
-        accessibilityRole="checkbox"
-        accessibilityLabel={`Mark ${item.text} complete`}
-        accessibilityState={{ checked: Boolean(item.checked) }}
-      >
-        <Ionicons
-          name={item.checked ? "checkmark-circle" : "ellipse-outline"}
-          size={26}
-          color={item.checked ? colors.success : colors.borderStrong}
-        />
-      </Button>
+    <Card className="mt-4 gap-4">
+      <View className="flex-row items-start justify-between gap-3">
+        <Text className={`flex-1 text-lg font-semibold ${item.checked ? "text-muted-foreground" : "text-foreground"}`}>
+          {item.text}
+        </Text>
+        <StatusBadge label={status.label} tone={status.tone} />
+      </View>
 
-      <View className="flex-1 gap-3">
-        <View className="flex-row items-start justify-between gap-2">
-          <Text className={`flex-1 text-sm font-semibold ${item.checked ? "text-muted-foreground line-through" : "text-foreground"}`}>
-            {item.text}
-          </Text>
-          <StatusBadge label={status.label} tone={status.tone} />
-        </View>
+      {item.admin_comment ? (
+        <Notice tone="danger" title="Supervisor says" message={item.admin_comment} />
+      ) : null}
 
-        {file ? (
-          <Card className="flex-row items-center gap-2 bg-primary-muted p-3">
-            <Ionicons name="document-attach-outline" size={16} color={colors.primary} />
-            <Text className="flex-1 text-xs font-semibold text-foreground" numberOfLines={1}>{file.name || "Selected file"}</Text>
-            <Button size="sm" loading={isUploading} onPress={handleUpload}><Text>Upload</Text></Button>
-            <IconButton icon="close" label="Remove selected evidence" tone="danger" onPress={clearFile} />
-          </Card>
-        ) : null}
-
-        <View className="flex-row flex-wrap gap-2">
-          {item.document_link ? (
-            <Button variant="ghost" size="sm" onPress={() => Linking.openURL(item.document_link)} accessibilityRole="link">
-              <Ionicons name="document-text-outline" size={14} color={colors.primary} />
-              <Text>View evidence</Text>
-            </Button>
-          ) : null}
-          <Button variant="ghost" size="sm" onPress={handleFileSelect}>
-            <Ionicons name="camera-outline" size={14} color={colors.textSecondary} />
-            <Text>{item.document_link ? "Replace evidence" : "Attach photo"}</Text>
+      <View className="flex-row flex-wrap items-center gap-3">
+        <Button variant="outline" size="lg" onPress={takePhoto} disabled={busy}>
+          <Ionicons name="camera-outline" size={20} color={colors.primary} />
+          <Text>{busy && file ? "Sending photo…" : item.document_link ? "Take new photo" : "Take photo"}</Text>
+        </Button>
+        {item.document_link ? (
+          <Button variant="ghost" size="lg" onPress={() => Linking.openURL(item.document_link)} accessibilityRole="link">
+            <Text className="text-primary">See photo</Text>
           </Button>
-        </View>
-
-        {isEditingComment ? (
-          <View className="gap-3">
-            <Input
-              value={commentValue}
-              onChangeText={setCommentValue}
-              multiline
-              textAlignVertical="top"
-              placeholder="Add notes or comments..."
-              accessibilityLabel={`Notes for ${item.text}`}
-              className="min-h-20 rounded-xl bg-background text-sm"
-            />
-            <View className="flex-row gap-2">
-              <Button className="flex-1" size="sm" onPress={saveComment}><Text>Save note</Text></Button>
-              <Button variant="outline" size="sm" onPress={() => { setCommentValue(item.comment || ""); setIsEditingComment(false); }}><Text>Cancel</Text></Button>
-            </View>
-          </View>
-        ) : item.comment ? (
-          <Button
-            variant="outline"
-            onPress={() => setIsEditingComment(true)}
-            accessibilityRole="button"
-            accessibilityLabel={`Edit note for ${item.text}`}
-            className="h-auto w-full flex-col items-start border-dashed bg-background p-3"
-          >
-            <Text className="text-xs font-bold uppercase text-muted-foreground">Your note</Text>
-            <Text className="mt-1 text-sm italic text-muted-foreground">“{item.comment}”</Text>
-          </Button>
-        ) : (
-          <Button variant="ghost" size="sm" className="self-start" onPress={() => setIsEditingComment(true)}>
-            <Ionicons name="add-circle-outline" size={14} color={colors.textMuted} />
-            <Text>Add notes</Text>
-          </Button>
-        )}
-
-        {item.admin_comment ? (
-          <Notice
-            tone="danger"
-            title="Admin feedback"
-            message={`${item.admin_comment}${item.review_status === "rejected" ? " Update the note or photo, then check this item again." : ""}`}
-          />
         ) : null}
       </View>
-    </View>
+
+      <Input
+        value={note}
+        onChangeText={setNote}
+        onBlur={saveNote}
+        multiline
+        textAlignVertical="top"
+        placeholder="Write a short note"
+        accessibilityLabel={`Note for ${item.text}`}
+        className="min-h-20"
+      />
+
+      {problem ? (
+        <View className="gap-2">
+          <Notice tone="danger" title="Not saved" message={problem} />
+          {retry.current ? (
+            <Button variant="outline" size="lg" onPress={() => run(retry.current)} disabled={busy}>
+              <Text>Try again</Text>
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
+
+      {item.review_status === "approved" || item.checked ? null : (
+        <View className="gap-1">
+          <Text className="text-base font-semibold text-foreground">Needs: a photo and a short note</Text>
+          {[["A photo", hasPhoto], ["A short note", hasNote]].map(([label, ok]) => (
+            <View key={label} className="flex-row items-center gap-2" accessible accessibilityLabel={`${label}: ${ok ? "added" : "not added yet"}`}>
+              <Ionicons name={ok ? "checkmark-circle" : "ellipse-outline"} size={20} color={ok ? colors.success : colors.textMuted} />
+              <Text className={`text-base ${ok ? "text-success" : "text-muted-foreground"}`}>{label}</Text>
+            </View>
+          ))}
+        </View>
+      )}
+
+      {item.review_status === "approved" ? null : item.checked ? (
+        <Button variant="outline" size="lg" onPress={() => save({ checked: false })} disabled={busy}>
+          <Text>Undo</Text>
+        </Button>
+      ) : (
+        <Button size="lg" onPress={markDone} loading={busy} disabled={busy || !canMarkDone}>
+          <Ionicons name="checkmark-circle-outline" size={20} color={colors.primaryForeground} />
+          <Text>{busy ? "Saving…" : "Mark done"}</Text>
+        </Button>
+      )}
+    </Card>
   );
 };
 

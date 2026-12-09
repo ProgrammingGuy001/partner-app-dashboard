@@ -24,9 +24,6 @@ RUN playwright install --with-deps chromium
 
 # Copy project resources into 'app' directory to maintain package structure
 COPY app/ /code/app/
-COPY fieldapi/ /code/fieldapi/
-# Checklist templates are maintained in the repository root.
-COPY *.pdf /code/
 
 # Expose port
 EXPOSE 8000

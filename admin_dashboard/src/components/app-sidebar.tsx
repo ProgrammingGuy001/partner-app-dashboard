@@ -28,83 +28,35 @@ import {
 
 const navGroups = [
   {
-    label: "Overview",
+    label: "Today",
     items: [
-      {
-        title: "Dashboard",
-        url: "/dashboard",
-        icon: LayoutDashboard,
-      },
+      { title: "Home", url: "/dashboard", icon: LayoutDashboard },
+      { title: "Attendance", url: "/dashboard/attendance", icon: CalendarCheck },
     ],
   },
   {
-    label: "Field Operations",
+    label: "Jobs",
     items: [
-      {
-        title: "Jobs",
-        url: "/dashboard/jobs",
-        icon: Briefcase,
-      },
-      {
-        title: "Checklists",
-        url: "/dashboard/checklists",
-        icon: ClipboardList,
-      },
-      {
-        title: "Documents",
-        url: "/dashboard/document-automation",
-        icon: FileSpreadsheet,
-      },
+      { title: "Jobs", url: "/dashboard/jobs", icon: Briefcase },
+      { title: "Checklists", url: "/dashboard/checklists", icon: ClipboardList },
+      { title: "Documents", url: "/dashboard/document-automation", icon: FileSpreadsheet },
     ],
   },
   {
-    label: "Field Staff",
+    label: "People",
     items: [
-      {
-        title: "IP Personnel",
-        url: "/dashboard/workers",
-        icon: Users,
-      },
-      {
-        title: "Mappings",
-        url: "/dashboard/mappings",
-        icon: Link2,
-      },
-      {
-        title: "Attendance",
-        url: "/dashboard/attendance",
-        icon: CalendarCheck,
-      },
-      {
-        title: "Roster",
-        url: "/dashboard/roster",
-        icon: CalendarRange,
-      },
+      { title: "Installers", url: "/dashboard/workers", icon: Users },
+      { title: "Who works where", url: "/dashboard/mappings", icon: Link2 },
+      { title: "Weekly roster", url: "/dashboard/roster", icon: CalendarRange },
     ],
   },
   {
-    label: "Inventory & Logistics",
+    label: "Materials",
     items: [
-      {
-        title: "Site GRN",
-        url: "/dashboard/site-grn",
-        icon: Package,
-      },
-      {
-        title: "Site Requisite History",
-        url: "/dashboard/bom",
-        icon: History,
-      },
-      {
-        title: "Site Requisite",
-        url: "/dashboard/site-requisite",
-        icon: ClipboardCheck,
-      },
-      {
-        title: "Purchase Orders",
-        url: "/dashboard/purchase-orders",
-        icon: ShoppingCart,
-      },
+      { title: "Order materials", url: "/dashboard/site-requisite", icon: ClipboardCheck },
+      { title: "Past material orders", url: "/dashboard/bom", icon: History },
+      { title: "Materials received", url: "/dashboard/site-grn", icon: Package },
+      { title: "Purchase orders", url: "/dashboard/purchase-orders", icon: ShoppingCart },
     ],
   },
 ];
@@ -131,7 +83,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     ? [
         ...navGroups,
         {
-          label: "Administration",
+          label: "Settings",
           items: [
             { title: "Dev", url: "/dashboard/dev", icon: ShieldCheck },
           ],

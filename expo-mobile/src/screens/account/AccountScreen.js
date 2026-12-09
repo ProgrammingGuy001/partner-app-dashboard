@@ -15,6 +15,13 @@ import { useResponsive } from "../../hooks/useResponsive";
 import { useTheme } from "../../hooks/useTheme";
 import { useAuthStore } from "../../store/authStore";
 import { spacing, typography } from "../../theme/designSystem";
+import { ROUTES } from "../../util/constants";
+
+// Screens that have no tab of their own.
+const MENU = [
+  { label: "My schedule", route: ROUTES.ROSTER, icon: "calendar-outline" },
+  { label: "Materials received", route: ROUTES.SITE_GRN, icon: "cube-outline" },
+];
 
 const DETAIL_ROWS = [
   { label: "First name", key: "first_name", icon: "person-outline" },
@@ -29,7 +36,7 @@ const VERIFICATION_ITEMS = [
   { label: "Documents", key: "is_id_verified" },
 ];
 
-const AccountScreen = () => {
+const AccountScreen = ({ navigation }) => {
   const user = useAuthStore((state) => state.user);
   const refreshProfile = useAuthStore((state) => state.refreshProfile);
   const { logout, loggingOut } = useLogout();
@@ -37,6 +44,7 @@ const AccountScreen = () => {
   const { colors } = useTheme();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
+  const [showDelete, setShowDelete] = useState(false);
 
   const handleRefresh = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -81,7 +89,16 @@ const AccountScreen = () => {
         }
       >
         <View style={{ width: "100%", maxWidth: maxCardWidth ?? "100%" }}>
-          <ScreenHeader eyebrow="Profile" title="Account" subtitle="Your details, verification status and app settings" />
+          <ScreenHeader title="More" />
+
+          <View className="mb-5 gap-2">
+            {MENU.map((item) => (
+              <Button key={item.route} variant="outline" size="lg" className="justify-start" onPress={() => navigation.navigate(item.route)} accessibilityLabel={item.label}>
+                <Ionicons name={item.icon} size={typography.title3.fontSize} color={colors.primary} />
+                {item.label}
+              </Button>
+            ))}
+          </View>
 
           {refreshError ? (
             <Notice
@@ -115,7 +132,7 @@ const AccountScreen = () => {
               </Card>
 
               <Card className="mb-5">
-                <Text style={typography.micro} className="mb-4 text-muted-foreground uppercase">Personal information</Text>
+                <Text style={typography.bodyStrong} className="mb-4 text-foreground">Your details</Text>
                 <View className="gap-4">
                   {DETAIL_ROWS.map((row) => (
                     <View key={row.key} className="flex-row items-center gap-3">
@@ -123,7 +140,7 @@ const AccountScreen = () => {
                         <Ionicons name={row.icon} size={typography.title3.fontSize} color={colors.primary} />
                       </View>
                       <View className="flex-1">
-                        <Text style={typography.micro} className="text-muted-foreground uppercase">{row.label}</Text>
+                        <Text style={typography.caption} className="text-muted-foreground">{row.label}</Text>
                         <Text style={typography.callout} className="text-foreground">{user[row.key] || "Not provided"}</Text>
                       </View>
                     </View>
@@ -132,7 +149,7 @@ const AccountScreen = () => {
               </Card>
 
               <Card className="mb-5">
-                <Text style={typography.micro} className="mb-4 text-muted-foreground uppercase">Verification status</Text>
+                <Text style={typography.bodyStrong} className="mb-4 text-foreground">Verification</Text>
                 <View className="flex-row flex-wrap gap-2 mb-4">
                   {VERIFICATION_ITEMS.map((item) => {
                     const verified = user[item.key] === true;
@@ -154,19 +171,27 @@ const AccountScreen = () => {
               </Card>
 
               <Card className="mb-5">
-                <Text style={typography.micro} className="mb-4 text-muted-foreground uppercase">App updates</Text>
+                <Text style={typography.bodyStrong} className="mb-4 text-foreground">App updates</Text>
                 <UpdateChecker />
-              </Card>
-
-              <Card className="mb-5">
-                <Text style={typography.micro} className="mb-4 text-muted-foreground uppercase">Privacy</Text>
-                <DeleteVerificationDataButton />
               </Card>
 
               <Button variant="destructive" onPress={onPressLogout} loading={loggingOut} accessibilityLabel="Logout account" className="mb-5">
                 <Ionicons name="log-out-outline" size={typography.title3.fontSize} color={colors.primaryForeground} />
                 Logout account
               </Button>
+
+              {/* Rare and permanent: kept last, behind its own button, away from the main actions. */}
+              <View className="mt-6 border-t border-border pt-5">
+                <Button variant="ghost" onPress={() => setShowDelete((v) => !v)} accessibilityState={{ expanded: showDelete }}>
+                  {showDelete ? "Hide" : "Delete my verification data"}
+                </Button>
+                {showDelete ? (
+                  <View className="mt-3 gap-3">
+                    <Notice tone="warning" title="This cannot be undone" message="Your PAN, bank details and documents will be removed. You will have to send them again." />
+                    <DeleteVerificationDataButton />
+                  </View>
+                ) : null}
+              </View>
             </>
           )}
 

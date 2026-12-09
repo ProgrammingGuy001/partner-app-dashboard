@@ -1460,47 +1460,6 @@ class OdooService:
             cls._execute_kw('x_site_grn', 'write', [grn_ids, vals])
 
     @classmethod
-    def probe_grn_line_fields(cls, field_names: Optional[List[str]] = None) -> Dict[str, Any]:
-        """
-        Introspect x_site_grn_line_86347 field metadata.
-        Returns type, string (label), required, readonly for each requested field.
-        If field_names is None, returns all fields on the model.
-        """
-        TARGET_FIELDS = field_names or [
-            'x_studio_barcode',
-            'x_studio_scan_barcode',
-            'x_studio_status',
-            'x_studio_scan_time',
-        ]
-
-        # Discover actual line model name first (same logic as get_packages_for_picking)
-        line_model = 'x_site_grn_line_86347'
-        try:
-            grn_fields = cls._execute_kw('x_site_grn', 'fields_get', [],
-                                         {'attributes': ['type', 'relation']})
-            for meta in grn_fields.values():
-                if (meta.get('type') == 'one2many'
-                        and meta.get('relation', '').startswith('x_site_grn_line')):
-                    line_model = meta['relation']
-                    break
-        except Exception as e:
-            logger.warning("Could not discover grn line model: %s", e)
-
-        raw = cls._execute_kw(
-            line_model, 'fields_get', [],
-            {'attributes': ['type', 'string', 'required', 'readonly', 'selection', 'store']}
-        )
-
-        result: Dict[str, Any] = {'model': line_model, 'fields': {}}
-        for fname in TARGET_FIELDS:
-            if fname in raw:
-                result['fields'][fname] = raw[fname]
-            else:
-                result['fields'][fname] = None  # field not present on model
-
-        return result
-
-    @classmethod
     def writeback_grn_lines(
         cls,
         line_updates: List[Dict[str, Any]],

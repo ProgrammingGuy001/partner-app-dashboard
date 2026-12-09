@@ -37,7 +37,9 @@ const RequisiteSuccessPanel = ({ navigation }) => {
               accessibilityLabel="Create new request"
               onPress={() => {
                 clearBucket();
-                navigation.navigate(ROUTES.SITE_REQUISITE);
+                // SITE_REQUISITE is a tab inside MainTabs, not a stack screen:
+                // pop back to the existing tabs route instead of a dead navigate.
+                navigation.popTo(ROUTES.MAIN_TABS, { screen: ROUTES.SITE_REQUISITE });
               }}
             >
               <Text>Create New Request</Text>

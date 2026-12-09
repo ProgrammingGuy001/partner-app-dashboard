@@ -26,8 +26,8 @@ ISM_CHECKLIST_NAME = "ISM Checklist"
 def checklist_items_pending(db: Session, job_ids) -> dict[int, int]:
     """Assigned checklist items not yet approved, per job.
 
-    Checkout is never blocked on this — the report is its own document — but an
-    incomplete checklist is worth saying out loud to the IP and the supervisor.
+    Neither checkout nor job completion is blocked on this, but an incomplete
+    checklist is worth saying out loud to the IP and the supervisor.
     """
     job_ids = [job_id for job_id in set(job_ids or []) if job_id]
     if not job_ids:
@@ -344,19 +344,6 @@ def update_job_checklist_item_status(
         create_data['job_id'] = job_id
         create_data['checklist_item_id'] = checklist_item_id
 
-        # Validate checked=True requirements for new records
-        if create_data.get('checked') is True:
-            if not create_data.get('document_link'):
-                raise HTTPException(
-                    status_code=422,
-                    detail='A photo/document must be uploaded before marking the item as complete.'
-                )
-            if not create_data.get('comment') or not create_data['comment'].strip():
-                raise HTTPException(
-                    status_code=422,
-                    detail='Notes/comment must be added before marking the item as complete.'
-                )
-
         db_status = JobChecklistItemStatus(**create_data)
         db.add(db_status)
         db.commit()
@@ -371,23 +358,6 @@ def update_job_checklist_item_status(
         update_data['is_approved'] = False
     elif update_data.get('is_approved') is False and 'admin_comment' in update_data:
         update_data['review_status'] = 'rejected' if update_data.get('admin_comment') else 'pending'
-
-    # Validate checked=True requirements for existing records
-    if update_data.get('checked') is True:
-        # Get the final state after applying the update
-        final_document_link = update_data.get('document_link', db_status.document_link)
-        final_comment = update_data.get('comment', db_status.comment)
-
-        if not final_document_link:
-            raise HTTPException(
-                status_code=422,
-                detail='A photo/document must be uploaded before marking the item as complete.'
-            )
-        if not final_comment or not final_comment.strip():
-            raise HTTPException(
-                status_code=422,
-                detail='Notes/comment must be added before marking the item as complete.'
-            )
 
     for key, value in update_data.items():
         setattr(db_status, key, value)

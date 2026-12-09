@@ -84,6 +84,11 @@ def validate_job_slot(job_type: Optional[str], slot_start, slot_end) -> None:
         raise ValueError("Slot end must be after slot start")
 
 
+def validate_drawing_required(job_type: Optional[str], drawing_document_link) -> None:
+    if normalize_job_type(job_type) in DRAWING_REQUIRED_JOB_TYPES and not drawing_document_link:
+        raise ValueError(f"A drawing document is required upfront for '{job_type}' jobs")
+
+
 class JobCreate(JobBase):
     crm_lead_id: int | None = Field(default=None, gt=0)
     checklist_ids: Optional[list[int]] = None
@@ -105,16 +110,17 @@ class JobCreate(JobBase):
         return self
 
     @model_validator(mode="after")
-    def validate_drawing_required(self) -> "JobCreate":
-        if self.type in DRAWING_REQUIRED_JOB_TYPES and not self.drawing_document_link:
-            raise ValueError(
-                f"A drawing document is required upfront for '{self.type}' jobs"
-            )
+    def check_drawing_required(self) -> "JobCreate":
+        # A picked rate card replaces the type; create_job checks the drawing then.
+        if self.job_rate_id is None:
+            validate_drawing_required(self.type, self.drawing_document_link)
         return self
 
     @model_validator(mode="after")
     def validate_slot(self) -> "JobCreate":
-        validate_job_slot(self.type, self.slot_start, self.slot_end)
+        # A picked rate card replaces the type; create_job checks the slot then.
+        if self.job_rate_id is None:
+            validate_job_slot(self.type, self.slot_start, self.slot_end)
         return self
 
 
@@ -180,68 +186,6 @@ class JobFinish(BaseModel):
     ncr_document_link: Optional[str] = None
     project_report_document_link: Optional[str] = None
     site_report_document_link: Optional[str] = None
-
-
-class JobStartWithOTP(BaseModel):
-    notes: Optional[str] = None
-    otp: str
-
-
-class JobFinishWithOTP(BaseModel):
-    notes: Optional[str] = None
-    otp: str
-    handover_document_link: Optional[str] = None
-    ncr_document_link: Optional[str] = None
-    project_report_document_link: Optional[str] = None
-    site_report_document_link: Optional[str] = None
-
-
-class OTPResponse(BaseModel):
-    success: bool
-    message: str
-
-
-class JobApprovalRequestCreate(BaseModel):
-    """Ask a superadmin to start/finish a job when the customer OTP can't be used."""
-
-    action: Literal["start", "finish"]
-    reason: str = Field(min_length=1, max_length=1000)
-    handover_document_link: Optional[str] = None
-    ncr_document_link: Optional[str] = None
-    project_report_document_link: Optional[str] = None
-    site_report_document_link: Optional[str] = None
-
-    @model_validator(mode="after")
-    def validate_completion_documents(self) -> "JobApprovalRequestCreate":
-        # The job type decides which of these are needed; the route re-checks against
-        # the job itself before the request is parked.
-        if self.action == "finish" and not any(
-            (
-                self.handover_document_link,
-                self.ncr_document_link,
-                self.project_report_document_link,
-                self.site_report_document_link,
-            )
-        ):
-            raise ValueError("Attach the completion documents this job type requires")
-        return self
-
-
-class JobApprovalRequestResponse(BaseModel):
-    id: int
-    job_id: int
-    action: str
-    status: str
-    reason: str
-    requested_by_id: Optional[int] = None
-    requested_at: Optional[datetime] = None
-    reviewed_by_id: Optional[int] = None
-    reviewed_at: Optional[datetime] = None
-    review_notes: Optional[str] = None
-    job_name: Optional[str] = None
-    requested_by_name: Optional[str] = None
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class IPSummary(BaseModel):
@@ -314,8 +258,6 @@ class JobResponse(BaseModel):
     geofence_radius: Optional[int] = None
     status: str = "created"
     incentive: Optional[Decimal] = Field(default=Decimal("0.00"))
-    start_otp_verified: bool = False
-    end_otp_verified: bool = False
     handover_document_link: Optional[str] = None
     ncr_document_link: Optional[str] = None
     project_report_document_link: Optional[str] = None
@@ -325,6 +267,8 @@ class JobResponse(BaseModel):
     slot_start: Optional[time] = None
     slot_end: Optional[time] = None
     assigned_admin_name: Optional[str] = None
+    supervisor_name: Optional[str] = None
+    supervisor_phone: Optional[str] = None
     # Set only by the single-job read; lists leave it False.
     supervisor_rostered: bool = False
     job_checklists: List[JobChecklistResponse] = Field(default_factory=list)

@@ -5,11 +5,12 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.crud.ip import assign_ip, unassign_ip
 from app.crud.checklist import (
+    checklist_items_pending,
     get_job_type_checklist_ids,
     sync_job_checklists,
     validate_checklist_ids,
@@ -28,11 +29,11 @@ from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
 from app.model.roster import JobRosterEntry, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
-from app.schemas.job import JobCreate, JobUpdate, validate_job_slot
+from app.schemas.job import JobCreate, JobUpdate, validate_drawing_required, validate_job_slot
 from app.utils.attendance_policy import now_ist
 from app.utils.job_documents import (
     closure_documents,
-    describe_closure_documents,
+    document_label,
     site_report_slot,
 )
 from app.utils.ip_assignment import is_admin_allowed_for_ip
@@ -224,10 +225,15 @@ def get_jobs_for_ip(db: Session, ip_id: int, skip: int = 0, limit: int = 100):
             .where(
                 or_(
                     Job.assigned_ip_id == ip_id,
-                    Job.id.in_(
-                        select(JobRosterEntry.job_id).where(
-                            JobRosterEntry.ip_user_id == ip_id
-                        )
+                    # Same rule get_ip_job_by_id grants read access by.
+                    and_(
+                        Job.status != "completed",
+                        Job.id.in_(
+                            select(JobRosterEntry.job_id).where(
+                                JobRosterEntry.ip_user_id == ip_id,
+                                JobRosterEntry.work_date >= now_ist().date(),
+                            )
+                        ),
                     ),
                 )
             )
@@ -244,20 +250,36 @@ def get_jobs_for_ip(db: Session, ip_id: int, skip: int = 0, limit: int = 100):
 
 
 def get_ip_job_by_id(
-    db: Session, job_id: int, ip_id: int, *, allow_roster: bool = True
+    db: Session,
+    job_id: int,
+    ip_id: int,
+    *,
+    allow_roster: bool = True,
+    mutating: bool = False,
 ):
-    """Get a job assigned directly or through the daily roster to this IP."""
+    """Get a job assigned directly to this IP, or rostered to them from today on.
+
+    Reading follows any roster row dated today or later while the job is open, so a
+    removed installer with only an old row loses access. Changing things (mutating)
+    needs the assignment or a roster row for today.
+    """
     try:
         ownership = Job.assigned_ip_id == ip_id
         if allow_roster:
-            ownership = or_(
-                Job.assigned_ip_id == ip_id,
-                Job.id.in_(
-                    select(JobRosterEntry.job_id).where(
-                        JobRosterEntry.ip_user_id == ip_id
-                    )
-                ),
+            today = now_ist().date()
+            roster = select(JobRosterEntry.job_id).where(
+                JobRosterEntry.ip_user_id == ip_id,
+                JobRosterEntry.work_date == today
+                if mutating
+                else JobRosterEntry.work_date >= today,
             )
+            if not mutating:
+                roster = roster.where(
+                    JobRosterEntry.job_id.in_(
+                        select(Job.id).where(Job.status != "completed")
+                    )
+                )
+            ownership = or_(ownership, Job.id.in_(roster))
         stmt = (
             select(Job)
             .options(*JOB_LOAD_OPTIONS)
@@ -622,6 +644,13 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
             rate_card = _resolve_rate_card(db, job_rate_id)
             job_type = rate_card.job_type_name
             job_rate_val = rate_card.base_rate
+        # Slot and drawing rules follow the type that is actually saved, which a rate
+        # card may have changed from the one posted.
+        try:
+            validate_job_slot(job_type, job.slot_start, job.slot_end)
+            validate_drawing_required(job_type, job.drawing_document_link)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         checklist_ids = get_job_type_checklist_ids(db, job_type)
         # Backward compatibility until each job type has been configured. Once a
@@ -639,14 +668,6 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
         latitude = job_data.pop("latitude", None)
         longitude = job_data.pop("longitude", None)
         geofence_radius = job_data.pop("geofence_radius", None)
-
-        # Re-checked here, not just in JobCreate: a rate card can override the posted type.
-        try:
-            validate_job_slot(
-                job_type, job_data.get("slot_start"), job_data.get("slot_end")
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         db_job = Job(
             crm_lead_id=job_data.pop("crm_lead_id", None),
@@ -952,12 +973,12 @@ def validate_job_start(
     is_superadmin: bool = False,
     ip_id: int = None,
 ):
-    """Validate start preconditions before an OTP is consumed or state changes."""
+    """Validate start preconditions before state changes."""
     # An IP may start the job they are on, same as its supervisor. Scoping is the only
     # difference: their own assignment (direct or via the day's roster) instead of the
     # admin ownership check.
     db_job = (
-        get_ip_job_by_id(db, job_id, ip_id)
+        get_ip_job_by_id(db, job_id, ip_id, mutating=True)
         if ip_id is not None
         else get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
     )
@@ -978,12 +999,6 @@ def validate_job_start(
             status_code=400,
             detail="Cannot start job: assign a mapped IP or roster a supervisor first.",
         )
-    if not db.query(JobChecklist.id).filter(JobChecklist.job_id == job_id).first():
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot start job: configure a checklist mapping for this job type first.",
-        )
-
     # No GRN prerequisite on start: receiving the material is the grn job's own work,
     # so it is only checked at completion.
     return db_job
@@ -1017,13 +1032,16 @@ def start_job(
         db_job.status = "in_progress"
         if prev_status == "paused":
             fill_job_roster_defaults(db, db_job, admin_id, skip_conflicts=True)
+        note = notes or ("Job resumed" if prev_status == "paused" else "Job started")
+        # Warned, not blocked: checklist mapping is admin setup the field can't fix.
+        if not db.query(JobChecklist.id).filter(JobChecklist.job_id == job_id).first():
+            note += " (warning: no checklist mapped for this job type)"
         db.add(
             JobStatusLog(
                 job_id=job_id,
                 status="in_progress",
                 created_at=datetime.utcnow(),
-                notes=notes
-                or ("Job resumed" if prev_status == "paused" else "Job started"),
+                notes=note,
                 actor_type="ip" if ip_id is not None else "admin",
                 actor_id=ip_id if ip_id is not None else admin_id,
             )
@@ -1105,11 +1123,16 @@ def validate_job_completion(
     site_report_document_link: str = None,
     ip_id: int = None,
 ):
-    """Validate completion evidence before an OTP is consumed or state changes."""
+    """Validate completion before state changes.
+
+    Missing documents and unapproved checklist items do not block: finish_job records
+    them on the status log (see completion_warnings). What is checked here is that any
+    document supplied really belongs to this job's slots.
+    """
     # An IP may close the job they are on, same as its supervisor. Scoping is the only
     # difference: their own assignment (direct or via the day's roster).
     db_job = (
-        get_ip_job_by_id(db, job_id, ip_id)
+        get_ip_job_by_id(db, job_id, ip_id, mutating=True)
         if ip_id is not None
         else get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
     )
@@ -1136,16 +1159,12 @@ def validate_job_completion(
             )
         },
     }
-    required_documents = {
-        slot: supplied.get(slot) for slot in closure_documents(db_job.type)
+    attached_documents = {
+        slot: supplied[slot]
+        for slot in closure_documents(db_job.type)
+        if supplied.get(slot)
     }
-    if not all(required_documents.values()):
-        raise HTTPException(
-            status_code=400,
-            detail=f"{describe_closure_documents(db_job.type)} "
-            f"{'is' if len(required_documents) == 1 else 'are'} required to complete this job",
-        )
-    if "ncr" in required_documents and db_job.ncr_document_link != supplied["ncr"]:
+    if "ncr" in attached_documents and db_job.ncr_document_link != supplied["ncr"]:
         raise HTTPException(
             status_code=400,
             detail="Generate and attach the Level 2 NCR from the admin document form before completion",
@@ -1156,12 +1175,12 @@ def validate_job_completion(
         .filter(
             MediaDocument.owner_type == "job_completion",
             MediaDocument.owner_id == job_id,
-            MediaDocument.doc_link.in_(required_documents.values()),
+            MediaDocument.doc_link.in_(attached_documents.values()),
         )
         .all()
     )
     documents_by_type = {document.status: document.doc_link for document in documents}
-    if documents_by_type != required_documents:
+    if documents_by_type != attached_documents:
         raise HTTPException(
             status_code=400,
             detail="Completion documents must be uploaded for this job in the correct document slots",
@@ -1186,31 +1205,27 @@ def validate_job_completion(
                 detail="A submitted Site GRN linked to this job is required before a GRN job can be completed",
             )
 
-    assigned_item_ids = [
-        item_id
-        for (item_id,) in (
-            db.query(ChecklistItem.id)
-            .join(JobChecklist, JobChecklist.checklist_id == ChecklistItem.checklist_id)
-            .filter(JobChecklist.job_id == job_id, JobChecklist.completed_by_pdf.is_(False))
-            .all()
+    return db_job
+
+
+def completion_warnings(db: Session, db_job: Job) -> list[str]:
+    """What a job is being closed without. Recorded, never blocking."""
+    warnings = []
+    report_slot = site_report_slot(db_job.type)
+    missing = [
+        document_label(slot)
+        for slot in closure_documents(db_job.type)
+        if not getattr(
+            db_job,
+            "site_report_document_link" if slot == report_slot else f"{slot}_document_link",
         )
     ]
-    if assigned_item_ids:
-        approved_count = (
-            db.query(JobChecklistItemStatus.id)
-            .filter(
-                JobChecklistItemStatus.job_id == job_id,
-                JobChecklistItemStatus.checklist_item_id.in_(assigned_item_ids),
-                JobChecklistItemStatus.review_status == "approved",
-            )
-            .count()
-        )
-        if approved_count != len(assigned_item_ids):
-            raise HTTPException(
-                status_code=409,
-                detail=f"All checklist items must be approved before completion ({approved_count}/{len(assigned_item_ids)} approved)",
-            )
-    return db_job
+    if missing:
+        warnings.append(f"missing {', '.join(missing)}")
+    pending = checklist_items_pending(db, [db_job.id]).get(db_job.id, 0)
+    if pending:
+        warnings.append(f"{pending} checklist item{'s' if pending > 1 else ''} not approved")
+    return warnings
 
 
 def finish_job(
@@ -1254,7 +1269,11 @@ def finish_job(
         db_job.status = "completed"
         # A finished job stops owning tomorrow: its future roster rows would otherwise
         # keep holding the IP's slot (uq_roster_ip_date_slot) for work that is over.
-        _drop_stale_roster_entries(db, job_id, keep_ip_id=None)
+        # Today's visit stays: attendance may already be recorded against it.
+        db.query(JobRosterEntry).filter(
+            JobRosterEntry.job_id == job_id,
+            JobRosterEntry.work_date > now_ist().date(),
+        ).delete(synchronize_session=False)
         # Only stamp what this job type files, so an installation's three links are not
         # blanked by a measurement close and vice versa.
         if site_report_slot(db_job.type):
@@ -1269,12 +1288,16 @@ def finish_job(
             db_job.project_report_document_link = (
                 project_report_document_link or db_job.project_report_document_link
             )
+        note = notes or "Job completed"
+        warnings = completion_warnings(db, db_job)
+        if warnings:
+            note += f" (closed with {'; '.join(warnings)})"
         db.add(
             JobStatusLog(
                 job_id=job_id,
                 status="completed",
                 created_at=datetime.utcnow(),
-                notes=notes or "Job completed",
+                notes=note,
                 actor_type="ip" if ip_id is not None else "admin",
                 actor_id=ip_id if ip_id is not None else admin_id,
             )

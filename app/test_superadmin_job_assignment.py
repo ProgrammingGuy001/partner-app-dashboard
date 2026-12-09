@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, time, timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -15,6 +15,7 @@ from app.model.job import Customer, Job
 from app.model.roster import JobRosterEntry, RosterSlotSetting
 from app.model.user import User
 from app.schemas.job import JobCreate, JobUpdate
+from app.utils.attendance_policy import now_ist
 
 
 @compiles(ARRAY, "sqlite")
@@ -170,14 +171,16 @@ def test_external_ip_requires_a_job_supervisor():
 
 
 def test_adding_an_external_ip_to_an_existing_job_updates_its_roster():
+    # Rosters only fill from today on, so the job must be dated relative to now.
+    day = now_ist().date() + timedelta(days=1)
     with _session() as db:
         supervisor, superadmin = _admins(db)
         job = Job(
             status="created",
             job_type="grn",
             admin_assigned=supervisor.id,
-            start_date=date(2026, 10, 1),
-            delivery_date=date(2026, 10, 1),
+            start_date=day,
+            delivery_date=day,
         )
         db.add_all(
             [

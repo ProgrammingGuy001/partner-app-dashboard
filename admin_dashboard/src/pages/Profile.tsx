@@ -11,7 +11,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { Loader2, UserCircle2 } from 'lucide-react';
 
 const Profile: React.FC = () => {
-  const { data: currentUser, isLoading } = useQuery({
+  const { data: currentUser, isLoading, isError, refetch } = useQuery({
     queryKey: ['auth', 'user'],
     queryFn: () => authAPI.getCurrentUser(),
   });
@@ -20,7 +20,7 @@ const Profile: React.FC = () => {
     <div className="mx-auto flex w-full max-w-xl flex-col gap-5 sm:gap-6">
       <PageHeader
         title="Profile"
-        description="Your name is shown wherever you're assigned to a job as its supervisor."
+        description="Installers see your name and phone number on their jobs, so they can call you."
       />
 
       <Card>
@@ -28,12 +28,17 @@ const Profile: React.FC = () => {
           <CardTitle className="flex items-center gap-2 text-xl">
             <UserCircle2 className="h-5 w-5" /> Account
           </CardTitle>
-          <CardDescription>Update your display name</CardDescription>
+          <CardDescription>Change the name and phone number installers see</CardDescription>
         </CardHeader>
         <CardContent>
-          {isLoading || !currentUser ? (
+          {isError && !currentUser ? (
+            <div role="alert" className="space-y-3 text-sm">
+              <p>Your details could not be loaded. Check your internet connection, then try again.</p>
+              <Button variant="outline" onClick={() => refetch()}>Try again</Button>
+            </div>
+          ) : isLoading || !currentUser ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Loading...
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading your details…
             </div>
           ) : (
             <ProfileForm key={currentUser.id} currentUser={currentUser} />
@@ -47,20 +52,26 @@ const Profile: React.FC = () => {
 const ProfileForm: React.FC<{ currentUser: User }> = ({ currentUser }) => {
   const queryClient = useQueryClient();
   const [name, setName] = useState(currentUser.name || '');
+  const [phone, setPhone] = useState(currentUser.phone_number || '');
 
   const updateMutation = useMutation({
-    mutationFn: () => authAPI.updateProfile({ name: name.trim() }),
+    // An empty phone is sent as '' so the backend clears it.
+    mutationFn: () => authAPI.updateProfile({ name: name.trim(), phone_number: phone.trim() }),
     onSuccess: (updated) => {
       queryClient.setQueryData(['auth', 'user'], updated);
-      toast.success('Profile updated');
+      toast.success('Details saved');
     },
-    onError: () => toast.error('Failed to update profile'),
+    onError: () => toast.error('Your details were not saved. Check your internet connection and try again.'),
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      toast.error('Name is required');
+      toast.error('Enter your name before saving');
+      return;
+    }
+    if (phone.trim() && !/^\+?\d{10,15}$/.test(phone.trim().replace(/[\s-]/g, ''))) {
+      toast.error('Enter a 10-digit mobile number, or leave it empty');
       return;
     }
     updateMutation.mutate();
@@ -94,10 +105,25 @@ const ProfileForm: React.FC<{ currentUser: User }> = ({ currentUser }) => {
         />
       </div>
 
+      <div className="space-y-2">
+        <Label htmlFor="phone">Mobile number</Label>
+        <Input
+          id="phone"
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          placeholder="10-digit mobile number"
+          maxLength={20}
+        />
+        <p className="text-sm text-muted-foreground">Installers on your jobs get a button to call this number.</p>
+      </div>
+
       <Button type="submit" disabled={updateMutation.isPending}>
         {updateMutation.isPending ? (
           <>
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving...
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Saving…
           </>
         ) : (
           'Save changes'

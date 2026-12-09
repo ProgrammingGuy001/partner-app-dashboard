@@ -1,19 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  RefreshControl,
-  View,
-} from "react-native";
+import { RefreshControl, ScrollView, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
-import Animated, { FadeInUp } from "react-native-reanimated";
-import JobFilters from "../../components/dashboard/JobFilters";
+import { useFocusEffect } from "@react-navigation/native";
 import JobList from "../../components/dashboard/JobList";
-import StatsCards from "../../components/dashboard/StatsCards";
 import DailyAttendance from "../../components/dashboard/DailyAttendance";
 import TodayCard from "../../components/dashboard/TodayCard";
+import { Notice } from '../../components/common/Primitives';
 import ScreenHeader from "../../components/common/ScreenHeader";
-import { SkeletonList } from "../../components/common/EmptyState";
-import Ionicons from "@react-native-vector-icons/ionicons";
+import EmptyState, { SkeletonList } from "../../components/common/EmptyState";
+import { Input } from "@/components/ui/input";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
 import { dashboardApi } from "../../api/dashboardApi";
@@ -23,9 +19,17 @@ import { useToast } from "../../hooks/useToast";
 import { useResponsive } from "../../hooks/useResponsive";
 import { useTheme } from "../../hooks/useTheme";
 import { ROUTES } from "../../util/constants";
-import { Notice, StatusBadge } from '../../components/common/Primitives';
 import { getApiErrorMessage } from '../../api/apiErrors';
 import { spacing, typography } from '../../theme/designSystem';
+
+// Bottom padding so the last card scrolls clear of the floating tab bar (128px).
+const LIST_BOTTOM_PADDING = spacing.xl * 4;
+
+// Search only earns its place with a long list.
+const SEARCH_FROM = 8;
+
+// Opened from the Check in tab with nothing preselected.
+const NO_INTENT = { attendanceType: "check_in" };
 
 const getGreeting = () => {
   const hour = new Date().getHours();
@@ -39,12 +43,10 @@ const DashboardScreen = ({ navigation }) => {
   const { px } = useResponsive();
   const { colors } = useTheme();
   const user = useAuthStore((state) => state.user);
-  const firstName = user?.first_name || "Partner";
-  const initials =
-    (user?.first_name?.[0] || "P") + (user?.last_name?.[0] || "");
+  const firstName = user?.first_name || "there";
+  const [searchTerm, setSearchTerm] = useState("");
 
   const {
-    stats,
     jobs,
     setJobs,
     setLoading: setStoreLoading,
@@ -54,7 +56,6 @@ const DashboardScreen = ({ navigation }) => {
   } = useDashboardStore();
   const [loading, setLoading] = useState(jobs.length === 0);
   const [refreshing, setRefreshing] = useState(false);
-  const [attendanceIntent, setAttendanceIntent] = useState(null);
   const hasJobsRef = useRef(jobs.length > 0);
   const isMountedRef = useRef(true);
 
@@ -95,24 +96,17 @@ const DashboardScreen = ({ navigation }) => {
     if (isMountedRef.current) setRefreshing(false);
   }, [fetchJobs]);
 
-  // One CTA per day-state: attendance opens inline, the rest are ordinary navigation.
+  // One CTA per day-state: check in/out opens the Check in tab, the rest are ordinary navigation.
   const handleTodayAction = useCallback((action, entry) => {
     if (action === "check_in" || action === "check_out") {
-      setAttendanceIntent({
-        rosterEntryId: entry.id,
-        jobId: entry.job_id,
-        attendanceType: action,
-        // A new object each press so re-tapping re-opens the card.
-        at: Date.now(),
+      // A new object each press so re-tapping re-opens the card.
+      navigation.navigate(ROUTES.CHECK_IN, {
+        intent: { rosterEntryId: entry.id, jobId: entry.job_id, attendanceType: action, at: Date.now() },
       });
       return;
     }
-    if (action === "daily_report") {
-      navigation.navigate(ROUTES.DAILY_REPORT);
-      return;
-    }
     if (action === "roster") {
-      navigation.navigate(ROUTES.MAIN_TABS, { screen: ROUTES.ROSTER });
+      navigation.navigate(ROUTES.ROSTER);
       return;
     }
     navigation.navigate(ROUTES.JOB_DETAIL, { id: entry.job_id });
@@ -123,81 +117,46 @@ const DashboardScreen = ({ navigation }) => {
     navigation.navigate(route, params);
   }, [navigation]);
 
-  const ListHeader = useCallback(() => (
+  // Rendered elements, not component functions: a new component identity as
+  // ListHeaderComponent would remount the subtree (and drop typed search text).
+  const listHeader = (
     <View>
-      {/* Modern Header */}
-      <Animated.View entering={FadeInUp.duration(600)}>
-        <ScreenHeader
-          eyebrow={getGreeting()}
-          title={firstName}
-          subtitle={new Date().toLocaleDateString("en-IN", {
-            weekday: "long",
-            day: "numeric",
-            month: "long",
-          })}
-          right={
-            <Button
-              size="icon"
-              onPress={() => handlePress(ROUTES.ACCOUNT)}
-              className="rounded-full"
-              accessibilityRole="button"
-              accessibilityLabel="Open account settings"
-            >
-              <Text>{initials}</Text>
-            </Button>
-          }
+      <ScreenHeader
+        title={`${getGreeting()}, ${firstName}`}
+        subtitle={new Date().toLocaleDateString("en-IN", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+        })}
+      />
+
+      <TodayCard onAction={handleTodayAction} />
+
+      {jobsError ? (
+        <Notice tone="warning" title="Showing saved jobs" message={`Latest jobs could not be loaded. ${jobsError}`} className="mt-4" />
+      ) : null}
+
+      <Text style={typography.title2} className="mb-3 mt-6 text-foreground">Your jobs</Text>
+      {jobs.length > SEARCH_FROM ? (
+        <Input
+          value={searchTerm}
+          onChangeText={setSearchTerm}
+          placeholder="Search by name, area or job number"
+          accessibilityLabel="Search jobs"
+          returnKeyType="search"
+          className="mb-3 h-14"
         />
-      </Animated.View>
-
-      <Animated.View entering={FadeInUp.delay(200).duration(600)}>
-        <TodayCard onAction={handleTodayAction} />
-      </Animated.View>
-
-      {jobsError ? <Notice tone="warning" title="Showing saved jobs" message={jobsError} className="mt-4" /> : null}
-
-      <Animated.View entering={FadeInUp.delay(400).duration(600)} className="mt-4">
-        <DailyAttendance openWith={attendanceIntent} />
-      </Animated.View>
-
-      {/* Report generation without marking attendance. */}
-      <Animated.View entering={FadeInUp.delay(500).duration(600)} className="mt-3">
-        <Button
-          variant="outline"
-          onPress={() => navigation.navigate(ROUTES.DAILY_REPORT)}
-          accessibilityRole="button"
-          accessibilityLabel="Generate a Daily Installation Report"
-        >
-          <Ionicons name="document-text-outline" size={typography.title3.fontSize} color={colors.primary} />
-          <Text>Generate daily report</Text>
-        </Button>
-      </Animated.View>
-
-      {/* Job Queue section */}
-      <Animated.View entering={FadeInUp.delay(700).duration(600)} className="mt-6">
-        <View className="flex-row items-end justify-between mb-3">
-          <View>
-            <Text style={{ fontSize: typography.title3.fontSize, lineHeight: typography.title3.lineHeight }} className="font-extrabold text-foreground">Your Jobs</Text>
-            <Text style={typography.caption} className="text-muted-foreground mt-0.5">
-              Active work queue
-            </Text>
-          </View>
-          <StatusBadge label={`${jobs.length} total`} tone="primary" />
-        </View>
-        <JobFilters />
-      </Animated.View>
+      ) : null}
     </View>
-  ), [firstName, handlePress, handleTodayAction, attendanceIntent, colors, initials, jobs.length, jobsError]);
+  );
 
-  const ListFooter = useCallback(() => (
-    <Animated.View entering={FadeInUp.duration(500)} className="mt-6">
-      <Text style={typography.micro} className="mb-3 uppercase tracking-wider text-muted-foreground">Work summary</Text>
-      <StatsCards stats={stats} isInternal={user?.is_internal} />
-    </Animated.View>
-  ), [stats, user?.is_internal]);
-
-  useEffect(() => {
-    fetchJobs();
-  }, [fetchJobs]);
+  // Refetch whenever the screen regains focus; fetchJobs itself honours the
+  // store's 90s TTL via isJobsStale(), so this cannot loop or spam the API.
+  useFocusEffect(
+    useCallback(() => {
+      fetchJobs();
+    }, [fetchJobs]),
+  );
 
   if (loading) {
     return (
@@ -210,11 +169,15 @@ const DashboardScreen = ({ navigation }) => {
   if (jobsError && jobs.length === 0) {
     return (
       <SafeAreaView className="flex-1 bg-background p-6">
-        <View className="flex-1 items-center justify-center gap-3">
-          <Ionicons name="cloud-offline-outline" size={42} color={colors.textMuted} />
-          <Text className="text-base font-bold text-foreground">Could not load your jobs</Text>
-          <Text className="text-center text-sm text-muted-foreground">{jobsError}</Text>
-          <Button variant="outline" onPress={() => fetchJobs(true)}><Text>Try again</Text></Button>
+        <View className="flex-1 justify-center gap-4">
+          <EmptyState
+            icon="cloud-offline-outline"
+            title="Could not load your jobs"
+            subtitle={jobsError}
+          />
+          <Button variant="outline" className="self-center" onPress={() => fetchJobs(true)}>
+            Try again
+          </Button>
         </View>
       </SafeAreaView>
     );
@@ -224,9 +187,9 @@ const DashboardScreen = ({ navigation }) => {
     <SafeAreaView className="flex-1 bg-background">
       <JobList
         onJobPress={(job) => handlePress(ROUTES.JOB_DETAIL, { id: job.id })}
-        ListHeaderComponent={ListHeader}
-        ListFooterComponent={ListFooter}
-        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: spacing.xl * 4 }}
+        ListHeaderComponent={listHeader}
+        searchTerm={searchTerm}
+        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: LIST_BOTTOM_PADDING }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -241,3 +204,20 @@ const DashboardScreen = ({ navigation }) => {
 };
 
 export default DashboardScreen;
+
+// Check in tab: the attendance form (photo, location, report) on its own screen.
+export const CheckInScreen = ({ route }) => {
+  const { px } = useResponsive();
+  return (
+    <SafeAreaView className="flex-1 bg-background">
+      <ScrollView
+        contentContainerStyle={{ paddingHorizontal: px, paddingBottom: LIST_BOTTOM_PADDING }}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <ScreenHeader title="Check in" subtitle="Take a photo at the site to check in or check out." />
+        <DailyAttendance openWith={route.params?.intent ?? NO_INTENT} />
+      </ScrollView>
+    </SafeAreaView>
+  );
+};

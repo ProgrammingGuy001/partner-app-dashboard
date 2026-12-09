@@ -59,7 +59,7 @@ export function NavUser({
     try {
       await authAPI.logout()
     } catch {
-      toast.error('Could not sign out. Check your connection and try again.')
+      toast.error('Could not sign out. Check your internet connection, then try again.')
       return
     }
     queryClient.clear()
@@ -68,7 +68,7 @@ export function NavUser({
 
   const handleResetPassword = async () => {
     if (!targetEmail.trim() || newPassword.length < 8) {
-      toast.error("Enter an email and a password of at least 8 characters")
+      toast.error("Enter the admin's email and a new password with at least 8 characters")
       return
     }
     setSubmitting(true)
@@ -79,7 +79,7 @@ export function NavUser({
       setTargetEmail("")
       setNewPassword("")
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "Failed to reset password"))
+      toast.error(getApiErrorMessage(error, "The password was not changed. Check the email and try again."))
     } finally {
       setSubmitting(false)
     }
@@ -150,7 +150,7 @@ export function NavUser({
             )}
             <DropdownMenuItem onClick={handleLogout}>
               <LogOut />
-              Log out
+              Sign out
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -161,7 +161,7 @@ export function NavUser({
           <DialogHeader>
             <DialogTitle>Reset admin password</DialogTitle>
             <DialogDescription>
-              Set a new password for another admin. Only their password changes — no other data is affected.
+              Set a new password for another admin. They will need to use it the next time they sign in. Nothing else changes.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">

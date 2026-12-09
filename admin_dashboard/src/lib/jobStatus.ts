@@ -2,11 +2,11 @@ import type { Status } from '@/components/StatusBadge';
 
 // One source for how a job status reads and which semantic tone it wears.
 export const JOB_STATUS: Record<string, { label: string; tone: Status }> = {
-  created: { label: 'Created', tone: 'neutral' },
-  pending_approval: { label: 'Pending approval', tone: 'warning' },
-  in_progress: { label: 'In progress', tone: 'info' },
+  created: { label: 'Not started', tone: 'neutral' },
+  pending_approval: { label: 'Waiting for approval', tone: 'warning' },
+  in_progress: { label: 'Working', tone: 'info' },
   paused: { label: 'Paused', tone: 'neutral' },
-  completed: { label: 'Completed', tone: 'success' },
+  completed: { label: 'Done', tone: 'success' },
   creation_rejected: { label: 'Rejected', tone: 'danger' },
 };
 

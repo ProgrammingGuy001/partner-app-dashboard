@@ -34,10 +34,7 @@ from app.routes.sunday_work_request import (
     ip_router as sunday_work_request_ip_router,
 )
 from app.services.checklist_template_service import sync_checklist_templates
-# ponytail: reaching for a private name rather than editing db_migrations.py, which
-# has uncommitted edits in another branch. Rename to seed_dev_account and move it
-# beside sync_checklist_templates when that lands.
-from app.utils.db_migrations import _seed_dev_account as seed_dev_account
+from app.utils.seed import seed_dev_account
 from app.utils.error_text import sanitize_validation_errors
 from app.utils.migrate import upgrade_to_head
 from app.utils.rate_limiter import limiter, rate_limit_exceeded_handler

@@ -6,6 +6,21 @@ import { Text } from '@/components/ui';
 import { useTheme } from '../../hooks/useTheme';
 import { spacing, typography } from '../../theme/designSystem';
 
+// Circle behind the empty-state glyph (72px).
+const ICON_BADGE_SIZE = spacing.xl * 2 + spacing.xs;
+
+// Skeleton placeholders mirror the text blocks they stand in for;
+// their sizes are deliberately off-token.
+const SKELETON_TITLE_HEIGHT = 28;    // page-title line
+const SKELETON_TITLE_RADIUS = 8;
+const SKELETON_META_HEIGHT = 16;     // secondary line (header meta, card row title)
+const SKELETON_META_RADIUS = 6;
+const SKELETON_HEADER_GAP = 8;       // space between the header block and the first card
+const SKELETON_CAPTION_HEIGHT = 13;  // caption-sized lines inside cards
+const SKELETON_BADGE_HEIGHT = 22;    // status-badge stand-in
+const SKELETON_BADGE_WIDTH = 72;
+const SKELETON_BADGE_RADIUS = 20;
+
 /**
  * Reusable empty state component.
  */
@@ -15,11 +30,11 @@ const EmptyState = ({ icon = 'folder-open-outline', title = 'Nothing here', subt
   return (
     <View
       className="items-center justify-center rounded-2xl border border-border bg-card p-10 gap-3"
-      style={[colors.shadowSm, style]}
+      style={style}
       accessible
       accessibilityRole="summary"
     >
-      <View className="rounded-full bg-primary-light items-center justify-center" style={{ width: spacing.xl * 2 + spacing.xs, height: spacing.xl * 2 + spacing.xs }}>
+      <View className="rounded-full bg-primary-light items-center justify-center" style={{ width: ICON_BADGE_SIZE, height: ICON_BADGE_SIZE }}>
         <Ionicons name={icon} size={34} color={colors.primary} />
       </View>
       <Text className="text-base font-bold text-foreground text-center">{title}</Text>
@@ -67,19 +82,19 @@ export const SkeletonBlock = ({ width = '100%', height = 16, borderRadius = 8, s
 export const SkeletonList = ({ rows = 4, px = 16 }) => {
   return (
     <View className="flex-1 bg-background pt-5 gap-3" style={{ padding: px }}>
-      <SkeletonBlock height={28} width="55%" borderRadius={8} />
-      <SkeletonBlock height={16} width="35%" borderRadius={6} style={{ marginBottom: 8 }} />
+      <SkeletonBlock height={SKELETON_TITLE_HEIGHT} width="55%" borderRadius={SKELETON_TITLE_RADIUS} />
+      <SkeletonBlock height={SKELETON_META_HEIGHT} width="35%" borderRadius={SKELETON_META_RADIUS} style={{ marginBottom: SKELETON_HEADER_GAP }} />
       {Array.from({ length: rows }).map((_, i) => (
         <View
           key={i}
           className="rounded-2xl border border-border bg-card p-4 gap-2.5"
         >
           <View className="flex-row justify-between items-center">
-            <SkeletonBlock height={16} width="60%" />
-            <SkeletonBlock height={22} width={72} borderRadius={20} />
+            <SkeletonBlock height={SKELETON_META_HEIGHT} width="60%" />
+            <SkeletonBlock height={SKELETON_BADGE_HEIGHT} width={SKELETON_BADGE_WIDTH} borderRadius={SKELETON_BADGE_RADIUS} />
           </View>
-          <SkeletonBlock height={13} width="40%" />
-          <SkeletonBlock height={13} width="30%" />
+          <SkeletonBlock height={SKELETON_CAPTION_HEIGHT} width="40%" />
+          <SkeletonBlock height={SKELETON_CAPTION_HEIGHT} width="30%" />
         </View>
       ))}
     </View>

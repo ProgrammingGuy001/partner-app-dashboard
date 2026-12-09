@@ -5,10 +5,16 @@ import Ionicons from '@react-native-vector-icons/ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../hooks/useTheme';
 import { radii, typography } from '../theme/designSystem';
+import { TAB_BAR_BOTTOM_MIN, TAB_BAR_HEIGHT } from '../navigation/tabBarMetrics';
 
 const ToastContext = createContext(null);
 
+// Gap between the toast and the top of the floating tab bar.
+const TOAST_TAB_BAR_GAP = radii.xl;
+
 const DURATION = 3000;
+// Errors need reading time; success is a glance.
+const ERROR_DURATION = 5000;
 
 export const ToastProvider = ({ children }) => {
   const [toast, setToast] = useState(null);
@@ -61,7 +67,7 @@ export const ToastProvider = ({ children }) => {
       translateY.value = withSpring(0, { damping: 18, stiffness: 180 });
       opacity.value = withTiming(1, { duration: 160 });
 
-      timerRef.current = setTimeout(dismiss, DURATION);
+      timerRef.current = setTimeout(dismiss, type === 'error' ? ERROR_DURATION : DURATION);
     },
     [translateY, opacity, dismiss]
   );
@@ -80,7 +86,9 @@ export const ToastProvider = ({ children }) => {
           pointerEvents="none"
           className="absolute left-4 right-4 z-[9999] items-center"
           style={[
-            { bottom: insets.bottom + radii.xl },
+            // Sit above the floating tab bar; its geometry is shared with
+            // navigation/AppNavigator.js via navigation/tabBarMetrics.js.
+            { bottom: Math.max(insets.bottom, TAB_BAR_BOTTOM_MIN) + TAB_BAR_HEIGHT + TOAST_TAB_BAR_GAP },
             animatedStyle,
           ]}
         >

@@ -10,8 +10,6 @@ const SENSITIVE_KEYS = new Set([STORAGE_KEYS.AUTH_TOKEN, STORAGE_KEYS.REFRESH_TO
  * True after any token has been stored in the unencrypted AsyncStorage fallback.
  * The app should warn the user that their device does not support secure storage.
  */
-let _fallbackActive = false;
-export const isFallbackActive = () => _fallbackActive;
 
 const getFallbackKey = (key) => `${FALLBACK_PREFIX}${key}`;
 const isSensitiveKey = (key) => SENSITIVE_KEYS.has(key);
@@ -131,7 +129,6 @@ export const setItemAsync = async (key, value, options) => {
     return;
   }
 
-  _fallbackActive = true;
   if (isSensitiveKey(key)) {
     await AsyncStorage.removeItem(fallbackKey);
     throw new Error(`Secure storage is unavailable for sensitive key "${key}"`);

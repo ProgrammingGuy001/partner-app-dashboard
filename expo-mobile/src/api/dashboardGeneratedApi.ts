@@ -11,35 +11,26 @@ import {
   getSingleJobApiV1DashboardJobsJobIdGet,
   listMySundayWorkRequestsApiV1DashboardSundayRequestsGet,
   recordIndependentAttendanceApiV1DashboardAttendancePost,
-  requestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPost,
-  requestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPost,
   startAssignedJobApiV1DashboardJobsJobIdStartPost,
   uploadCompletionDocumentApiV1DashboardJobsJobIdCompletionDocumentsDocumentTypePost,
-  verifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPost,
-  verifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPost,
-  type AppRoutesJobCreateInvoiceRequestRequest,
+  type CreateInvoiceRequestRequest,
   type BodyRecordIndependentAttendanceApiV1DashboardAttendancePost,
   type JobFinish,
-  type JobFinishWithOtp,
   type JobStart,
-  type JobStartWithOtp,
 } from './generatedClient';
 
 type ReactNativeFile = { uri: string; name: string; type: string };
-type AttendanceBody = Omit<BodyRecordIndependentAttendanceApiV1DashboardAttendancePost, 'photo' | 'report_file'> & {
+type AttendanceBody = Omit<BodyRecordIndependentAttendanceApiV1DashboardAttendancePost, 'photo' | 'report_file' | 'progress_photos'> & {
   photo: ReactNativeFile;
   report_file?: ReactNativeFile | null;
+  progress_photos?: ReactNativeFile[];
 };
 
 const data = async <T>(request: Promise<{ data: T }>) => (await request).data;
 
 export const getJob = (jobId: number) => data(getSingleJobApiV1DashboardJobsJobIdGet({ path: { job_id: jobId }, throwOnError: true }));
 export const getJobChecklists = (jobId: number) => data(getJobChecklistsApiV1DashboardJobsJobIdChecklistsGet({ path: { job_id: jobId }, throwOnError: true }));
-export const requestStartOtp = (jobId: number) => data(requestStartOtpApiV1DashboardJobsJobIdRequestStartOtpPost({ path: { job_id: jobId }, throwOnError: true }));
-export const verifyStartOtp = (jobId: number, body: JobStartWithOtp) => data(verifyStartOtpAndStartApiV1DashboardJobsJobIdVerifyStartOtpPost({ path: { job_id: jobId }, body, throwOnError: true }));
 export const startJob = (jobId: number, body: JobStart) => data(startAssignedJobApiV1DashboardJobsJobIdStartPost({ path: { job_id: jobId }, body, throwOnError: true }));
-export const requestEndOtp = (jobId: number) => data(requestEndOtpApiV1DashboardJobsJobIdRequestEndOtpPost({ path: { job_id: jobId }, throwOnError: true }));
-export const verifyEndOtp = (jobId: number, body: JobFinishWithOtp) => data(verifyEndOtpAndFinishApiV1DashboardJobsJobIdVerifyEndOtpPost({ path: { job_id: jobId }, body, throwOnError: true }));
 export const finishJob = (jobId: number, body: JobFinish) => data(finishAssignedJobApiV1DashboardJobsJobIdFinishPost({ path: { job_id: jobId }, body, throwOnError: true }));
 
 export const uploadCompletionDocument = (jobId: number, documentType: string, file: ReactNativeFile) => {
@@ -57,7 +48,9 @@ export const recordAttendance = (body: AttendanceBody) => {
   const formData = new FormData();
   Object.entries(body).forEach(([key, value]) => {
     if (value === undefined || value === null) return;
-    formData.append(key, typeof value === 'object' ? value as unknown as Blob : String(value));
+    // A list field (progress_photos) is sent as one form part per file.
+    const values = Array.isArray(value) ? value : [value];
+    values.forEach((item) => formData.append(key, typeof item === 'object' ? item as unknown as Blob : String(item)));
   });
   return data(recordIndependentAttendanceApiV1DashboardAttendancePost({
     body: body as unknown as BodyRecordIndependentAttendanceApiV1DashboardAttendancePost,
@@ -71,7 +64,7 @@ export const getSundayRequests = () => data(listMySundayWorkRequestsApiV1Dashboa
 export const createSundayRequest = (requestDate: string, reason?: string) => data(createSundayWorkRequestApiV1DashboardSundayRequestsPost({ body: { request_date: requestDate, reason: reason?.trim() || null }, throwOnError: true }));
 export const getBilling = (jobId: number) => data(getBillingApiV1DashboardJobsJobIdBillingGet({ path: { job_id: jobId }, throwOnError: true }));
 export const requestInvoice = (jobId: number) => data(createInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestPost({ path: { job_id: jobId }, throwOnError: true }));
-export const requestAdditionalInvoice = (jobId: number, body: AppRoutesJobCreateInvoiceRequestRequest) => data(createAdditionalInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestsPost({ path: { job_id: jobId }, body, throwOnError: true }));
+export const requestAdditionalInvoice = (jobId: number, body: CreateInvoiceRequestRequest) => data(createAdditionalInvoiceRequestApiV1DashboardJobsJobIdInvoiceRequestsPost({ path: { job_id: jobId }, body, throwOnError: true }));
 
 export const downloadInvoice = async (jobId: number, invoiceRequestId?: number) => {
   const response = invoiceRequestId
