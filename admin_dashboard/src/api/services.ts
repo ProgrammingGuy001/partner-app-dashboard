@@ -588,6 +588,10 @@ export const authAPI = {
   login: (data: LoginRequest): Promise<unknown> =>
     axiosInstance.post('/auth/login', data).then(res => handleResponse(res)),
 
+  // Whether Google sign-in through centralauth is configured on the API.
+  hubEnabled: (): Promise<{ enabled: boolean }> =>
+    axiosInstance.get('/auth/hub/enabled').then(res => handleResponse(res)),
+
   getCurrentUser: (): Promise<User> =>
     axiosInstance.get('/auth/me').then(res => handleResponse(res)),
 

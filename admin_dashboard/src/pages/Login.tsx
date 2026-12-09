@@ -1,14 +1,30 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { authAPI } from '@/api/services';
+import { API_BASE_URL } from '@/api/axios';
+import { Button } from '@/components/ui/button';
 import { LoginForm } from '@/components/login-form';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/lib/apiError';
 
+// Why a Google sign-in came back to this page (?sso= from the API's callback).
+const SSO_MESSAGES: Record<string, string> = {
+  cancelled: 'Google sign-in was cancelled.',
+  no_access: 'Your Google account has no access to this dashboard yet. Ask for it in the Access Hub.',
+  not_workspace: 'Use your company Google account (@ayena.in), not a personal one.',
+  inactive: 'Your account here is switched off. Ask a manager to turn it back on.',
+  conflict: 'This email is linked to a different Google account. Ask a manager for help.',
+  unavailable: 'Google sign-in is not available right now. Try again shortly, or use your password.',
+  failed: 'Google sign-in did not finish. Try again.',
+};
+
 const Login: React.FC = () => {
-  const [error, setError] = useState('');
+  const [searchParams] = useSearchParams();
+  const sso = searchParams.get('sso');
+  const [error, setError] = useState(sso ? SSO_MESSAGES[sso] ?? SSO_MESSAGES.failed : '');
+  const { data: hub } = useQuery({ queryKey: ['hub-enabled'], queryFn: authAPI.hubEnabled, retry: false, staleTime: Infinity });
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -61,6 +77,13 @@ const Login: React.FC = () => {
             loading={loading}
             error={error}
           />
+
+          {/* Password login stays; Google is offered once the API has centralauth configured. */}
+          {hub?.enabled && (
+            <Button asChild variant="outline" className="h-12 w-full rounded-xl text-sm font-semibold">
+              <a href={`${API_BASE_URL}/auth/hub/start`}>Continue with Google</a>
+            </Button>
+          )}
         </div>
       </div>
     </div>

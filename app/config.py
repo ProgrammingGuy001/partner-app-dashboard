@@ -115,6 +115,17 @@ class Settings(BaseSettings):
     # CORS allowed origins (comma-separated in .env)
     CORS_ORIGINS: str = "http://localhost,http://localhost:3000,http://localhost:5174,http://localhost:5173,https://partner.modula.in,https://partner-app-dashboard-navy.vercel.app,https://modula-admin.vercel.app"
 
+    # Google sign-in through centralauth (Keycloak realm modula, client partner-dashboard).
+    # Unset HUB_ISSUER keeps the button off; password login works either way.
+    HUB_ISSUER: Optional[str] = None  # https://<KC_HOSTNAME>/realms/modula
+    HUB_CLIENT_ID: str = "partner-dashboard"
+    HUB_CLIENT_SECRET: Optional[str] = None
+    HUB_REDIRECT_URI: Optional[str] = None  # https://<api host>/auth/hub/callback
+    # Where the browser lands after sign-in (the admin dashboard's origin).
+    ADMIN_DASHBOARD_URL: str = "http://localhost:5174"
+    # Google Workspace domains (the ID token's hd claim) allowed to sign in.
+    HUB_WORKSPACE_DOMAINS: str = "ayena.in,modula.in"
+
     # Trusted Proxy Hosts (comma-separated in .env)
     TRUSTED_PROXY_HOSTS: str = "127.0.0.1"
 

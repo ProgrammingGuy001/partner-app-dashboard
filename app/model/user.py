@@ -23,6 +23,10 @@ class User(Base):
     # Shown to installers on their jobs so they can call the supervisor.
     phone_number: Mapped[str | None] = mapped_column(String, nullable=True)
     is_dev: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Google sign-in through centralauth: Keycloak's subject, linked once, and the primary
+    # Workspace address when it differs from `email` (which password login keeps using).
+    sso_sub: Mapped[str | None] = mapped_column(String, unique=True, nullable=True)
+    workspace_email: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
     # Compatibility aliases for existing code paths.

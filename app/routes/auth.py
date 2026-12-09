@@ -1,11 +1,17 @@
+from urllib.parse import urlencode
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status, Request
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+
+from jose import jwt
 from pydantic import BaseModel
 from app.database import get_db
 from app.schemas.user import UserResponse, UserNameUpdate
 from app.core.security import (
     clear_cookie,
+    decode_token,
     consume_refresh_token,
     create_access_token,
     create_refresh_token,
@@ -19,6 +25,7 @@ from app.core.security import (
     verify_hashed_password,
     verify_token as security_verify_token,
 )
+from app.core import hub
 from app.crud.user import get_user_by_email
 from app.model.user import User
 from app.routes.dev import log_dev_action
@@ -43,6 +50,85 @@ class TokenResponse(BaseModel):
     refresh_token: str | None = None
     token_type: str = "bearer"
 
+def _issue_session(response: Response, db: Session, email: str, kc_refresh: str | None = None) -> tuple[str, str]:
+    """Sets the dashboard's access and refresh cookies. A Google session (kc_refresh) gets a short
+    access token, so each refresh re-checks the person with Keycloak."""
+    minutes = settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    refresh_claims = {"sub": email}
+    if kc_refresh:
+        minutes = min(minutes, hub.SSO_ACCESS_MINUTES)
+        refresh_claims["kc"] = hub.seal(kc_refresh)
+    access_token = create_access_token(data={"sub": email}, expires_delta=timedelta(minutes=minutes))
+    refresh_token = create_refresh_token(data=refresh_claims)
+    store_refresh_token(db, email, refresh_token)
+    set_bearer_cookie(response, key=settings.ADMIN_AUTH_COOKIE_NAME, token=access_token, max_age=minutes * 60)
+    set_bearer_cookie(
+        response,
+        key=settings.ADMIN_REFRESH_COOKIE_NAME,
+        token=refresh_token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+    )
+    return access_token, refresh_token
+
+
+_HUB_FLOW_COOKIE = "hub_flow"
+
+
+def _to_login(code: str) -> RedirectResponse:
+    return RedirectResponse(f"{settings.ADMIN_DASHBOARD_URL.rstrip('/')}/login?{urlencode({'sso': code})}", status_code=303)
+
+
+@router.get("/hub/enabled")
+def hub_enabled():
+    """Whether the login page shows "Continue with Google"."""
+    return {"enabled": hub.enabled()}
+
+
+@router.get("/hub/start")
+@limiter.limit("20/minute")
+def hub_start(request: Request):
+    if not hub.enabled():
+        return _to_login("unavailable")
+    try:
+        url, flow = hub.start()
+    except hub.HubUnavailable:
+        return _to_login("unavailable")
+    response = RedirectResponse(url, status_code=303)
+    # The flow values ride in a signed, 10-minute cookie scoped to the callback.
+    expires = datetime.now(timezone.utc) + timedelta(minutes=10)
+    token = jwt.encode({**flow, "type": "hub_flow", "exp": expires}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    response.set_cookie(
+        _HUB_FLOW_COOKIE, token, max_age=600, httponly=True, path="/auth/hub",
+        secure=settings.is_secure_cookie_environment, samesite="lax",
+    )
+    return response
+
+
+@router.get("/hub/callback")
+def hub_callback(request: Request, db: Session = Depends(get_db)):
+    flow = decode_token(request.cookies.get(_HUB_FLOW_COOKIE), expected_type="hub_flow")
+    params = request.query_params
+    if params.get("error"):
+        code = "cancelled" if params.get("error") == "access_denied" else "failed"
+    elif not flow or not params.get("code") or params.get("state") != flow.get("state"):
+        code = "failed"
+    else:
+        try:
+            claims, kc_refresh = hub.finish(params["code"], flow)
+            user = hub.sign_in(db, claims)
+            response = RedirectResponse(f"{settings.ADMIN_DASHBOARD_URL.rstrip('/')}/dashboard", status_code=303)
+            _issue_session(response, db, user.email, kc_refresh)
+            response.delete_cookie(_HUB_FLOW_COOKIE, path="/auth/hub")
+            return response
+        except hub.HubRefused as refused:
+            code = refused.code
+        except hub.HubUnavailable:
+            code = "unavailable"
+    response = _to_login(code)
+    response.delete_cookie(_HUB_FLOW_COOKIE, path="/auth/hub")
+    return response
+
+
 @router.post("/login")
 @limiter.limit("5/minute")
 def login(request: Request, response: Response, login_data: LoginRequest, db: Session = Depends(get_db)):
@@ -51,22 +137,7 @@ def login(request: Request, response: Response, login_data: LoginRequest, db: Se
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.isApproved or not user.isActive:
         raise HTTPException(status_code=401, detail="User not approved or inactive")
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(data={"sub": user.email}, expires_delta=access_token_expires)
-    refresh_token = create_refresh_token(data={"sub": user.email})
-    store_refresh_token(db, user.email, refresh_token)
-    set_bearer_cookie(
-        response,
-        key=settings.ADMIN_AUTH_COOKIE_NAME,
-        token=access_token,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-    )
-    set_bearer_cookie(
-        response,
-        key=settings.ADMIN_REFRESH_COOKIE_NAME,
-        token=refresh_token,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-    )
+    access_token, refresh_token = _issue_session(response, db, user.email)
 
     return {
         "message": "Login successful",
@@ -114,22 +185,24 @@ def refresh_token(
             detail="Invalid or expired refresh token",
         )
 
-    access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(data={"sub": email}, expires_delta=access_token_expires)
-    new_refresh_token = create_refresh_token(data={"sub": email})
-    store_refresh_token(db, email, new_refresh_token)
-    set_bearer_cookie(
-        response,
-        key=settings.ADMIN_AUTH_COOKIE_NAME,
-        token=access_token,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-    )
-    set_bearer_cookie(
-        response,
-        key=settings.ADMIN_REFRESH_COOKIE_NAME,
-        token=new_refresh_token,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-    )
+    kc_refresh = None
+    if payload.get("kc"):
+        # Google session: Keycloak decides whether it continues (role, suspension, logout).
+        sealed = hub.unseal(payload["kc"])
+        try:
+            result = hub.refresh(sealed) if sealed else None
+            if result is None:
+                raise hub.HubRefused("ended")
+            claims, kc_refresh = result
+            email = hub.sign_in(db, claims).email
+        except hub.HubRefused:
+            revoke_refresh_tokens(db, email)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your Google sign-in has ended. Sign in again.")
+        except hub.HubUnavailable:
+            # Fail closed: the person stays signed out until Keycloak answers.
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sign-in service is unavailable. Try again shortly.")
+
+    access_token, new_refresh_token = _issue_session(response, db, email, kc_refresh)
 
     return {
         "message": "Token refreshed successfully",
