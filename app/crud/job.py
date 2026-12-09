@@ -29,6 +29,7 @@ from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
 from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
+from app.utils.geo import pin_job_from_pincode
 from app.schemas.job import JobCreate, JobUpdate, validate_job_slot
 from app.utils.attendance_policy import now_ist
 from app.utils.job_documents import (
@@ -707,6 +708,7 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
             db.add(JobChecklist(job_id=db_job.id, checklist_id=checklist_id))
 
         sync_job_roster_defaults(db, db_job, user_id)
+        pin_job_from_pincode(db_job, customer.pincode if customer else None)
 
         log_status = "created" if initial_status == "created" else "pending_approval"
         log_notes = (
@@ -913,6 +915,7 @@ def update_job(
 
         if resync_roster:
             sync_job_roster_defaults(db, db_job, admin_id)
+        pin_job_from_pincode(db_job, db_job.customer.pincode if db_job.customer else None)
         db.commit()
         db.refresh(db_job)
         return db_job
