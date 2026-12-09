@@ -64,3 +64,49 @@ def nearest_job_status(jobs, latitude: float, longitude: float):
     if best is None:
         return None, None, None
     return best[0], round(best[1], 2), best[2]
+
+
+def pincode_radius(south: float, north: float, west: float, east: float) -> int:
+    """Half the diagonal of a pincode's bounding box, rounded up to 100 m and kept
+    to 1-5 km: anyone checking in inside that pincode counts as on site.
+    Same rule as the dashboard's LocationPicker (admin_dashboard/src/lib/geo.ts)."""
+    half_diagonal = distance_meters(south, west, north, east) / 2
+    return int(min(max(-(-half_diagonal // 100) * 100, 1000), 5000))
+
+
+def pincode_pin(pincode: int | str | None) -> tuple[float, float, int] | None:
+    """(latitude, longitude, radius_m) for an Indian pincode's centre, or None.
+
+    A lookup failure never blocks saving a job; the site just stays unpinned.
+    ponytail: one Nominatim call per pinless job save, fine at today's volume.
+    Cache by pincode if jobs are ever created in bulk (Nominatim allows 1 req/s).
+    """
+    import requests
+
+    if pincode is None or not str(pincode).isdigit() or len(str(pincode)) != 6:
+        return None
+    try:
+        response = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"postalcode": str(pincode), "country": "India", "format": "json", "limit": 1},
+            headers={"User-Agent": "modula-partner-dashboard/1.0"},
+            timeout=5,
+        )
+        response.raise_for_status()
+        hits = response.json()
+        if not hits:
+            return None
+        hit = hits[0]
+        south, north, west, east = (float(value) for value in hit["boundingbox"])
+        return float(hit["lat"]), float(hit["lon"]), pincode_radius(south, north, west, east)
+    except (requests.RequestException, ValueError, KeyError, IndexError):
+        return None
+
+
+def pin_job_from_pincode(job, pincode) -> None:
+    """Give an unpinned job its pincode's pin. A pin someone placed is never moved."""
+    if job.latitude is not None or job.longitude is not None:
+        return
+    pin = pincode_pin(pincode)
+    if pin:
+        job.latitude, job.longitude, job.geofence_radius = pin

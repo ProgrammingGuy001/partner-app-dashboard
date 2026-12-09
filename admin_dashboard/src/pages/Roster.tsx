@@ -254,6 +254,8 @@ export default function Roster() {
   const [phoneDay, setPhoneDay] = useState(todayIst);
   // Phone only: show just the jobs that still need someone on the chosen day.
   const [gapsOnly, setGapsOnly] = useState(false);
+  // Most open jobs have nobody on most days; by default show only who is actually rostered.
+  const [rosteredOnly, setRosteredOnly] = useState(true);
   // An assignment the API refused because the installer is busy elsewhere; the dialog can retry it as a move.
   const [pendingMove, setPendingMove] = useState<{ message: string; conflict: RosterConflict; target: string; retry: () => void } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -403,7 +405,15 @@ export default function Roster() {
   const hasGap = (job: RosterJob, day: string) =>
     !isUnavailable(job, day) && !(data?.slots || []).some((slot) => findEntry(job.id, day, slot.slot_number) || findVisit(job.id, day, slot.slot_number));
   const gapJobs = rosterJobs.filter((job) => hasGap(job, selectedDay));
-  const phoneJobs = gapsOnly ? gapJobs : [...gapJobs, ...rosterJobs.filter((job) => !hasGap(job, selectedDay))];
+  const isRostered = (job: RosterJob, day: string) =>
+    (data?.slots || []).some((slot) => findEntry(job.id, day, slot.slot_number) || findVisit(job.id, day, slot.slot_number));
+  const weekJobs = rosteredOnly ? rosterJobs.filter((job) => days.some((day) => isRostered(job, day))) : rosterJobs;
+  const phoneJobs = gapsOnly
+    ? gapJobs
+    : rosteredOnly
+      ? rosterJobs.filter((job) => isRostered(job, selectedDay))
+      : [...gapJobs, ...rosterJobs.filter((job) => !hasGap(job, selectedDay))];
+  const nothingRostered = rosteredOnly && !gapsOnly && !isLoading && !isError && rosterJobs.length > 0 && !(isMobile ? phoneJobs : weekJobs).length;
   const slotHours = user?.is_superadmin && data?.slots.length ? (
         <details className="rounded-xl border bg-card p-4">
           <summary className="cursor-pointer text-sm font-medium"><Clock3 className="mr-2 inline size-4" />Change slot hours (all jobs)</summary>
@@ -456,6 +466,9 @@ export default function Roster() {
             <SelectContent><SelectItem value="all">All supervisors</SelectItem>{data?.admins.map((admin) => <SelectItem key={admin.id} value={String(admin.id)}>{personName(admin.name || admin.email)}</SelectItem>)}</SelectContent>
           </Select>
         ) : null}
+        <Button variant={rosteredOnly ? "default" : "outline"} size="sm" aria-pressed={rosteredOnly} onClick={() => { setRosteredOnly(!rosteredOnly); setGapsOnly(false); }}>
+          {rosteredOnly ? "Only rostered" : "All jobs"}
+        </Button>
         {jobFilter && <><span className="font-mono tabular-nums">Job #{jobFilter}</span><Button variant="outline" size="sm" onClick={() => setSearchParams((params) => { params.delete("job"); return params; })}>Show all jobs</Button></>}
       </div>
       {isError && <div role="alert" className="flex items-center gap-3 rounded-lg border p-4"><p>The roster could not be loaded. Check your connection, then try again.</p><Button variant="outline" onClick={() => refetch()}>Try again</Button></div>}
@@ -520,7 +533,7 @@ export default function Roster() {
                 ) : null}
               </div>
               {gapJobs.length || gapsOnly ? (
-                <Button variant={gapsOnly ? "default" : "outline"} size="sm" aria-pressed={gapsOnly} onClick={() => setGapsOnly(!gapsOnly)}>
+                <Button variant={gapsOnly ? "default" : "outline"} size="sm" aria-pressed={gapsOnly} onClick={() => { setGapsOnly(!gapsOnly); setRosteredOnly(false); }}>
                   {gapsOnly ? "Show all jobs" : "Only jobs needing someone"}
                 </Button>
               ) : null}
@@ -546,6 +559,7 @@ export default function Roster() {
                 </Card>
               );
             })}
+            {nothingRostered ? <div className="space-y-3 p-6 text-center text-sm text-muted-foreground"><p>Nobody is rostered on {formatDay(selectedDay)}.</p><Button variant="outline" size="sm" onClick={() => setRosteredOnly(false)}>Show all jobs to add someone</Button></div> : null}
             {gapsOnly && !gapJobs.length && rosterJobs.length ? <p className="p-6 text-center text-sm text-muted-foreground">Every job has someone on this day.</p> : null}
             {!isLoading && !isError && !rosterJobs.length ? <p className="p-6 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</p> : null}
             {isLoading ? <p className="p-6 text-center text-sm text-muted-foreground">Loading the roster…</p> : null}
@@ -568,7 +582,7 @@ export default function Roster() {
                 </tr>
               </thead>
               <tbody>
-                {rosterJobs.map((job) => {
+                {weekJobs.map((job) => {
                   const status = jobStatusMeta(job.status);
                   return (
                     <tr key={job.id} className="border-b align-top last:border-0">
@@ -590,6 +604,7 @@ export default function Roster() {
                 })}
               </tbody>
             </table>
+            {nothingRostered ? <div className="space-y-3 p-10 text-center text-sm text-muted-foreground"><p>Nobody is rostered in this week.</p><Button variant="outline" size="sm" onClick={() => setRosteredOnly(false)}>Show all jobs to add someone</Button></div> : null}
             {!isLoading && !isError && !rosterJobs.length ? <div className="p-10 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</div> : null}
             {isLoading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading the roster…</div> : null}
           </div>

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.utils.geo import pin_job_from_pincode
 from app.config import settings
 from app.crud.checklist import get_job_type_checklist_ids, sync_job_checklists
 from app.crud.job import _upsert_customer
@@ -184,6 +185,7 @@ def receive_crm_lead(
             crm_stage_id=payload.stage_id,
             sales_order=(payload.sales_order or "").strip() or None,
         )
+        pin_job_from_pincode(job, customer.pincode if customer else None)
         db.add(job)
         db.flush()
         checklist_ids = get_job_type_checklist_ids(db, job_type)
