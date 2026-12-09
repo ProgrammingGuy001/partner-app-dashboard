@@ -1,5 +1,7 @@
 from app.utils.admin_scope import is_global, is_manager, supervisor_ids, require_supervisor
 from app.services.odoo_service import OdooService
+from app.services import ola_maps
+from app.utils.rate_limiter import limiter
 from fastapi import (
     APIRouter,
     Depends,
@@ -10,6 +12,7 @@ from fastapi import (
     Form,
     Path,
     Query,
+    Request,
     Response,
 )
 from botocore.exceptions import BotoCoreError, ClientError
@@ -208,6 +211,37 @@ def resolve_map_url(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Could not reach Google Maps to open that link",
         )
+
+
+@router.get("/places/search")
+@limiter.limit("60/minute")
+def search_places(
+    request: Request,
+    q: str = Query(min_length=3, max_length=200),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Address search for the job location picker. Ola is called here so its key stays server-side."""
+    try:
+        return {"results": ola_maps.search(db, q.strip())}
+    except ola_maps.MapsUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+
+@router.get("/places/reverse")
+@limiter.limit("30/minute")
+def reverse_place(
+    request: Request,
+    lat: float = Query(ge=6, le=38),  # India's bounding box: Ola covers India only
+    lng: float = Query(ge=68, le=98),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """The address behind a dropped pin, to fill empty address fields."""
+    try:
+        return {"result": ola_maps.reverse(db, lat, lng)}
+    except ola_maps.MapsUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
 
 
 @router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)

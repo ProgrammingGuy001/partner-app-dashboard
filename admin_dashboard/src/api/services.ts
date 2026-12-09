@@ -210,6 +210,20 @@ export interface ResolvedMapUrl {
   place_name: string | null;
 }
 
+/** One Ola Maps result, normalised by the API (app/services/ola_maps.py). */
+export interface Place {
+  label: string;
+  lat: number;
+  lng: number;
+  address: {
+    address_line_1?: string | null;
+    address_line_2?: string | null;
+    city?: string | null;
+    state?: string | null;
+    pincode?: string | null;
+  };
+}
+
 // The union of completion slots; which ones a job needs depends on its type and is
 // enforced by the backend (app/crud/job.py::validate_job_completion).
 export type CompletionDocumentSlot =
@@ -658,6 +672,13 @@ export const jobAPI = {
   // Location header from the browser.
   resolveMapUrl: (url: string): Promise<ResolvedMapUrl> =>
     axiosInstance.post('/jobs/resolve-map-url', { url }).then(res => handleResponse(res)),
+
+  // Ola Maps through our API, so the key never reaches the browser. 503 = search unavailable.
+  searchPlaces: (q: string): Promise<Place[]> =>
+    axiosInstance.get('/jobs/places/search', { params: { q } }).then(res => handleResponse<{ results: Place[] }>(res).results),
+
+  reversePlace: (lat: number, lng: number): Promise<Place | null> =>
+    axiosInstance.get('/jobs/places/reverse', { params: { lat, lng } }).then(res => handleResponse<{ result: Place | null }>(res).result),
 
   create: (data: Omit<Job, 'id'>): Promise<Job> =>
     axiosInstance.post('/jobs', normalizeJobPayload(data)).then(res => normalizeJob(handleResponse(res))),

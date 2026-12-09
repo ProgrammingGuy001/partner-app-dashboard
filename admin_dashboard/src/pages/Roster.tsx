@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { closestCenter, DndContext, DragOverlay, type DragEndEvent, useDraggable, useDroppable } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Clock3, Download, Eraser, GripVertical, Plus, Trash2, Users } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock3, Download, Eraser, GripVertical, Plus, Users } from "lucide-react";
 import { toast } from "sonner";
 
 import { authAPI, rosterAPI, rosterConflictOf, type RosterConflict, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
@@ -180,11 +180,20 @@ function RosterSlot({
           <button type="button" className="text-xs text-muted-foreground underline-offset-4 hover:text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={removing} onClick={() => setConfirmRemove(true)} aria-label={`Remove ${entry.ip.name}`}>Remove</button>
         </div>
       ) : null}
+      {/* A supervisor visit wears the same chip as an installer so both read as "who is on site". */}
       {visit ? (
-        <div className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
-          <span className={phone ? "min-w-0 flex-1 text-sm" : "truncate"} title={`Supervisor visit: ${visit.name}`}>Supervisor visit: {phone ? visit.name : shortName(visit.name)}</span>
-          <Button variant="ghost" size="icon" className={phone ? undefined : "size-5"} aria-label={`Remove supervisor ${visit.name}`} onClick={() => onRemoveVisit(visit.id)} disabled={removing || day < todayIst()}><Trash2 className={phone ? "size-4" : "size-3"} /></Button>
-        </div>
+        <>
+          <div title={`${visit.name} · ${hours} · Supervisor visit`} className={`${chipBase} ${CHIP_TONE[ROSTER_STATUS_TONE.scheduled]}`}>
+            {phone
+              ? <><span className="min-w-0 flex-1 truncate text-left font-medium">{visit.name}</span><span className="shrink-0 text-xs">Supervisor</span></>
+              : <span className="truncate">{shortName(visit.name)}</span>}
+          </div>
+          {day < todayIst() ? null : (
+            <div className="flex">
+              <button type="button" className="text-xs text-muted-foreground underline-offset-4 hover:text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={removing} onClick={() => onRemoveVisit(visit.id)} aria-label={`Remove supervisor ${visit.name}`}>Remove</button>
+            </div>
+          )}
+        </>
       ) : null}
       {entry ? (
         <AlertDialog open={confirmRemove} onOpenChange={setConfirmRemove}>

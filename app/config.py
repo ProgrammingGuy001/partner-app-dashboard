@@ -137,6 +137,12 @@ class Settings(BaseSettings):
     ODOO_USERNAME: Optional[str] = None
     ODOO_PASSWORD: Optional[str] = None
     ODOO_RPC_TIMEOUT_SECONDS: int = 30
+
+    # Ola Maps address search (optional). The key stays on the server; the dashboard
+    # calls /jobs/places/*. Ola's free tier is 100,000 calls a month per API, and we
+    # stop at the cap below so a busy month never turns into a bill.
+    OLA_MAPS_API_KEY: Optional[str] = None
+    OLA_MAPS_MONTHLY_CAP: int = 90000
     # Default Odoo company for lookups that do not resolve one from the record.
     ODOO_COMPANY_ID: int = 1
     # Set to "false" to disable SSL verification for Odoo (dev only, never in prod)

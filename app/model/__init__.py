@@ -24,3 +24,4 @@ from .site_requisite import SiteRequisite  # noqa: F401
 from .purchase_order_request import PurchaseOrderRequest  # noqa: F401
 from .sunday_work_request import SundayWorkRequest  # noqa: F401
 from .dev_audit_log import DevAuditLog  # noqa: F401
+from .map_api_usage import MapApiUsage  # noqa: F401

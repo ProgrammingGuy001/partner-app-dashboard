@@ -1,35 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MapContainer, TileLayer, Marker, Circle, useMap, useMapEvents } from 'react-leaflet';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
-import markerIcon from 'leaflet/dist/images/marker-icon.png';
-import markerShadow from 'leaflet/dist/images/marker-shadow.png';
+import { Map, Marker, Source, Layer, type MapRef, type MapLayerMouseEvent, type MarkerDragEvent } from 'react-map-gl/maplibre';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import { useTheme } from 'next-themes';
 import { Input } from '@/components/ui/input';
 import { lookupPincode } from '@/lib/geo';
 import { Label } from '@/components/ui/label';
-import { Link2, Loader2, Search, X } from 'lucide-react';
-import { jobAPI } from '@/api/services';
+import { Link2, Loader2, MapPin, Search, X } from 'lucide-react';
+import { jobAPI, type Place } from '@/api/services';
 
-// react-leaflet ships without bundled marker assets, and mergeOptions is flaky under
-// Vite (imported PNGs can resolve to module objects / anchor gets dropped → broken pin).
-// Build an explicit icon and hand it to <Marker icon=...> instead.
-const defaultIcon = L.icon({
-  iconRetinaUrl: markerIcon2x,
-  iconUrl: markerIcon,
-  shadowUrl: markerShadow,
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-  popupAnchor: [1, -34],
-  shadowSize: [41, 41],
-});
-
-// India bounding box (minLon,minLat,maxLon,maxLat) + centre bias for address search.
-const INDIA_BBOX = '68.0,6.5,97.5,37.5';
+// OpenFreeMap: free vector tiles, no key, no usage cap. Address search goes through our
+// API to Ola Maps (app/services/ola_maps.py), which holds the key and the monthly budget.
+const MAP_STYLE = {
+  light: 'https://tiles.openfreemap.org/styles/positron',
+  dark: 'https://tiles.openfreemap.org/styles/dark',
+};
 
 // Centre of India — used until the admin searches or drops a pin.
-const DEFAULT_CENTER: [number, number] = [22.3511, 78.6677];
-const DEFAULT_ZOOM = 5;
+const DEFAULT_CENTER = { latitude: 22.3511, longitude: 78.6677 };
+const DEFAULT_ZOOM = 4;
 const PINNED_ZOOM = 16;
 const DEFAULT_RADIUS = 100;
 
@@ -39,22 +27,7 @@ export interface LocationValue {
   geofenceRadius: number | null;
 }
 
-interface PhotonFeature {
-  geometry: { coordinates: [number, number] }; // [lon, lat]
-  properties: {
-    name?: string;
-    street?: string;
-    housenumber?: string;
-    district?: string;
-    city?: string;
-    county?: string;
-    state?: string;
-    postcode?: string;
-    country?: string;
-  };
-}
-
-/** Address parts behind a pin. Any field may be missing — Photon fills what it knows. */
+/** Address parts behind a pin. Any field may be missing — the search fills what it knows. */
 export interface ResolvedAddress {
   address_line_1?: string;
   address_line_2?: string;
@@ -74,81 +47,65 @@ interface LocationPickerProps {
   pincode?: string;
 }
 
-function describeFeature(f: PhotonFeature): string {
-  const p = f.properties;
-  const parts = [
-    [p.housenumber, p.street].filter(Boolean).join(' ') || p.name,
-    p.city,
-    p.state,
-    p.postcode,
-    p.country,
-  ].filter(Boolean);
-  return parts.join(', ');
-}
-
-function toAddress(f: PhotonFeature): ResolvedAddress {
-  const p = f.properties;
+function toAddress(place: Place): ResolvedAddress {
+  const a = place.address;
   return {
-    address_line_1: [p.housenumber, p.street].filter(Boolean).join(' ') || p.name,
-    address_line_2: p.district,
-    city: p.city || p.county,
-    state: p.state,
-    // The form wants a 6-digit Indian PIN; anything else is Photon guessing.
-    pincode: /^\d{6}$/.test(p.postcode ?? '') ? p.postcode : undefined,
+    address_line_1: a.address_line_1 || undefined,
+    address_line_2: a.address_line_2 || undefined,
+    city: a.city || undefined,
+    state: a.state || undefined,
+    pincode: a.pincode || undefined,
   };
 }
 
-/** Photon reverse geocode — same free service as the search box above. */
 async function reverseGeocode(lat: number, lng: number): Promise<ResolvedAddress | null> {
-  const res = await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}&lang=en&limit=1`);
-  const data = await res.json();
-  const feature: PhotonFeature | undefined = data.features?.[0];
-  return feature ? toAddress(feature) : null;
+  const place = await jobAPI.reversePlace(lat, lng);
+  return place ? toAddress(place) : null;
 }
 
-/** Moves the map when a search result is picked (decoupled from pin drags). */
-function FlyTo({ target }: { target: { lat: number; lng: number; key: number } | null }) {
-  const map = useMap();
-  useEffect(() => {
-    if (target) {
-      map.flyTo([target.lat, target.lng], Math.max(map.getZoom(), PINNED_ZOOM));
-    }
-  }, [target, map]);
-  return null;
+/** The API's explanation when search is unavailable (no key, monthly limit, Ola down). */
+function searchErrorText(err: unknown): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  return typeof detail === 'string' ? detail : 'Address search is not working right now. Tap the map instead.';
 }
 
-/** Forces a size recalc — the picker mounts in a modal that may size after init. */
-function MapReady() {
-  const map = useMap();
-  useEffect(() => {
-    const t = setTimeout(() => map.invalidateSize(), 0);
-    return () => clearTimeout(t);
-  }, [map]);
-  return null;
+/** WebGL layers cannot read CSS variables, so resolve a theme token to rgb once per theme. */
+function tokenColor(token: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  if (!ctx) return value;
+  ctx.fillStyle = value;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
-/** Drops/moves the pin on map click. */
-function ClickToPlace({ onPlace }: { onPlace: (lat: number, lng: number) => void }) {
-  useMapEvents({
-    click(e) {
-      onPlace(e.latlng.lat, e.latlng.lng);
-    },
+/** A geofence circle as a polygon: MapLibre has no circle in metres. */
+function circlePolygon(lat: number, lng: number, radiusM: number) {
+  const points = 64;
+  const dLat = radiusM / 111_320;
+  const dLng = dLat / Math.cos((lat * Math.PI) / 180);
+  const ring = Array.from({ length: points + 1 }, (_, i) => {
+    const angle = (i / points) * 2 * Math.PI;
+    return [lng + dLng * Math.cos(angle), lat + dLat * Math.sin(angle)];
   });
-  return null;
+  return { type: 'Feature' as const, properties: {}, geometry: { type: 'Polygon' as const, coordinates: [ring] } };
 }
 
 const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddress, address, pincode }) => {
   const { latitude, longitude, geofenceRadius } = value;
   const hasPin = latitude != null && longitude != null;
+  const { resolvedTheme } = useTheme();
 
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<PhotonFeature[]>([]);
+  const [results, setResults] = useState<Place[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const [flyTarget, setFlyTarget] = useState<{ lat: number; lng: number; key: number } | null>(null);
   const [mapUrl, setMapUrl] = useState('');
   const [resolving, setResolving] = useState(false);
   const [urlStatus, setUrlStatus] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const markerRef = useRef<L.Marker>(null);
+  const mapRef = useRef<MapRef>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   // The last URL we resolved, so blur-after-Enter doesn't fire a second request.
   const resolvedRef = useRef('');
@@ -156,10 +113,13 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
   const radius = geofenceRadius ?? DEFAULT_RADIUS;
   // True while the pin is the pincode default; a hand-placed pin goes back to the tight radius.
   const [fromPincode, setFromPincode] = useState(false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const fenceColor = useMemo(() => tokenColor('--info'), [resolvedTheme]);
 
   const clearSearch = () => {
     setQuery('');
     setResults([]);
+    setSearchError('');
   };
 
   // Dismiss the suggestion dropdown on outside click or Escape.
@@ -181,38 +141,46 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
     };
   }, [results.length]);
 
-  // Debounced Photon search (free, no API key, no caps).
+  // Debounced search. Every miss costs one Ola call against the monthly budget, so wait
+  // for a pause in typing; the API caches repeats.
   useEffect(() => {
     const q = query.trim();
     if (q.length < 3) {
       setResults([]);
+      setSearchError('');
       return;
     }
     let cancelled = false;
     setSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}` +
-            `&limit=8&lang=en&lat=22.3511&lon=78.6677&bbox=${INDIA_BBOX}`,
-        );
-        const data = await res.json();
-        // bbox only biases results, so drop anything not in India.
-        const features: PhotonFeature[] = (data.features || []).filter(
-          (f: PhotonFeature) => f.properties.country === 'India',
-        );
-        if (!cancelled) setResults(features);
-      } catch {
-        if (!cancelled) setResults([]);
+        const places = await jobAPI.searchPlaces(q);
+        if (!cancelled) {
+          setResults(places);
+          setSearchError(places.length ? '' : 'No matches. Try a nearby landmark, or tap the map.');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setResults([]);
+          setSearchError(searchErrorText(err));
+        }
       } finally {
         if (!cancelled) setSearching(false);
       }
-    }, 400);
+    }, 500);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
   }, [query]);
+
+  // Moves the map when a search result or link is used (decoupled from pin drags).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (flyTarget && map) {
+      map.flyTo({ center: [flyTarget.lng, flyTarget.lat], zoom: Math.max(map.getZoom(), PINNED_ZOOM) });
+    }
+  }, [flyTarget]);
 
   const placePin = useCallback((lat: number, lng: number) => {
     setFromPincode(false);
@@ -237,7 +205,7 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
         // Best-effort: the pin is the point of the link, the address is a bonus.
         if (onAddress) {
           reverseGeocode(resolved.latitude, resolved.longitude)
-            .then((address) => address && onAddress(address))
+            .then((found) => found && onAddress(found))
             .catch(() => {});
         }
       } else if (resolved.place_name) {
@@ -284,16 +252,12 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
       triedPincode.current = pin;
       try {
         if (typed) {
-          const res = await fetch(
-            `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lang=en&lat=22.3511&lon=78.6677&bbox=${INDIA_BBOX}`,
-          ).catch(() => null);
-          const data = res ? await res.json().catch(() => null) : null;
-          const hit: PhotonFeature | undefined = (data?.features || []).find((f: PhotonFeature) => f.properties.country === 'India');
+          // Search unavailable (no key, monthly limit) falls through to the pincode.
+          const hit = (await jobAPI.searchPlaces(q).catch(() => []))[0];
           if (hit) {
-            const [lng, lat] = hit.geometry.coordinates;
             setFromPincode(false);
-            onChange({ latitude: lat, longitude: lng, geofenceRadius: DEFAULT_RADIUS });
-            setFlyTarget({ lat, lng, key: Date.now() });
+            onChange({ latitude: hit.lat, longitude: hit.lng, geofenceRadius: DEFAULT_RADIUS });
+            setFlyTarget({ lat: hit.lat, lng: hit.lng, key: Date.now() });
             setUrlStatus({ kind: 'info', text: 'Pin dropped from the address. Drag it if the site is slightly off.' });
             return;
           }
@@ -317,26 +281,17 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
     return () => clearTimeout(timer);
   }, [address, pincode, hasPin, onChange]);
 
-  const handleSelectResult = (f: PhotonFeature) => {
-    const [lng, lat] = f.geometry.coordinates;
-    placePin(lat, lng);
-    setFlyTarget({ lat, lng, key: Date.now() });
-    setQuery(describeFeature(f));
+  const handleSelectResult = (place: Place) => {
+    placePin(place.lat, place.lng);
+    setFlyTarget({ lat: place.lat, lng: place.lng, key: Date.now() });
+    setQuery(place.label);
     setResults([]);
+    if (onAddress) onAddress(toAddress(place));
   };
 
-  const markerHandlers = useMemo(
-    () => ({
-      dragend() {
-        const m = markerRef.current;
-        if (m) {
-          const pos = m.getLatLng();
-          dropPin(pos.lat, pos.lng);
-        }
-      },
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [placePin, onAddress],
+  const fence = useMemo(
+    () => (hasPin ? circlePolygon(latitude as number, longitude as number, radius) : null),
+    [hasPin, latitude, longitude, radius],
   );
 
   return (
@@ -398,7 +353,11 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.preventDefault(); // inside the job form
+            }}
             placeholder="Search an address in India to jump the map…"
+            aria-describedby={searchError ? 'place-search-error' : undefined}
             className="pl-8 pr-8"
           />
           {searching ? (
@@ -416,16 +375,19 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
             )
           )}
         </div>
+        {searchError && !searching ? (
+          <p id="place-search-error" className="mt-1 text-xs text-muted-foreground">{searchError}</p>
+        ) : null}
         {results.length > 0 && (
           <ul className="absolute z-[1000] mt-1 w-full rounded-md border bg-popover text-popover-foreground shadow-md max-h-56 overflow-auto">
-            {results.map((f, i) => (
-              <li key={i}>
+            {results.map((place, i) => (
+              <li key={`${place.lat},${place.lng},${i}`}>
                 <button
                   type="button"
-                  onClick={() => handleSelectResult(f)}
+                  onClick={() => handleSelectResult(place)}
                   className="block w-full px-3 py-2 text-left text-sm hover:bg-muted/90"
                 >
-                  {describeFeature(f)}
+                  {place.label}
                 </button>
               </li>
             ))}
@@ -435,38 +397,37 @@ const LocationPicker: React.FC<LocationPickerProps> = ({ value, onChange, onAddr
 
       {/* Map with draggable pin — the primary, always-works method */}
       <div className="h-72 w-full overflow-hidden rounded-md border">
-        <MapContainer
-          center={hasPin ? [latitude as number, longitude as number] : DEFAULT_CENTER}
-          zoom={hasPin ? PINNED_ZOOM : DEFAULT_ZOOM}
-          style={{ height: '100%', width: '100%' }}
-          dragging={!L.Browser.mobile}
-          scrollWheelZoom={false}
+        <Map
+          ref={mapRef}
+          initialViewState={
+            hasPin
+              ? { latitude: latitude as number, longitude: longitude as number, zoom: PINNED_ZOOM }
+              : { ...DEFAULT_CENTER, zoom: DEFAULT_ZOOM }
+          }
+          mapStyle={resolvedTheme === 'dark' ? MAP_STYLE.dark : MAP_STYLE.light}
+          style={{ width: '100%', height: '100%' }}
+          // Ctrl/⌘ + scroll to zoom, two fingers to pan: the page still scrolls past the map.
+          cooperativeGestures
+          onClick={(e: MapLayerMouseEvent) => dropPin(e.lngLat.lat, e.lngLat.lng)}
         >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          />
-          <MapReady />
-          <FlyTo target={flyTarget} />
-          <ClickToPlace onPlace={dropPin} />
-          {hasPin && (
-            <>
-              <Marker
-                position={[latitude as number, longitude as number]}
-                icon={defaultIcon}
-                draggable
-                eventHandlers={markerHandlers}
-                ref={markerRef}
-              />
-              <Circle
-                center={[latitude as number, longitude as number]}
-                radius={radius}
-                // CSS classes beat Leaflet's stroke/fill attributes, so the circle follows the theme tokens.
-                pathOptions={{ className: 'stroke-info fill-info', fillOpacity: 0.15 }}
-              />
-            </>
+          {fence && (
+            <Source id="geofence" type="geojson" data={fence}>
+              <Layer id="geofence-fill" type="fill" paint={{ 'fill-color': fenceColor, 'fill-opacity': 0.15 }} />
+              <Layer id="geofence-line" type="line" paint={{ 'line-color': fenceColor, 'line-width': 2 }} />
+            </Source>
           )}
-        </MapContainer>
+          {hasPin && (
+            <Marker
+              latitude={latitude as number}
+              longitude={longitude as number}
+              anchor="bottom"
+              draggable
+              onDragEnd={(e: MarkerDragEvent) => dropPin(e.lngLat.lat, e.lngLat.lng)}
+            >
+              <MapPin aria-label="Site pin" className="size-9 cursor-grab fill-primary text-primary-foreground drop-shadow-md" />
+            </Marker>
+          )}
+        </Map>
       </div>
 
       <div className="flex items-center gap-3">
