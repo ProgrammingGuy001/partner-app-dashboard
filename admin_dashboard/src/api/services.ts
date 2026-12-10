@@ -975,6 +975,7 @@ export interface DailyAttendance {
   within_geofence: boolean | null;
   manual_location: string | null;
   photo_url: string | null;
+  notes?: string | null;
   report_document_url: string | null;
   report_status: 'submitted' | 'submitted_late' | 'auto_closed' | null;
   checkout_source: 'manual' | 'auto' | null;

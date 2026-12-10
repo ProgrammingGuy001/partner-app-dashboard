@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 from typing import Optional
@@ -48,6 +48,8 @@ class DailyAttendance(Base):
     distance_meters: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     within_geofence: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     photo_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # What the installer wrote at check-in or check-out (optional).
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     report_document_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     report_data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True) # !is this needed? we don't use it anywhere, and the report document is already stored in S3
     # 'auto' marks a check-out the midnight sweep created because the IP never closed their day.

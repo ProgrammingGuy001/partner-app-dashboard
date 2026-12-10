@@ -33,6 +33,7 @@ class DailyAttendanceResponse(BaseModel):
     distance_meters: Optional[float] = None
     within_geofence: Optional[bool] = None
     photo_url: Optional[str] = None
+    notes: Optional[str] = None
     report_document_url: Optional[str] = None
     report_data: Optional[dict] = None
     checkout_source: Optional[str] = None

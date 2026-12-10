@@ -521,6 +521,7 @@ class AttendanceRecord(BaseModel):
     longitude: float
     manual_location: Optional[str]
     photo_url: Optional[str]
+    notes: Optional[str] = None
     report_document_url: Optional[str]
     report_status: Optional[str]
     recorded_at: datetime
@@ -635,6 +636,7 @@ def get_all_attendance(
                 "within_geofence": r.within_geofence,
                 "manual_location": r.manual_location,
                 "photo_url": r.photo_url,
+                "notes": r.notes,
                 "report_document_url": r.report_document_url,
                 "checkout_source": r.checkout_source,
                 "report_status": _report_status(r),

@@ -101,6 +101,7 @@ async def record_independent_attendance(
     progress_photos: Annotated[list[UploadFile] | None, File()] = None,
     # Why they are working this Sunday. Only read when the day is flagged for review.
     sunday_reason: Annotated[str | None, Form(max_length=500)] = None,
+    notes: Annotated[str | None, Form(max_length=500)] = None,
     current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
@@ -356,6 +357,7 @@ async def record_independent_attendance(
         distance_meters=fence_distance,
         within_geofence=fence_within,
         photo_url=photo_url,
+        notes=(notes or "").strip() or None,
         report_document_url=report_document_url,
         report_data=parsed_report.model_dump() if parsed_report else None,
         checkout_source="manual" if attendance_type == "check_out" else None,

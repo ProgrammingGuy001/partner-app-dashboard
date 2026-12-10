@@ -66,19 +66,7 @@ export const dashboardApi = {
     return extractJob(await generated.startJob(id, { notes }));
   },
 
-  finishJob: async (jobId, { notes, ...documents } = {}) => {
-    const id = assertPositiveId(jobId, 'job id');
-    return extractJob(await generated.finishJob(id, { notes, ...documents }));
-  },
-
-  uploadCompletionDocument: async (jobId, documentType, file) => {
-    const id = assertPositiveId(jobId, 'job id');
-    const rnFile = toRNFile(file);
-    if (!rnFile) throw new Error('Invalid file selected');
-    return generated.uploadCompletionDocument(id, documentType, rnFile);
-  },
-
-  recordAttendance: async ({ jobId, rosterEntryId, latitude, longitude, manualLocation, photoUri, attendanceType, reportFile, reportData, progressPhotos = [], sundayReason }) => {
+  recordAttendance: async ({ jobId, rosterEntryId, latitude, longitude, manualLocation, photoUri, attendanceType, reportFile, reportData, progressPhotos = [], sundayReason, notes }) => {
     const filename = photoUri.split('/').pop();
     const ext = filename?.split('.').pop()?.toLowerCase() ?? 'jpg';
     const mimeType = ext === 'png' ? 'image/png' : 'image/jpeg';
@@ -96,6 +84,7 @@ export const dashboardApi = {
         .filter((photo) => photo?.uri)
         .map((photo, index) => ({ uri: photo.uri, name: photo.name || `progress-${index + 1}.jpg`, type: photo.mimeType || 'image/jpeg' })),
       sunday_reason: sundayReason || null,
+      notes: notes?.trim() || null,
     });
   },
 

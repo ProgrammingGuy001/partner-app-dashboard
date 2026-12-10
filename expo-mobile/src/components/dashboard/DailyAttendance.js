@@ -1,6 +1,7 @@
 // Check-in and check-out as a guided flow, one question at a time (same as the web app):
-//   check in : photo -> location (then it sends)
-//   check out: photo -> report -> location (then it sends)
+//   check in : selfie (front camera, no gallery) -> location + notes (then it sends)
+//   check out: site photo -> report (optional) -> location + notes (then it sends)
+// Closing the job is the supervisor's; the report here is the daily one, never required.
 // Everything entered stays in state until the server accepts it, so a failed
 // send never costs the user their photo or report.
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
@@ -32,6 +33,7 @@ const LOCATION_TIMEOUT_MS = 8000;
 const LOCATION_FALLBACK_TIMEOUT_MS = 12000;
 const MAX_ATTENDANCE_PHOTO_BYTES = 5 * 1024 * 1024;
 const MAX_REPORT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_NOTES = 500;
 const INITIAL_VISIBLE_RECORDS = 7;
 // Phone and server clocks differ; look back this far when checking a send was saved.
 const SENT_LOOKBACK_MS = 5 * 60 * 1000;
@@ -150,6 +152,7 @@ const DailyAttendance = ({ openWith = null }) => {
   const [photoUri, setPhotoUri] = useState(null);
   const [reportData, setReportData] = useState(emptyReport);
   const [reportFile, setReportFile] = useState(null);
+  const [notes, setNotes] = useState('');
   const [done, setDone] = useState(null);
   const [todayRoster, setTodayRoster] = useState([]);
   const [locating, setLocating] = useState(false);
@@ -240,6 +243,7 @@ const DailyAttendance = ({ openWith = null }) => {
     setPhotoUri(null);
     setReportFile(null);
     setReportData(emptyReport());
+    setNotes('');
     progressPhotos.reset();
     setStepIndex(0);
     setFormError('');
@@ -273,13 +277,18 @@ const DailyAttendance = ({ openWith = null }) => {
   const attendanceType = selectedEntry ? visitAttendanceType(selectedEntry) : generalType;
   const reportLabel = checkOutReportLabel(selectedEntry?.job?.type);
   const inlineReport = Boolean(selectedEntry) && filesDailyInstallationReport(selectedEntry.job?.type);
-  const steps = attendanceType === 'check_out' ? ['photo', 'report', 'location'] : ['photo', 'location'];
+  // Check-in is a selfie; check-out photographs the site.
+  const selfie = attendanceType === 'check_in';
+  // The report is optional, and a check-out without a job has none to file.
+  const sendingReport = attendanceType === 'check_out' && Boolean(selectedEntry)
+    && (inlineReport ? hasAccomplishment(reportData) : Boolean(reportFile));
+  const steps = attendanceType === 'check_out' && selectedEntry ? ['photo', 'report', 'location'] : ['photo', 'location'];
   const step = steps[stepIndex];
   const jobId = selectedEntry ? String(selectedEntry.job_id) : '';
   // The server needs a location label; the job already knows it, so nobody types it.
   const manualLocation = selectedEntry?.job?.service_location || selectedEntry?.job?.customer_city || selectedEntry?.job?.name || 'On site';
   const verb = attendanceType === 'check_in' ? 'check in' : 'check out';
-  const kept = attendanceType === 'check_out' ? 'photo and report are' : 'photo is';
+  const kept = sendingReport ? 'photo and report are' : 'photo is';
 
   const choose = (id, type) => {
     resetFlow();
@@ -294,7 +303,11 @@ const DailyAttendance = ({ openWith = null }) => {
       return;
     }
     setDenied(null);
-    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.65, allowsEditing: false, exif: false });
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'], quality: 0.65, allowsEditing: false, exif: false,
+      // ponytail: a hint; a few Android camera apps open the back camera anyway.
+      cameraType: selfie ? ImagePicker.CameraType.front : ImagePicker.CameraType.back,
+    });
     if (result.canceled || !result.assets?.[0]?.uri) return;
     const uri = await compressImageUri(result.assets[0].uri);
     if ((fileSizeBytes(uri) ?? 0) > MAX_ATTENDANCE_PHOTO_BYTES) {
@@ -329,9 +342,11 @@ const DailyAttendance = ({ openWith = null }) => {
   };
 
   const next = () => {
-    if (step === 'photo' && !photoUri) return setFieldErrors({ photo: 'Take a photo of the site to continue.' });
-    if (step === 'report' && inlineReport && !hasAccomplishment(reportData)) return setFieldErrors({ report_data: 'Write what you finished today to continue.' });
-    if (step === 'report' && !inlineReport && !reportFile) return setFieldErrors({ report_file: `Choose your ${reportLabel} to continue.` });
+    if (step === 'photo' && !photoUri) return setFieldErrors({ photo: selfie ? 'Take a selfie to continue.' : 'Take a photo of the site to continue.' });
+    // Photos only go out inside a filled report; say so rather than dropping them.
+    if (step === 'report' && inlineReport && progressPhotos.photos.length && !hasAccomplishment(reportData)) {
+      return setFieldErrors({ report_data: 'Write what you finished today, or remove the photos.' });
+    }
     setFieldErrors({});
     setStepIndex((index) => index + 1);
   };
@@ -367,7 +382,7 @@ const DailyAttendance = ({ openWith = null }) => {
         fetchSundayRequests();
         setDone({ kind: 'pending', message: result.message });
       } else {
-        setDone({ kind: attendanceType, time: new Date(), warning: result?.warning });
+        setDone({ kind: attendanceType, time: new Date(), warning: result?.warning, withReport: sendingReport });
       }
       resetFlow();
       fetchRecords();
@@ -384,10 +399,11 @@ const DailyAttendance = ({ openWith = null }) => {
         manualLocation,
         photoUri,
         attendanceType,
-        reportFile: attendanceType === 'check_out' && !inlineReport ? reportFile : null,
-        reportData: attendanceType === 'check_out' && inlineReport ? normalizeReport(reportData) : undefined,
-        progressPhotos: attendanceType === 'check_out' && inlineReport ? progressPhotos.photos : [],
+        reportFile: sendingReport && !inlineReport ? reportFile : null,
+        reportData: sendingReport && inlineReport ? normalizeReport(reportData) : undefined,
+        progressPhotos: sendingReport && inlineReport ? progressPhotos.photos : [],
         sundayReason: sundayReason.trim() || undefined,
+        notes: notes.trim() || undefined,
       }));
     } catch (err) {
       // No status means the answer never reached us (patchy network): it may still have been saved.
@@ -491,7 +507,7 @@ const DailyAttendance = ({ openWith = null }) => {
           {done.kind === 'pending' ? 'Request sent' : `You are checked ${done.kind === 'check_in' ? 'in' : 'out'} at ${formatTime(done.time)}`}
         </Text>
         <Text className="text-center text-base text-muted-foreground">
-          {done.kind === 'pending' ? (done.message || 'Your photo and location were saved. Your supervisor will approve it.') : done.kind === 'check_out' ? 'Your report was sent.' : 'Your photo and location were saved.'}
+          {done.kind === 'pending' ? (done.message || 'Your photo and location were saved. Your supervisor will approve it.') : done.withReport ? 'Your report was sent.' : 'Your photo and location were saved.'}
         </Text>
         {done.warning ? <Notice tone="warning" title="Please check" message={done.warning} /> : null}
         <Big onPress={backToHome}><Text>Back to home</Text></Big>
@@ -542,8 +558,8 @@ const DailyAttendance = ({ openWith = null }) => {
     );
   } else {
     const title = {
-      photo: attendanceType === 'check_in' ? 'Take a photo of the site' : 'Take a photo of the site before you leave',
-      report: inlineReport ? 'Tell us about today’s work' : `Add your ${reportLabel}`,
+      photo: selfie ? 'Take a selfie' : 'Take a photo of the site before you leave',
+      report: inlineReport ? 'Tell us about today’s work (optional)' : `Add your ${reportLabel} (optional)`,
       location: 'Allow location so we know you are on site',
     }[step];
     const last = step === 'location';
@@ -564,13 +580,13 @@ const DailyAttendance = ({ openWith = null }) => {
           <View className="gap-3">
             {photoUri ? (
               <>
-                <Image source={{ uri: photoUri }} accessibilityLabel="Your site photo" className="h-64 w-full rounded-xl border border-border" resizeMode="cover" />
-                <Big variant="outline" onPress={handleCapturePhoto}><Ionicons name="camera-outline" size={20} color={colors.primary} /><Text>Retake photo</Text></Big>
+                <Image source={{ uri: photoUri }} accessibilityLabel={selfie ? 'Your selfie' : 'Your site photo'} className="h-64 w-full rounded-xl border border-border" resizeMode="cover" />
+                <Big variant="outline" onPress={handleCapturePhoto}><Ionicons name="camera-outline" size={20} color={colors.primary} /><Text>{selfie ? 'Retake selfie' : 'Retake photo'}</Text></Big>
               </>
             ) : (
               <Button variant="outline" onPress={handleCapturePhoto} className="h-40 w-full flex-col rounded-xl border-2 border-dashed">
                 <Ionicons name="camera-outline" size={40} color={colors.primary} />
-                <Text>Open camera</Text>
+                <Text>{selfie ? 'Open front camera' : 'Open camera'}</Text>
               </Button>
             )}
             {denied === 'camera' ? (
@@ -583,6 +599,7 @@ const DailyAttendance = ({ openWith = null }) => {
           </View>
         ) : null}
 
+        {step === 'report' ? <Text className="text-base text-muted-foreground">You can skip this and check out.</Text> : null}
         {step === 'report' && inlineReport ? (
           <View className="gap-5">
             <DailyReportForm reportData={reportData} setReportData={setReportData} progressPhotos={progressPhotos.photos} onPickPhotos={progressPhotos.pick} onRemovePhoto={progressPhotos.remove} />
@@ -604,6 +621,18 @@ const DailyAttendance = ({ openWith = null }) => {
 
         {last ? (
           <View className="gap-3">
+            <Text nativeID="attendance-notes-label" className="text-base font-semibold text-foreground">Notes (optional)</Text>
+            <TextInput
+              accessibilityLabelledBy="attendance-notes-label"
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Anything your supervisor should know"
+              placeholderTextColor={colors.textMuted}
+              maxLength={MAX_NOTES}
+              multiline
+              textAlignVertical="top"
+              className="min-h-24 rounded-xl border border-border bg-background px-3 py-3 text-base text-foreground"
+            />
             <Text className="text-base text-muted-foreground">Your phone will ask to share your location. Tap Allow. Your {kept} ready.</Text>
             {denied === 'location' ? (
               <>
@@ -626,8 +655,8 @@ const DailyAttendance = ({ openWith = null }) => {
           </Big>
         ) : (
           step === 'photo' && !photoUri
-            ? <Big onPress={handleCapturePhoto}><Ionicons name="camera-outline" size={20} color={colors.primaryForeground} /><Text>Take photo</Text></Big>
-            : <Big onPress={next}><Text>Next</Text></Big>
+            ? <Big onPress={handleCapturePhoto}><Ionicons name="camera-outline" size={20} color={colors.primaryForeground} /><Text>{selfie ? 'Take selfie' : 'Take photo'}</Text></Big>
+            : <Big onPress={next}><Text>{step === 'report' && !sendingReport ? 'Skip' : 'Next'}</Text></Big>
         )}
         {stepIndex > 0 && !busy ? (
           <Big variant="ghost" onPress={() => { setFieldErrors({}); setStepIndex(stepIndex - 1); }}><Text>Back</Text></Big>

@@ -1182,25 +1182,18 @@ def validate_job_completion(
     ncr_document_link: str = None,
     project_report_document_link: str = None,
     site_report_document_link: str = None,
-    ip_id: int = None,
 ):
     """Validate completion before state changes.
 
-    Missing documents and unapproved checklist items do not block: finish_job records
-    them on the status log (see completion_warnings). What is checked here is that any
-    document supplied really belongs to this job's slots.
+    Only the supervisor closes a job, and only with every closure document for its type
+    on file. Unapproved checklist items do not block: finish_job records them on the
+    status log (see completion_warnings).
     """
-    # An IP may close the job they are on, same as its supervisor. Scoping is the only
-    # difference: their own assignment (direct or via the day's roster).
-    db_job = (
-        get_ip_job_by_id(db, job_id, ip_id, mutating=True)
-        if ip_id is not None
-        else get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
-    )
+    db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
     if db_job.status != "in_progress":
         raise HTTPException(
             status_code=400,
-            detail="This job cannot be handed over now. Check in and start work first." if db_job.status in ("created", "paused") else "This job is already closed.",
+            detail="This job cannot be closed now. The installer has to check in and start work first." if db_job.status in ("created", "paused") else "This job is already closed.",
         )
 
     # What closes a job depends on its type: installation files handover, NCR and a
@@ -1225,10 +1218,11 @@ def validate_job_completion(
         for slot in closure_documents(db_job.type)
         if supplied.get(slot)
     }
-    if "ncr" in attached_documents and db_job.ncr_document_link != supplied["ncr"]:
+    missing = [document_label(slot) for slot in closure_documents(db_job.type) if slot not in attached_documents]
+    if missing:
         raise HTTPException(
             status_code=400,
-            detail="Your supervisor still needs to add the Level 2 NCR. Ask them, then try again.",
+            detail=f"Upload the {', '.join(missing)} before closing this job.",
         )
 
     documents = (
@@ -1272,17 +1266,6 @@ def validate_job_completion(
 def completion_warnings(db: Session, db_job: Job) -> list[str]:
     """What a job is being closed without. Recorded, never blocking."""
     warnings = []
-    report_slot = site_report_slot(db_job.type)
-    missing = [
-        document_label(slot)
-        for slot in closure_documents(db_job.type)
-        if not getattr(
-            db_job,
-            "site_report_document_link" if slot == report_slot else f"{slot}_document_link",
-        )
-    ]
-    if missing:
-        warnings.append(f"missing {', '.join(missing)}")
     pending = checklist_items_pending(db, [db_job.id]).get(db_job.id, 0)
     if pending:
         warnings.append(f"{pending} checklist item{'s' if pending > 1 else ''} not approved")
@@ -1299,9 +1282,8 @@ def finish_job(
     ncr_document_link: str = None,
     project_report_document_link: str = None,
     site_report_document_link: str = None,
-    ip_id: int = None,
 ):
-    """Finish a job and unassign its IP. Actor is the supervisor, or the IP on the job."""
+    """Finish a job and unassign its IP. Only the supervisor closes a job."""
     try:
         db_job = validate_job_completion(
             db,
@@ -1312,17 +1294,14 @@ def finish_job(
             ncr_document_link=ncr_document_link,
             project_report_document_link=project_report_document_link,
             site_report_document_link=site_report_document_link,
-            ip_id=ip_id,
         )
 
         if db_job.assigned_ip_id:
-            # An IP closing their own job is already scoped by get_ip_job_by_id, so the
-            # admin-to-IP allow-list check does not apply to them.
             unassign_ip(
                 db,
                 db_job.assigned_ip_id,
                 admin_id,
-                is_superadmin or ip_id is not None,
+                is_superadmin,
                 commit=False,
                 excluding_job_id=job_id,
             )
@@ -1359,8 +1338,8 @@ def finish_job(
                 status="completed",
                 created_at=datetime.utcnow(),
                 notes=note,
-                actor_type="ip" if ip_id is not None else "admin",
-                actor_id=ip_id if ip_id is not None else admin_id,
+                actor_type="admin",
+                actor_id=admin_id,
             )
         )
         db.commit()

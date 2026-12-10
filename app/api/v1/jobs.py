@@ -6,12 +6,10 @@ from fastapi.responses import FileResponse
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field, ValidationError
-from app.config import settings
 from app.database import get_db
 from app.model.ip import ip
 from app.model.job import ChecklistItem, JobChecklist, JobChecklistItemStatus
 from app.schemas.job import (
-    JobFinish,
     JobResponse,
     JobStart,
 )
@@ -39,7 +37,6 @@ from app.crud.checklist import (
 from app.services.checklist_export_service import checklist_export_pdf
 from app.services.checklist_template_service import checklist_pdf_template
 from app.crud.job import (
-    finish_job,
     get_ip_job_by_id,
     start_job,
     get_job_checklist_items_with_status,
@@ -60,7 +57,6 @@ from app.services.installation_report_service import (
 )
 from app.utils.attendance_policy import attendance_business_date
 from app.utils.error_text import sanitize_validation_errors
-from app.utils.job_documents import closure_documents, site_report_slot
 from datetime import date, datetime
 
 def _get_invoice_request(db: Session, job_id: int):
@@ -158,24 +154,17 @@ def start_assigned_job(
 # ============ Finish (same rights as the job's supervisor) ============
 
 
+# Kept so older app versions get a plain answer instead of a 404.
+_SUPERVISOR_CLOSES = "Your supervisor closes this job and adds its documents. Tell them when the work is done."
+
+
 @router.post("/{job_id}/finish", response_model=JobResponse)
 def finish_assigned_job(
     job_id: Annotated[int, Path(gt=0)],
-    job_finish: JobFinish = JobFinish(),
     current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
 ):
-    """Finish a job this IP is on."""
-    return finish_job(
-        db,
-        job_id,
-        ip_id=current_user.id,
-        notes=job_finish.notes,
-        handover_document_link=job_finish.handover_document_link,
-        ncr_document_link=job_finish.ncr_document_link,
-        project_report_document_link=job_finish.project_report_document_link,
-        site_report_document_link=job_finish.site_report_document_link,
-    )
+    """Installers no longer close jobs; the supervisor does, from the dashboard."""
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_SUPERVISOR_CLOSES)
 
 
 @router.post("/{job_id}/notes", response_model=dict)
@@ -296,70 +285,15 @@ async def upload_progress_update(
 
 
 @router.post("/{job_id}/completion-documents/{document_type}", response_model=dict)
-async def upload_completion_document(
+def upload_completion_document(
     job_id: Annotated[int, Path(gt=0)],
     document_type: str,
-    file: Annotated[UploadFile, File()],
     current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
 ):
-    """Upload or replace completion evidence for a job assigned to this IP."""
-    job = get_ip_job_by_id(db, job_id, current_user.id, mutating=True)
-    if document_type not in closure_documents(job.type):
-        raise HTTPException(
-            status_code=422,
-            detail="This document is not required for this job type",
-        )
-    upload = await read_validated_upload(
-        file,
-        allowed_extensions=(
-            [*settings.allowed_extensions_list, ".xlsx"]
-            if document_type == "project_report"
-            else None
-        ),
-    )
-    file_url = await async_upload_file_to_s3(
-        file_content=upload.content,
-        filename=upload.filename,
-        content_type=upload.content_type,
-    )
-    document = (
-        db.query(MediaDocument)
-        .filter(
-            MediaDocument.owner_type == "job_completion",
-            MediaDocument.owner_id == job_id,
-            MediaDocument.status == document_type,
-        )
-        .order_by(MediaDocument.uploaded_at.desc())
-        .first()
-    )
-    if document:
-        document.doc_link = file_url
-        document.uploaded_at = datetime.utcnow()
-    else:
-        db.add(
-            MediaDocument(
-                owner_type="job_completion",
-                owner_id=job_id,
-                status=document_type,
-                doc_link=file_url,
-            )
-        )
-    column = (
-        "site_report_document_link"
-        if document_type == site_report_slot(job.type)
-        else f"{document_type}_document_link"
-    )
-    setattr(job, column, file_url)
-    db.commit()
-    return {
-        "message": "Completion document uploaded",
-        "document_type": document_type,
-        "document_link": file_url,
-    }
+    """Closure documents are the supervisor's to add when they close the job."""
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_SUPERVISOR_CLOSES)
 
 
-# Get job checklists (Metadata only)
 @router.get("/{job_id}/checklists", response_model=dict)
 def get_job_checklists(
     job_id: Annotated[int, Path(gt=0)],

@@ -1,13 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert,
   RefreshControl,
   ScrollView,
   View,
-  Linking,
 } from "react-native";
 import * as Haptics from "expo-haptics";
-import * as DocumentPicker from "expo-document-picker";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
@@ -22,11 +19,6 @@ import { useDashboardStore } from "../../store/dashboardStore";
 import { useToast } from "../../hooks/useToast";
 import { useTheme } from "../../hooks/useTheme";
 import { JOB_STATUS_LABELS, ROUTES } from "../../util/constants";
-import {
-  DOCUMENT_LABELS,
-  closureDocuments,
-  completionDocumentLink,
-} from "../../util/jobDocuments";
 import Ionicons from "@react-native-vector-icons/ionicons";
 import { Card, Notice, StatusBadge } from '../../components/common/Primitives';
 import { getApiErrorMessage } from '../../api/apiErrors';
@@ -78,8 +70,6 @@ const JobDetailScreen = ({ navigation, route }) => {
   const [jobError, setJobError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [finishing, setFinishing] = useState(false);
-  const [uploadingDocument, setUploadingDocument] = useState(null);
   const [paperwork, setPaperwork] = useState(null);
   const [paperworkError, setPaperworkError] = useState("");
   const [todayEntry, setTodayEntry] = useState(null);
@@ -87,10 +77,6 @@ const JobDetailScreen = ({ navigation, route }) => {
   const hasValidJobId = Number.isInteger(id) && id > 0;
   const checklists = Array.isArray(job?.checklists) ? job.checklists : [];
   const startReady = !job?._partialError && checklists.length > 0;
-  const requiredCompletionDocuments = closureDocuments(job?.type);
-  const allCompletionDocumentsAttached = requiredCompletionDocuments.every((slot) =>
-    completionDocumentLink(job, slot),
-  );
 
   const fetchJobDetails = useCallback(async (force = false) => {
     if (!hasValidJobId) {
@@ -194,51 +180,6 @@ const JobDetailScreen = ({ navigation, route }) => {
     return () => { cancelled = true; };
   }, [isGrnJob, hasValidJobId, id]);
 
-  const handleFinishJob = async () => {
-    setFinishing(true);
-    try {
-      await dashboardApi.finishJob(id);
-      toast.success("Job handed over");
-      const jobData = await fetchJobDetails(true);
-      if (jobData) cacheJobDetail(id, jobData);
-    } catch (error) {
-      // The backend names the missing closure document, so surface it verbatim.
-      toast.error(getApiErrorMessage(error));
-    } finally {
-      if (isMountedRef.current) setFinishing(false);
-    }
-  };
-
-  const handleCompletionDocumentUpload = async (slot) => {
-    try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          "application/pdf",
-          "image/jpeg",
-          "image/png",
-          "application/msword",
-          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          ...(slot === "project_report"
-            ? ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
-            : []),
-        ],
-        copyToCacheDirectory: true,
-        multiple: false,
-      });
-      if (result.canceled) return;
-      setUploadingDocument(slot);
-      await dashboardApi.uploadCompletionDocument(id, slot, result.assets?.[0]);
-      const jobData = await fetchJobDetails(true);
-      if (jobData) cacheJobDetail(id, jobData);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      toast.success(`${DOCUMENT_LABELS[slot]} attached`);
-    } catch (error) {
-      toast.error(getApiErrorMessage(error));
-    } finally {
-      if (isMountedRef.current) setUploadingDocument(null);
-    }
-  };
-
   if (loading) {
     return <Loader fullScreen text="Loading job…" />;
   }
@@ -271,15 +212,6 @@ const JobDetailScreen = ({ navigation, route }) => {
       screen: ROUTES.SITE_GRN,
       params: { jobId: job.id, salesOrder: job.sales_order },
     });
-  const confirmFinish = () =>
-    Alert.alert(
-      "Hand over this job?",
-      "Only do this when all work is done and the customer has checked it. This closes the job.",
-      [
-        { text: "No, go back", style: "cancel" },
-        { text: "Yes, hand over", onPress: handleFinishJob },
-      ],
-    );
   // Same intent shape as the Today card; popTo because navigate would push a second MainTabs.
   const openAttendance = () =>
     navigation.popTo(ROUTES.MAIN_TABS, {
@@ -384,7 +316,7 @@ const JobDetailScreen = ({ navigation, route }) => {
           <Card className="mt-4 gap-3">
             <Text className="text-lg font-extrabold text-foreground">Today</Text>
             <Button size="lg" onPress={openAttendance}>
-              <Text>{todayEntry.status === "check_in_open" ? "Check in" : "Send report and check out"}</Text>
+              <Text>{todayEntry.status === "check_in_open" ? "Check in" : "Check out"}</Text>
             </Button>
           </Card>
         ) : null}
@@ -393,46 +325,11 @@ const JobDetailScreen = ({ navigation, route }) => {
           <Text className="mt-4 text-lg font-bold text-success" accessibilityRole="text">This job is done.</Text>
         ) : null}
 
+        {/* Closing a job, and its documents, is the supervisor's job. */}
         {canFinish && (
-          <Collapsible title="Hand over to customer" colors={colors}>
-            <Text className="text-base text-muted-foreground">
-              Only when all work is done and the customer has checked it. This closes the job.
-            </Text>
-            {requiredCompletionDocuments.map((slot) => {
-              const link = completionDocumentLink(job, slot);
-              const uploading = uploadingDocument === slot;
-              return (
-                <View key={slot} className="gap-2 rounded-xl border border-border p-3">
-                  <Text className="text-base font-semibold text-foreground">{DOCUMENT_LABELS[slot]}</Text>
-                  <Text className={`text-base ${link ? "text-success" : "text-warning"}`}>{link ? "Added" : "Not added yet"}</Text>
-                  <Button
-                    variant="outline"
-                    size="lg"
-                    onPress={() => handleCompletionDocumentUpload(slot)}
-                    disabled={uploading}
-                    loading={uploading}
-                    accessibilityLabel={`${link ? "Replace" : "Add"} ${DOCUMENT_LABELS[slot]}`}
-                  >
-                    <Text>{uploading ? "Uploading…" : link ? "Replace file" : "Add file"}</Text>
-                  </Button>
-                  {link ? (
-                    <Button variant="ghost" size="lg" onPress={() => Linking.openURL(link)} accessibilityRole="link">
-                      <Text className="text-primary">See file</Text>
-                    </Button>
-                  ) : null}
-                </View>
-              );
-            })}
-            {!allCompletionDocumentsAttached ? <Text className="text-base text-muted-foreground">Add the documents above first.</Text> : null}
-            <Button
-              size="lg"
-              onPress={confirmFinish}
-              disabled={finishing || !allCompletionDocumentsAttached}
-              loading={finishing}
-            >
-              <Text>{finishing ? "Handing over…" : "Hand over to customer"}</Text>
-            </Button>
-          </Collapsible>
+          <Card className="mt-4">
+            <Text className="text-base text-muted-foreground">When all the work is done, tell your supervisor. They add the documents and close the job.</Text>
+          </Card>
         )}
 
         <Collapsible title="More details" colors={colors}>

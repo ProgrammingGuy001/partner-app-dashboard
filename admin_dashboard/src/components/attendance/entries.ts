@@ -46,6 +46,7 @@ export function fromIp(r: DailyAttendance): Entry {
     mapUrl: mapUrl(r),
     fence: fenceText(r),
     photo: r.photo_url,
+    notes: r.notes,
     reportUrl: r.report_document_url,
     reportNote: r.report_status ? REPORT_NOTE[r.report_status] : null,
   };
