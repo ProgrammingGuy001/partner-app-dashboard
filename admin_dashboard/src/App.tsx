@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Toaster } from "@/components/ui/sonner"
+import { AppStatus } from "@/components/AppStatus"
 import { authAPI } from "@/api/services"
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/app-sidebar"
@@ -150,6 +151,7 @@ function App() {
         </Suspense>
       </Router>
 
+      <AppStatus />
       <Toaster
         position="top-right"
         toastOptions={{

@@ -13,6 +13,14 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   overflow-x: hidden;
+  /* Installed-app feel: no grey tap flash, no whole-page rubber band, no double-tap zoom delay. */
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  touch-action: manipulation;
+}
+
+button {
+  user-select: none;
 }
 
 #root {
