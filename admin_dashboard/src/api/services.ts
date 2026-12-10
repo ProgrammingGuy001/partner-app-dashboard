@@ -976,6 +976,7 @@ export interface DailyAttendance {
   manual_location: string | null;
   photo_url: string | null;
   notes?: string | null;
+  marked_by_admin_id?: number | null;
   report_document_url: string | null;
   report_status: 'submitted' | 'submitted_late' | 'auto_closed' | null;
   checkout_source: 'manual' | 'auto' | null;
@@ -1021,6 +1022,15 @@ export interface AdminAttendanceCompletion extends AttendanceCompletion {
 }
 
 export const attendanceAPI = {
+  // Superadmin only: today's attendance at a site, for an installer or a supervisor.
+  markFor: (data: {
+    job_id: number;
+    ip_user_id?: number;
+    admin_id?: number;
+    attendance_type: 'check_in' | 'check_out';
+    notes: string;
+  }): Promise<{ message: string }> =>
+    axiosInstance.post('/admin/attendance/mark-for', data).then(res => handleResponse(res)),
   getAll: (params?: {
     job_id?: number;
     phone?: string;
@@ -1065,6 +1075,7 @@ export interface AdminAttendanceRecord {
   notes: string | null;
   manual_location: string | null;
   photo_url: string | null;
+  marked_by_admin_id?: number | null;
 }
 
 export interface AdminAttendanceListResponse {

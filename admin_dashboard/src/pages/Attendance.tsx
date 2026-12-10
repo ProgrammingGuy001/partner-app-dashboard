@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { CalendarCheck, ChevronLeft, ChevronRight, Download, Phone } from 'lucide-react';
+import { CalendarCheck, ChevronLeft, ChevronRight, Download, Phone, UserCheck } from 'lucide-react';
 import {
   adminAttendanceAPI,
   attendanceAPI,
@@ -16,6 +16,7 @@ import { StatusBadge, type Status } from '@/components/StatusBadge';
 import { AttendanceDetails } from '@/components/attendance/AttendanceDetails';
 import { fromAdmin, fromIp, timeOf, type Entry } from '@/components/attendance/entries';
 import MarkAttendanceDialog from '@/components/attendance/MarkAttendanceDialog';
+import MarkForSomeoneDialog from '@/components/attendance/MarkForSomeoneDialog';
 import { RequestSundayDialog, SundayRequestRow } from '@/components/attendance/SundayRequests';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -174,6 +175,7 @@ export default function Attendance() {
   );
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [markOpen, setMarkOpen] = useState(false);
+  const [markForOpen, setMarkForOpen] = useState(false);
   const [sundayOpen, setSundayOpen] = useState(false);
   const [exportFrom, setExportFrom] = useState(() => monthStart(todayIst()));
   const [exportTo, setExportTo] = useState(todayIst);
@@ -290,9 +292,15 @@ export default function Attendance() {
                 {markedToday ? 'Mark again' : 'Mark my attendance'}
               </Button>
             ) : null}
+            {user?.is_superadmin ? (
+              <Button onClick={() => setMarkForOpen(true)}>
+                <UserCheck className="size-4" />Mark for someone
+              </Button>
+            ) : null}
           </>
         )}
       />
+      {user?.is_superadmin ? <MarkForSomeoneDialog open={markForOpen} onClose={() => setMarkForOpen(false)} /> : null}
 
       <Card>
         <CardHeader>

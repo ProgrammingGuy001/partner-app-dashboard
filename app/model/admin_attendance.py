@@ -29,3 +29,5 @@ class AdminAttendance(Base):
     within_geofence: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     photo_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # Set when a superadmin marked this for the person (no photo, placed at the site pin).
+    marked_by_admin_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin.id"), nullable=True)

@@ -4,7 +4,9 @@ from datetime import datetime, date, time, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Path, Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
+from app.crud.job import start_job
+from app.utils.roster_day import day_entries
 from app.database import get_db
 from app.crud.checklist import checklist_items_pending
 from app.crud.ip import verify_ip_user, get_ip_by_phone
@@ -637,6 +639,7 @@ def get_all_attendance(
                 "manual_location": r.manual_location,
                 "photo_url": r.photo_url,
                 "notes": r.notes,
+                "marked_by_admin_id": r.marked_by_admin_id,
                 "report_document_url": r.report_document_url,
                 "checkout_source": r.checkout_source,
                 "report_status": _report_status(r),
@@ -735,6 +738,7 @@ def _serialize_admin_attendance(record, admin_email: str, job_names: dict) -> di
         "notes": record.notes,
         "manual_location": record.manual_location,
         "photo_url": record.photo_url,
+        "marked_by_admin_id": record.marked_by_admin_id,
     }
 
 
@@ -862,6 +866,111 @@ async def mark_admin_attendance(
             if sunday_request is not None and sunday_request.status == "pending"
             else {}
         ),
+    }
+
+
+class MarkForSomeoneRequest(BaseModel):
+    job_id: int = Field(gt=0)
+    # Exactly one of these: an installer, or a supervisor.
+    ip_user_id: Optional[int] = Field(default=None, gt=0)
+    admin_id: Optional[int] = Field(default=None, gt=0)
+    attendance_type: Literal["check_in", "check_out"] = "check_in"
+    # Why it was marked for them; kept on the record.
+    notes: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/attendance/mark-for", response_model=dict)
+def mark_attendance_for_someone(
+    body: MarkForSomeoneRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A superadmin marks today's attendance at a site for an installer or supervisor."""
+    if not getattr(current_user, "is_superadmin", False):
+        raise HTTPException(status_code=403, detail="Only a superadmin can mark attendance for someone else.")
+    if (body.ip_user_id is None) == (body.admin_id is None):
+        raise HTTPException(status_code=422, detail="Choose one installer or one supervisor.")
+    notes = body.notes.strip()
+    if not notes:
+        raise HTTPException(status_code=422, detail="Say why you are marking it for them.")
+    job = db.get(Job, body.job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="We could not find that site.")
+    business_date = attendance_business_date()
+
+    if body.admin_id is not None:
+        if body.attendance_type != "check_in":
+            raise HTTPException(status_code=422, detail="Supervisors are marked present; they do not check out.")
+        admin = db.get(User, body.admin_id)
+        if admin is None or not admin.is_active or admin.is_superadmin:
+            raise HTTPException(status_code=404, detail="We could not find that supervisor.")
+        record = AdminAttendance(
+            admin_id=admin.id,
+            latitude=job.latitude,
+            longitude=job.longitude,
+            matched_job_id=job.id,
+            notes=notes,
+            marked_by_admin_id=current_user.id,
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+        return {
+            "message": "Marked present",
+            "record": _serialize_admin_attendance(record, admin.email, _admin_attendance_job_names(db, [record])),
+        }
+
+    ip_user = db.get(ip, body.ip_user_id)
+    if ip_user is None:
+        raise HTTPException(status_code=404, detail="We could not find that installer.")
+    if job.latitude is None or job.longitude is None:
+        raise HTTPException(status_code=400, detail="This site has no map pin. Add the pin to the job first.")
+    if not ip_user.phone_number:
+        raise HTTPException(status_code=400, detail="This installer has no phone number on file.")
+
+    # Same key as the installer's own check-in: the first roster slot today, else the job.
+    span = day_entries(db, ip_user_id=ip_user.id, job_id=job.id, work_date=business_date)
+    roster_entry_id = span[0].id if span else None
+    today = db.query(DailyAttendance.attendance_type).filter(
+        DailyAttendance.ip_user_id == ip_user.id,
+        DailyAttendance.job_id == job.id,
+        DailyAttendance.attendance_date == business_date,
+    )
+    today = today.filter(
+        DailyAttendance.roster_entry_id == roster_entry_id
+    ) if roster_entry_id else today.filter(DailyAttendance.roster_entry_id.is_(None))
+    done = {row.attendance_type for row in today.all()}
+    if body.attendance_type in done:
+        what = "checked in" if body.attendance_type == "check_in" else "checked out"
+        raise HTTPException(status_code=409, detail=f"They have already {what} at this site today.")
+    if body.attendance_type == "check_out" and "check_in" not in done:
+        raise HTTPException(status_code=409, detail="They have not checked in here today. Mark the check-in first.")
+
+    record = DailyAttendance(
+        job_id=job.id,
+        roster_entry_id=roster_entry_id,
+        ip_user_id=ip_user.id,
+        attendance_date=business_date,
+        phone=ip_user.phone_number,
+        attendance_type=body.attendance_type,
+        latitude=job.latitude,
+        longitude=job.longitude,
+        notes=notes,
+        checkout_source="manual" if body.attendance_type == "check_out" else None,
+        marked_by_admin_id=current_user.id,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    if body.attendance_type == "check_in" and job.status in {"created", "paused"}:
+        try:
+            start_job(db, job.id, admin_id=current_user.id, is_superadmin=True)
+        except HTTPException:
+            # The check-in stands; the job can still be started from its page.
+            pass
+    return {
+        "message": "Check-in marked" if body.attendance_type == "check_in" else "Check-out marked",
+        "id": record.id,
     }
 
 

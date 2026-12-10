@@ -50,6 +50,8 @@ class DailyAttendance(Base):
     photo_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     # What the installer wrote at check-in or check-out (optional).
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Set when a superadmin marked this for the person (no photo, placed at the site pin).
+    marked_by_admin_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin.id"), nullable=True)
     report_document_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     report_data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True) # !is this needed? we don't use it anywhere, and the report document is already stored in S3
     # 'auto' marks a check-out the midnight sweep created because the IP never closed their day.
