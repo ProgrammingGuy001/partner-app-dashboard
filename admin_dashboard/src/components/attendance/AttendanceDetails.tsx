@@ -77,11 +77,6 @@ export function AttendanceDetails({ who, dayLabel, entries, canDelete, onClose }
           {entries.map((e) => (
             <div key={`${e.subject}-${e.id}`} className="space-y-2 py-3 first:pt-0">
               <p className="font-medium">{e.title} at {timeOf(e.at)}</p>
-              {e.job ? <p className="text-sm text-muted-foreground">{e.job}</p> : null}
-              <p className="text-sm">
-                {e.place ? `${e.place}. ` : ''}{e.fence}.{' '}
-                {e.mapUrl ? <a className="font-medium text-primary underline underline-offset-4" href={e.mapUrl} target="_blank" rel="noreferrer">Open in Maps</a> : null}
-              </p>
               {e.notes ? <p className="text-sm text-muted-foreground">Note: {e.notes}</p> : null}
               {e.reportNote ? <p className="text-sm text-warning">{e.reportNote}</p> : null}
               <div className="flex flex-wrap items-center gap-3">
