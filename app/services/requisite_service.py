@@ -7,6 +7,7 @@ from typing import List
 from uuid import uuid4
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.model.site_requisite import SiteRequisite
@@ -103,6 +104,32 @@ class RequisiteService:
         """Submit site requisite with all bucket items."""
         from app.services.odoo_service import OdooService
 
+        # The client key doubles as odoo_sync_key (unique, also sent to Odoo), so no new column.
+        sync_key = (
+            f"site-requisite-{data.client_request_id.hex}"
+            if data.client_request_id
+            else f"site-requisite-{uuid4().hex}"
+        )
+
+        def _existing():
+            found = (
+                db.query(SODetail)
+                .options(selectinload(SODetail.site_requisites))
+                .filter(SODetail.odoo_sync_key == sync_key)
+                .first()
+            )
+            if found is None:
+                return None
+            if found.ip_user_id != user_id:
+                raise HTTPException(status_code=409, detail="This request id was already used.")
+            # Same key reaches Odoo, so finishing an unsynced first attempt cannot duplicate.
+            if found.odoo_sync_status == "synced" and found.odoo_repair_order_id:
+                return found
+            return RequisiteService._sync_to_odoo(db, found)
+
+        if data.client_request_id and (found := _existing()):
+            return found
+
         odoo = OdooService.get_sales_order_details(data.sales_order)
 
         addr_parts = [
@@ -130,7 +157,7 @@ class RequisiteService:
             repair_reference=data.repair_reference,
             expected_delivery=data.expected_delivery,
             do_number=data.do_number,
-            odoo_sync_key=f"site-requisite-{uuid4().hex}",
+            odoo_sync_key=sync_key,
         )
         db.add(so_detail)
         db.flush()
@@ -146,7 +173,13 @@ class RequisiteService:
                     component_status=item.component_status,
                 )
             )
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if data.client_request_id and (found := _existing()):
+                return found
+            raise
         so_detail = (
             db.query(SODetail)
             .options(selectinload(SODetail.site_requisites))

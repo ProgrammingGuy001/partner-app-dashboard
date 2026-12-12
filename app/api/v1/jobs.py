@@ -21,13 +21,6 @@ from app.schemas.job_status_log import JobStatusLogResponse, JobStatusLogCreate
 from app.api.deps import get_fully_verified_user
 from app.services.s3_service import async_upload_file_to_s3
 from app.services.upload_service import read_validated_upload
-from app.services.billing_service import BillingService
-from app.services.invoice_request_service import (
-    create_invoice_request as create_invoice_request_record,
-    get_invoice_requests,
-    get_latest_invoice_request,
-    serialize_invoice_request,
-)
 from app.crud.checklist import (
     get_assigned_job_checklist,
     get_job_checklist_item_status,
@@ -58,19 +51,6 @@ from app.services.installation_report_service import (
 from app.utils.attendance_policy import attendance_business_date
 from app.utils.error_text import sanitize_validation_errors
 from datetime import date, datetime
-
-def _get_invoice_request(db: Session, job_id: int):
-    return get_latest_invoice_request(db, job_id)
-
-
-def _serialize_invoice_request(req) -> dict | None:
-    return serialize_invoice_request(req)
-
-
-class CreateInvoiceRequestRequest(BaseModel):
-    completion_percentage: int | None = Field(default=None, ge=0, le=100)
-    notes: str | None = Field(default=None, max_length=1000)
-
 
 class ChecklistDocumentUpdate(BaseModel):
     document_link: str = Field(..., min_length=1, max_length=2048)
@@ -607,112 +587,3 @@ def update_checklist_item_status(
         "message": "Checklist item status updated successfully",
         "status": JobChecklistItemStatusResponse.model_validate(updated_status)
     }
-
-
-@router.get("/{job_id}/billing", response_model=dict)
-def get_billing(
-    job_id: Annotated[int, Path(gt=0)],
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Get billing / invoice-request status for a job (external IPs only)."""
-    get_ip_job_by_id(db, job_id, current_user.id, allow_roster=False)
-    if current_user.is_internal:
-        raise HTTPException(status_code=403, detail="Billing is only available for external IPs")
-    invoice_req = _get_invoice_request(db, job_id)
-    return {
-        "job_id": job_id,
-        "invoice_request": _serialize_invoice_request(invoice_req),
-        "invoice_requests": [
-            _serialize_invoice_request(req)
-            for req in get_invoice_requests(db, job_id)
-        ],
-    }
-
-
-@router.post("/{job_id}/invoice-request", response_model=dict)
-def create_invoice_request(
-    job_id: Annotated[int, Path(gt=0)],
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Create an invoice request (external IPs only). Blocks if one is already pending."""
-    get_ip_job_by_id(db, job_id, current_user.id, allow_roster=False)
-    if current_user.is_internal:
-        raise HTTPException(status_code=403, detail="Billing is only available for external IPs")
-    req = create_invoice_request_record(db, job_id=job_id, requested_by_ip_id=current_user.id)
-    return {
-        "message": "Invoice request submitted successfully",
-        "invoice_request": _serialize_invoice_request(req),
-    }
-
-
-@router.post("/{job_id}/invoice-requests", response_model=dict)
-def create_additional_invoice_request(
-    job_id: Annotated[int, Path(gt=0)],
-    body: CreateInvoiceRequestRequest,
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Create another invoice request for completion-based or phase-based billing."""
-    get_ip_job_by_id(db, job_id, current_user.id, allow_roster=False)
-    if current_user.is_internal:
-        raise HTTPException(status_code=403, detail="Billing is only available for external IPs")
-
-    req = create_invoice_request_record(
-        db,
-        job_id=job_id,
-        requested_by_ip_id=current_user.id,
-        completion_percentage=body.completion_percentage,
-        notes=body.notes,
-    )
-    return {
-        "message": "Additional invoice request submitted successfully",
-        "invoice_request": _serialize_invoice_request(req),
-    }
-
-
-@router.get("/{job_id}/invoice-request/download")
-def download_invoice_bill(
-    job_id: Annotated[int, Path(gt=0)],
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    """Download approved invoice bill using the project billing template."""
-    xlsx_bytes = BillingService.generate_invoice_xlsx(
-        db,
-        job_id,
-        ip_user_id=current_user.id,
-    )
-    filename = f"billing_invoice_{job_id}.xlsx"
-    return Response(
-        content=xlsx_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Content-Encoding": "identity",
-        },
-    )
-
-
-@router.get("/{job_id}/invoice-requests/{invoice_request_id}/download")
-def download_invoice_request_bill(
-    job_id: Annotated[int, Path(gt=0)],
-    invoice_request_id: Annotated[int, Path(gt=0)],
-    current_user: ip = Depends(get_fully_verified_user),
-    db: Session = Depends(get_db),
-):
-    xlsx_bytes = BillingService.generate_invoice_xlsx(
-        db,
-        job_id,
-        ip_user_id=current_user.id,
-        invoice_request_id=invoice_request_id,
-    )
-    return Response(
-        content=xlsx_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f'attachment; filename="billing_invoice_{invoice_request_id}.xlsx"',
-            "Content-Encoding": "identity",
-        },
-    )

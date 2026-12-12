@@ -31,6 +31,12 @@ def _require_superadmin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+def _not_own(user: User, requester_id: int | None) -> None:
+    """City ops cannot sign off their own request; superadmins and devs may."""
+    if not is_global(user) and requester_id == user.id:
+        raise HTTPException(status_code=403, detail="Another manager must approve this.")
+
+
 def _serialize(
     request: PurchaseOrderRequest,
     odoo_status: dict | None = None,
@@ -180,6 +186,7 @@ def approve_purchase_order_request(
     )
     if not request:
         raise HTTPException(status_code=404, detail="Purchase order request not found")
+    _not_own(current_user, request.requested_by_id)
     require_supervisor(db, current_user, request.requested_by_id)
     if request.status == "approved":
         return _serialize(request)
@@ -244,6 +251,7 @@ def reject_vendor_bill_request(
     current_user: User = Depends(_require_superadmin),
 ):
     request = _locked_request(db, request_id)
+    _not_own(current_user, request.bill_requested_by_id)
     require_supervisor(db, current_user, request.requested_by_id)
     if request.bill_status != "pending":
         raise HTTPException(status_code=409, detail="Only a waiting bill request can be rejected")
@@ -309,6 +317,7 @@ def approve_vendor_bill_request(
     )
     if not request:
         raise HTTPException(status_code=404, detail="Purchase order request not found")
+    _not_own(current_user, request.bill_requested_by_id)
     require_supervisor(db, current_user, request.requested_by_id)
     if request.bill_status == "approved":
         status = OdooService.get_purchase_order_billing_status(request.odoo_purchase_order_id)

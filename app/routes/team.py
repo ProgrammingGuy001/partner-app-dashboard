@@ -46,12 +46,13 @@ class TeamMember(BaseModel):
     phone_number: str | None = None
     role: Role
     is_active: bool
+    sso_linked: bool = False
 
 
 def _serialize(user: User) -> TeamMember:
     return TeamMember(
         id=user.id, name=user.name, email=user.email, phone_number=user.phone_number,
-        role=_role(user), is_active=bool(user.is_active),
+        role=_role(user), is_active=bool(user.is_active), sso_linked=bool(user.sso_sub),
     )
 
 

@@ -54,3 +54,44 @@ scheduler.add_job(
     name='Extend roster for jobs without a delivery date',
     replace_existing=True
 )
+
+
+def run_sheets_sync() -> None:
+    from app.model.admin_sheet import AdminSheet
+    from app.model.user import User
+    from app.routes.sheets import end_sync, try_begin_sync
+    from app.services.sheets.client import GspreadClient, sheets_enabled
+    from app.services.sheets.sync import retire_admin_sheet, sync_admin_sheet
+
+    if not sheets_enabled():
+        return
+    try:
+        with SessionLocal() as db:
+            user_ids = [r[0] for r in db.query(AdminSheet.user_id).all()]
+        client = GspreadClient()
+    except Exception:
+        logger.exception("Sheets sync setup failed")
+        return
+    for uid in user_ids:
+        if not try_begin_sync(uid):
+            continue  # a manual sync is running for this admin
+        try:
+            with SessionLocal() as db:
+                user = db.get(User, uid)
+                if user is not None and user.is_active:
+                    sync_admin_sheet(db, user, client)
+                else:
+                    retire_admin_sheet(db, uid, client)
+        except Exception:
+            logger.exception("Sheets sync failed for admin %s", uid)
+        finally:
+            end_sync(uid)
+
+
+scheduler.add_job(
+    run_sheets_sync,
+    CronTrigger(minute='*/5', timezone=ATTENDANCE_TIMEZONE),
+    id='sheets_sync',
+    name='Sync admin Google Sheets (Jobs and Roster)',
+    replace_existing=True
+)

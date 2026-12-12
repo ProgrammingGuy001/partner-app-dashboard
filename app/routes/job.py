@@ -44,6 +44,8 @@ from app.schemas.checklist import (
 from app.crud.job import (
     get_job_by_id,
     has_supervisor_roster,
+    reopen_job,
+    require_open,
     get_all_jobs,
     create_job,
     update_job,
@@ -65,14 +67,6 @@ from app.utils.job_documents import (
 )
 from app.services.s3_service import async_upload_file_to_s3, upload_file_to_s3
 from app.services.upload_service import read_validated_upload
-from app.services.billing_service import BillingService
-from app.services.invoice_request_service import (
-    create_invoice_request as create_invoice_request_record,
-    get_invoice_requests,
-    get_latest_invoice_request,
-    get_pending_invoice_request,
-    serialize_invoice_request,
-)
 from app.services.document_automation_service import (
     generate_monthly_document,
     generate_ncr_document,
@@ -99,6 +93,7 @@ def _attach_generated_completion_document(
     db: Session,
     current_user: models.User,
 ):
+    require_open(job)
     try:
         file_url = upload_file_to_s3(
             file_content=document.content,
@@ -335,9 +330,14 @@ def list_pending_approval_jobs(
     return db.scalars(stmt).unique().all()
 
 
+class ApproveCreationBody(BaseModel):
+    admin_assigned: Optional[int] = Field(default=None, gt=0)
+
+
 @router.post("/{job_id}/approve-creation", response_model=JobResponse)
 def approve_job_creation_route(
     job_id: Annotated[int, Path(gt=0)],
+    payload: Optional[ApproveCreationBody] = None,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
@@ -347,7 +347,12 @@ def approve_job_creation_route(
             status_code=403, detail="Only superadmins can approve job creation"
         )
     get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    return approve_job_creation(db, job_id, admin_id=current_user.id)
+    supervisor_id = payload.admin_assigned if payload else None
+    if supervisor_id is not None:
+        require_supervisor(db, current_user, supervisor_id)
+    return approve_job_creation(
+        db, job_id, admin_id=current_user.id, supervisor_id=supervisor_id
+    )
 
 
 @router.post("/documents/monthly")
@@ -502,7 +507,12 @@ def update_existing_job(
         require_supervisor(db, current_user, job_update.admin_assigned)
     is_superadmin = is_manager(current_user)
     return update_job(
-        db, job_id, job_update, admin_id=current_user.id, is_superadmin=is_superadmin
+        db,
+        job_id,
+        job_update,
+        admin_id=current_user.id,
+        is_superadmin=is_superadmin,
+        skip_roster_conflicts=is_global(current_user),
     )
 
 
@@ -604,6 +614,23 @@ def finish_existing_job(
     )
 
 
+class JobReopen(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/{job_id}/reopen", response_model=JobResponse)
+def reopen_existing_job(
+    job_id: Annotated[int, Path(gt=0)],
+    body: JobReopen,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Superadmin only: put a closed job back in progress, with the reason on its log."""
+    if not is_global(current_user):
+        raise HTTPException(status_code=403, detail="Only a superadmin can reopen a job.")
+    return reopen_job(db, job_id, body.reason.strip(), current_user.id)
+
+
 @router.get("/{job_id}/history", response_model=List[JobStatusLogResponse])
 def get_job_history(
     job_id: Annotated[int, Path(gt=0)],
@@ -628,284 +655,10 @@ def approve_checklist_item(
 ):
     """Admin endpoint to approve/reject checklist items and add admin comments"""
     # Verify job exists before updating checklist item
-    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
+    require_open(get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user)))
 
     # Admin can update is_approved and admin_comment
     return update_job_checklist_item_status(db, job_id, item_id, status_update)
-
-
-def _get_invoice_request(db: Session, job_id: int):
-    return get_latest_invoice_request(db, job_id)
-
-
-def _serialize_invoice_request(req) -> dict | None:
-    return serialize_invoice_request(req)
-
-
-def _bank_number_for(user, number: str | None) -> str | None:
-    """Managers see the full account number; everyone else sees the last 4 digits."""
-    if not number or is_manager(user):
-        return number
-    return "*" * max(len(number) - 4, 0) + number[-4:]
-
-
-def _require_invoice_manager(user) -> None:
-    if not is_manager(user):
-        raise HTTPException(
-            status_code=403,
-            detail="Only a manager can approve or reject invoice requests.",
-        )
-
-
-class CreateInvoiceRequestRequest(BaseModel):
-    completion_percentage: int | None = Field(default=None, ge=0, le=100)
-    notes: str | None = Field(default=None, max_length=1000)
-
-
-@router.get("/{job_id}/billing", response_model=dict)
-def get_job_billing(
-    job_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Get billing data for a job. Only available for external IP jobs."""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    if not job.assigned_ip or job.assigned_ip.is_internal:
-        raise HTTPException(
-            status_code=400, detail="Billing only available for external IP jobs"
-        )
-
-    ip_user = job.assigned_ip
-    financial = ip_user.financial
-    invoice_req = _get_invoice_request(db, job_id)
-
-    return {
-        "job_id": job.id,
-        "job_name": job.name,
-        "job_type": job.type,
-        "rate": str(job.rate) if job.rate else None,
-        "size": job.size,
-        "state": job.state,
-        "invoice_request": _serialize_invoice_request(invoice_req),
-        "invoice_requests": [
-            _serialize_invoice_request(req) for req in get_invoice_requests(db, job_id)
-        ],
-        "ip": {
-            "name": f"{ip_user.first_name or ''} {ip_user.last_name or ''}".strip(),
-            "phone": ip_user.phone_number,
-            "city": ip_user.city,
-            "pan_number": financial.pan_number if financial else None,
-            "account_number": _bank_number_for(current_user, financial.account_number if financial else None),
-            "ifsc_code": financial.ifsc_code if financial else None,
-            "account_holder_name": financial.account_holder_name if financial else None,
-        },
-    }
-
-
-@router.post("/{job_id}/invoice-request", response_model=dict)
-def create_invoice_request(
-    job_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Create an invoice request for a job. Only for external IP jobs."""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    if not job.assigned_ip or job.assigned_ip.is_internal:
-        raise HTTPException(
-            status_code=400, detail="Invoice requests only for external IP jobs"
-        )
-
-    req = create_invoice_request_record(
-        db,
-        job_id=job_id,
-        requested_by_id=current_user.id,
-    )
-
-    return {
-        "message": "Invoice request created successfully",
-        "invoice_request": _serialize_invoice_request(req),
-    }
-
-
-@router.post("/{job_id}/invoice-requests", response_model=dict)
-def create_additional_invoice_request(
-    job_id: Annotated[int, Path(gt=0)],
-    body: CreateInvoiceRequestRequest,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Create another invoice request for completion-based or phase-based billing."""
-    job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    if not job.assigned_ip or job.assigned_ip.is_internal:
-        raise HTTPException(
-            status_code=400, detail="Invoice requests only for external IP jobs"
-        )
-
-    req = create_invoice_request_record(
-        db,
-        job_id=job_id,
-        requested_by_id=current_user.id,
-        completion_percentage=body.completion_percentage,
-        notes=body.notes,
-    )
-
-    return {
-        "message": "Additional invoice request created successfully",
-        "invoice_request": _serialize_invoice_request(req),
-    }
-
-
-@router.put("/{job_id}/invoice-request/approve", response_model=dict)
-def approve_invoice_request(
-    job_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Approve the pending invoice request for a job."""
-    from datetime import datetime as dt
-
-    _require_invoice_manager(current_user)
-    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    req = get_pending_invoice_request(db, job_id)
-    if not req or req.status != "pending":
-        raise HTTPException(
-            status_code=404, detail="No pending invoice request found for this job"
-        )
-    if req.requested_by_id == current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail="You cannot approve an invoice request you created. Ask another manager.",
-        )
-
-    req.status = "approved"
-    req.approved_at = dt.utcnow()
-    req.approved_by_id = current_user.id
-    req.rejection_reason = None
-    db.commit()
-    db.refresh(req)
-
-    return {
-        "message": "Invoice request approved",
-        "invoice_request": _serialize_invoice_request(req),
-    }
-
-
-@router.put("/{job_id}/invoice-request/reject", response_model=dict)
-def reject_invoice_request(
-    job_id: Annotated[int, Path(gt=0)],
-    reason: str = Query("", max_length=1000),
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Reject the pending invoice request for a job."""
-    _require_invoice_manager(current_user)
-    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-
-    req = get_pending_invoice_request(db, job_id)
-    if not req or req.status != "pending":
-        raise HTTPException(
-            status_code=404, detail="No pending invoice request found for this job"
-        )
-
-    req.status = "rejected"
-    req.rejection_reason = reason or None
-    db.commit()
-    db.refresh(req)
-
-    return {
-        "message": "Invoice request rejected",
-        "invoice_request": _serialize_invoice_request(req),
-    }
-
-
-@router.get("/{job_id}/invoice-request/download")
-def download_invoice_bill(
-    job_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """Download approved invoice bill using the project billing template."""
-    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    xlsx_bytes = BillingService.generate_invoice_xlsx(
-        db,
-        job_id,
-        admin_id=current_user.id,
-        is_superadmin=is_manager(current_user),
-    )
-    filename = f"billing_invoice_{job_id}.xlsx"
-    return Response(
-        content=xlsx_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Content-Encoding": "identity",
-        },
-    )
-
-
-@router.get("/{job_id}/invoice-requests/{invoice_request_id}/download")
-def download_invoice_request_bill(
-    job_id: Annotated[int, Path(gt=0)],
-    invoice_request_id: Annotated[int, Path(gt=0)],
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    xlsx_bytes = BillingService.generate_invoice_xlsx(
-        db,
-        job_id,
-        admin_id=current_user.id,
-        is_superadmin=is_manager(current_user),
-        invoice_request_id=invoice_request_id,
-    )
-    return Response(
-        content=xlsx_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f'attachment; filename="billing_invoice_{invoice_request_id}.xlsx"',
-            "Content-Encoding": "identity",
-        },
-    )
-
-
-@router.get("/invoice-requests/pending", response_model=dict)
-def list_pending_invoice_requests(
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    """List all pending invoice requests visible to the current admin."""
-    from app.model.invoice_request import InvoiceRequest
-
-    if is_global(current_user):
-        reqs = db.query(InvoiceRequest).filter(InvoiceRequest.status == "pending").all()
-    else:
-        # Admins see pending requests for jobs they own
-        reqs = (
-            db.query(InvoiceRequest)
-            .join(models.Job, InvoiceRequest.job_id == models.Job.id)
-            .filter(
-                InvoiceRequest.status == "pending",
-                models.Job.admin_assigned.in_(supervisor_ids(db, current_user)),
-            )
-            .all()
-        )
-
-    items = []
-    for req in reqs:
-        job = db.get(models.Job, req.job_id)
-        items.append(
-            {
-                **_serialize_invoice_request(req),
-                "job_name": job.name if job else None,
-                "job_id": req.job_id,
-            }
-        )
-
-    return {"pending_count": len(items), "requests": items}
 
 
 @router.post("/upload-file", response_model=dict)
@@ -928,6 +681,8 @@ async def upload_job_file(
         if job_id
         else None
     )
+    if job:
+        require_open(job)
     upload = await read_validated_upload(
         file,
         allowed_extensions=(

@@ -61,6 +61,7 @@ def _serialize(user: User) -> dict:
         "is_dev": bool(user.is_dev),
         "is_city_ops": bool(user.is_city_ops),
         "created_at": user.created_at,
+        "sso_linked": bool(user.sso_sub),
     }
 
 
@@ -74,6 +75,7 @@ class DevUserResponse(BaseModel):
     is_dev: bool
     is_city_ops: bool
     created_at: datetime | None = None
+    sso_linked: bool = False
 
 
 class DevUserCreate(BaseModel):
@@ -181,6 +183,8 @@ def update_user(
 
     if changes.get("is_city_ops", target.is_city_ops) and (changes.get("is_superadmin", target.is_superadmin) or target.is_dev):
         raise HTTPException(status_code=422, detail="City Ops cannot also be Superadmin or Dev")
+    if target.sso_sub and any(k in changes and changes[k] != getattr(target, k) for k in ("is_superadmin", "is_city_ops")):
+        raise HTTPException(status_code=409, detail="Roles for this person are set in centralauth.")
     deactivating = changes.get("isActive") is False
     previous_email = target.email
 

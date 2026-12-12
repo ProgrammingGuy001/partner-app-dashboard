@@ -88,6 +88,14 @@ def revoke_refresh_tokens(db: Session, subject: str) -> None:
     db.commit()
 
 
+def revoke_refresh_token(db: Session, token: str) -> None:
+    """Revoke just this one refresh token (single-device logout)."""
+    db.query(RefreshToken).filter(RefreshToken.token_hash == _refresh_token_hash(token)).delete(
+        synchronize_session=False
+    )
+    db.commit()
+
+
 def strip_bearer_prefix(token: str | None) -> str | None:
     if not token:
         return None
@@ -118,6 +126,15 @@ def decode_access_token(token: str | None) -> dict[str, Any] | None:
 
 def decode_refresh_token(token: str | None) -> dict[str, Any] | None:
     return decode_token(token, expected_type="refresh")
+
+
+def token_kind(payload: dict[str, Any]) -> str:
+    """Audience of a token: "admin" or "ip". Tokens minted before `kind` existed are told apart
+    by sub (installers carry their numeric id, admins their email)."""
+    kind = payload.get("kind")
+    if kind in ("admin", "ip"):
+        return kind
+    return "ip" if str(payload.get("sub", "")).isdigit() else "admin"
 
 
 def get_cookie_security_settings() -> tuple[bool, str]:
@@ -166,7 +183,7 @@ def verify_token(request: Request, credentials: Optional[HTTPAuthorizationCreden
         )
 
     payload = decode_access_token(token)
-    if payload is None:
+    if payload is None or token_kind(payload) != "admin":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication credentials",
@@ -185,7 +202,7 @@ def verify_token(request: Request, credentials: Optional[HTTPAuthorizationCreden
 def verify_refresh_token_cookie(request: Request):
     token = request.cookies.get(settings.ADMIN_REFRESH_COOKIE_NAME)
     payload = decode_refresh_token(token)
-    if payload is None:
+    if payload is None or token_kind(payload) != "admin":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired refresh token" if token else "No refresh token provided",

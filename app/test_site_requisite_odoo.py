@@ -247,7 +247,7 @@ def test_sales_order_details_skip_fields_missing_on_odoo_19():
 
 def test_failed_sales_order_lookup_does_not_save_requisite():
     db = MagicMock()
-    data = SimpleNamespace(sales_order="S00884")
+    data = SimpleNamespace(sales_order="S00884", client_request_id=None)
 
     with patch.object(
         OdooService,

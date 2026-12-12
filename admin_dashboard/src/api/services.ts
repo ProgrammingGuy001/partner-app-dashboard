@@ -39,41 +39,6 @@ export interface ExternalIPCreate {
   phone_number: string;
 }
 
-export interface InvoiceRequest {
-  id: number;
-  status: 'pending' | 'approved' | 'rejected';
-  invoice_number: string | null;
-  completion_percentage: number | null;
-  notes: string | null;
-  requested_at: string;
-  requested_by: string | null;
-  approved_at: string | null;
-  approved_by: string | null;
-  rejection_reason: string | null;
-  job_id?: number;
-  job_name?: string | null;
-}
-
-export interface BillingData {
-  job_id: number;
-  job_name: string;
-  job_type: string | null;
-  rate: string | null;
-  size: number | null;
-  state: string | null;
-  invoice_request: InvoiceRequest | null;
-  invoice_requests?: InvoiceRequest[];
-  ip: {
-    name: string;
-    phone: string;
-    city: string | null;
-    pan_number: string | null;
-    account_number: string | null;
-    ifsc_code: string | null;
-    account_holder_name: string | null;
-  };
-}
-
 export interface Job {
   crm_lead_id?: number;
   id?: number;
@@ -705,6 +670,10 @@ export const jobAPI = {
   pause: (id: number, notes?: string): Promise<ApiResponse> =>
     axiosInstance.post(`/jobs/${id}/pause`, { notes }).then(res => handleResponse(res)),
 
+  // Superadmin only: put a closed job back in progress; the reason goes on its history.
+  reopen: (id: number, reason: string): Promise<ApiResponse> =>
+    axiosInstance.post(`/jobs/${id}/reopen`, { reason }).then(res => handleResponse(res)),
+
   // Skip the site today only; status, installer and later days stay as they are.
   pauseToday: (id: number): Promise<Job> =>
     axiosInstance.post(`/jobs/${id}/pause-today`).then(res => normalizeJob(handleResponse(res))),
@@ -738,29 +707,11 @@ export const jobAPI = {
       params: companyId ? { company_id: companyId } : undefined,
     }).then(res => handleResponse(res)),
 
-  getBilling: (id: number): Promise<BillingData> =>
-    axiosInstance.get(`/jobs/${id}/billing`).then(res => handleResponse(res)),
-
-  requestInvoice: (id: number): Promise<{ message: string; invoice_request: InvoiceRequest }> =>
-    axiosInstance.post(`/jobs/${id}/invoice-request`).then(res => handleResponse(res)),
-
-  requestAdditionalInvoice: (id: number, data?: { completion_percentage?: number; notes?: string }): Promise<{ message: string; invoice_request: InvoiceRequest }> =>
-    axiosInstance.post(`/jobs/${id}/invoice-requests`, data ?? {}).then(res => handleResponse(res)),
-
-  approveInvoice: (id: number): Promise<{ message: string; invoice_request: InvoiceRequest }> =>
-    axiosInstance.put(`/jobs/${id}/invoice-request/approve`).then(res => handleResponse(res)),
-
-  rejectInvoice: (id: number, reason?: string): Promise<{ message: string; invoice_request: InvoiceRequest }> =>
-    axiosInstance.put(`/jobs/${id}/invoice-request/reject`, null, { params: { reason: reason || '' } }).then(res => handleResponse(res)),
-
-  getPendingInvoiceRequests: (): Promise<{ pending_count: number; requests: InvoiceRequest[] }> =>
-    axiosInstance.get('/jobs/invoice-requests/pending').then(res => handleResponse(res)),
-
   getPendingApprovalJobs: (): Promise<Job[]> =>
     getAllPages<Job>('/jobs/pending-approval'),
 
-  approveJobCreation: (id: number): Promise<Job> =>
-    axiosInstance.post(`/jobs/${id}/approve-creation`).then(res => normalizeJob(handleResponse(res))),
+  approveJobCreation: (id: number, adminAssigned?: number): Promise<Job> =>
+    axiosInstance.post(`/jobs/${id}/approve-creation`, adminAssigned ? { admin_assigned: adminAssigned } : undefined).then(res => normalizeJob(handleResponse(res))),
 
   rejectJobCreation: (id: number, reason?: string): Promise<Job> =>
     axiosInstance.post(`/jobs/${id}/reject-creation`, null, { params: { reason: reason || '' } }).then(res => normalizeJob(handleResponse(res))),
@@ -791,29 +742,11 @@ export const jobAPI = {
     const response = await axiosInstance.post('/jobs/documents/monthly', data, { responseType: 'blob' });
     downloadAttachment(response, `monthly-executed-projects-${data.month_year}.xlsx`);
   },
-
-  downloadInvoice: async (id: number, jobName?: string | null, invoiceRequestId?: number): Promise<void> => {
-    const path = invoiceRequestId
-      ? `/jobs/${id}/invoice-requests/${invoiceRequestId}/download`
-      : `/jobs/${id}/invoice-request/download`;
-    const response = await axiosInstance.get(path, {
-      responseType: 'blob',
-    });
-    const url = window.URL.createObjectURL(new Blob([response.data]));
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `billing_invoice_${jobName || id}_${invoiceRequestId || 'latest'}.xlsx`);
-    document.body.appendChild(link);
-    link.click();
-    link?.remove();
-    globalThis.URL.revokeObjectURL(url);
-  },
 };
 
 export interface WaitingCounts {
   id_checks: number;
   job_approvals: number | null;
-  invoices: number | null;
   purchase_orders: number | null;
   vendor_bills: number | null;
 }
@@ -835,6 +768,9 @@ export const adminAPI = {
 
   verifyIPUser: (phoneNumber: string, adminIds?: number[]): Promise<ApiResponse> =>
     axiosInstance.post(`/admin/verify-ip/${phoneNumber}`, { admin_ids: adminIds }).then(res => handleResponse(res)),
+
+  setIPInternal: (ipId: number, isInternal: boolean): Promise<IPUser> =>
+    axiosInstance.patch(`/admin/ips/${ipId}/internal`, { is_internal: isInternal }).then(res => handleResponse(res)),
 
   getAdminUsers: (): Promise<AdminUser[]> =>
     axiosInstance.get('/admin/admin-users').then(res => handleResponse(res)),
@@ -978,7 +914,9 @@ export interface DailyAttendance {
   notes?: string | null;
   marked_by_admin_id?: number | null;
   report_document_url: string | null;
-  report_status: 'submitted' | 'submitted_late' | 'auto_closed' | null;
+  report_status: 'submitted' | null;
+  // Set when this Sunday's request was rejected or is still pending.
+  sunday_label?: string | null;
   checkout_source: 'manual' | 'auto' | null;
   recorded_at: string;
 }
@@ -996,7 +934,7 @@ export interface AttendanceListResponse {
     job_id: number | null;
     job_name: string | null;
     attendance_date: string;
-    status: 'missing' | 'overdue';
+    status: 'missing';
   }>;
   records: DailyAttendance[];
 }
@@ -1342,6 +1280,7 @@ export interface TeamMember {
   phone_number: string | null;
   role: TeamRole;
   is_active: boolean;
+  sso_linked?: boolean;
 }
 
 export const teamAPI = {
@@ -1364,6 +1303,7 @@ export interface DevUser {
   is_dev: boolean;
   is_city_ops: boolean;
   created_at?: string | null;
+  sso_linked?: boolean;
 }
 
 export interface DevIPUser {
@@ -1462,4 +1402,28 @@ export const devAPI = {
 
   getAuditLog: (): Promise<DevAuditEntry[]> =>
     axiosInstance.get('/dev/audit-log').then(res => handleResponse(res)),
+};
+
+export interface SheetStatus {
+  enabled: boolean;
+  url: string | null;
+  last_synced_at: string | null;
+  error_rows: number;
+  last_error: string | null;
+}
+
+export interface SheetSyncResult extends SheetStatus {
+  created: number;
+  updated: number;
+  deleted: number;
+  restored: number;
+  errors: number;
+}
+
+export const sheetsService = {
+  status: (): Promise<SheetStatus> =>
+    axiosInstance.get('/admin/sheets/me').then(res => handleResponse(res)),
+
+  sync: (): Promise<SheetSyncResult> =>
+    axiosInstance.post('/admin/sheets/me/sync').then(res => handleResponse(res)),
 };

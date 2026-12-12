@@ -2,6 +2,7 @@ from app.utils.admin_scope import is_global, is_manager, supervisor_ids, require
 from datetime import datetime, date, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Path, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Annotated, List, Literal, Optional
@@ -18,7 +19,7 @@ from app.model.attendance import DailyAttendance
 from app.model.job import Customer, Job
 from app.model.admin_attendance import AdminAttendance
 from app.model.roster import JobRosterEntry, SupervisorRosterEntry
-from app.services.attendance_export import build_deployment_workbook, deployment_rows
+from app.services.attendance_export import build_deployment_workbook, deployment_rows, sunday_labels
 from app.services.s3_service import async_upload_file_to_s3, presigned_get_url
 from app.services.sunday_attendance import (
     find_request as find_sunday_request,
@@ -27,7 +28,6 @@ from app.services.sunday_attendance import (
 from app.services.upload_service import read_validated_upload
 from app.api.v1.attendance import _report_status
 from app.utils.attendance_policy import (
-    CHECK_OUT_CUTOFF,
     attendance_business_date,
     build_attendance_completion,
     ensure_attendance_window_open,
@@ -198,7 +198,16 @@ def _as_utc(value: datetime | None) -> str | None:
     return value.replace(tzinfo=timezone.utc).isoformat() if value else None
 
 
-def _serialize_ip_user(ip_user: ip) -> dict:
+def _mask(value: str | None) -> str | None:
+    """Last four characters only; None stays None."""
+    if value is None:
+        return None
+    return "\u2022\u2022\u2022\u2022" + value[-4:]
+
+
+def _serialize_ip_user(ip_user: ip, viewer: User) -> dict:
+    # Tax and bank identifiers are shown in full only to superadmins and devs.
+    show = (lambda v: v) if is_global(viewer) else _mask
     return {
         "id": ip_user.id,
         "phone_number": ip_user.phone_number,
@@ -212,10 +221,10 @@ def _serialize_ip_user(ip_user: ip) -> dict:
         "is_bank_details_verified": ip_user.is_bank_details_verified,
         "is_id_verified": ip_user.is_id_verified,
         "is_internal": ip_user.is_internal,
-        "pan_number": ip_user.pan_number,
+        "pan_number": show(ip_user.pan_number),
         "pan_name": ip_user.pan_name,
-        "account_number": ip_user.account_number,
-        "ifsc_code": ip_user.ifsc_code,
+        "account_number": show(ip_user.account_number),
+        "ifsc_code": show(ip_user.ifsc_code),
         "account_holder_name": ip_user.account_holder_name,
         # Stored as naive UTC; say so, or browsers read them as local time.
         "registered_at": _as_utc(ip_user.registered_at),
@@ -285,16 +294,25 @@ def verify_ip(
         admin = db.query(User).filter(User.id == admin_id).first()
         if not admin or not admin.is_active:
             raise HTTPException(status_code=404, detail="That supervisor no longer exists. Refresh and choose again.")
-        if admin.is_superadmin or admin.is_dev:
-            raise HTTPException(status_code=400, detail="Choose a supervisor, not a superadmin.")
+        if admin.is_superadmin or admin.is_dev or admin.is_city_ops:
+            raise HTTPException(status_code=400, detail="Choose a supervisor, not a manager.")
         supervisors.append(admin)
 
-    verified_ip = verify_ip_user(db, phone_number)
+    # Approval and the supervisor mapping commit together or not at all.
+    verified_ip = verify_ip_user(db, phone_number, commit=False)
 
     if supervisors:
+        new_ids = {a.id for a in supervisors}
+        old_ids = {r.admin_id for r in db.query(IPAdminAssignment.admin_id).filter(IPAdminAssignment.ip_id == verified_ip.id)}
+        try:
+            _ensure_mapping_removal_safe(db, {(a, verified_ip.id) for a in old_ids - new_ids})
+        except HTTPException:
+            db.rollback()
+            raise
         db.query(IPAdminAssignment).filter(IPAdminAssignment.ip_id == verified_ip.id).delete()
         db.add_all(IPAdminAssignment(ip_id=verified_ip.id, admin_id=admin.id) for admin in supervisors)
-        db.commit()
+    db.commit()
+    db.refresh(verified_ip)
 
     # Get assigned admin IDs
     assigned_admins = db.query(IPAdminAssignment).filter(IPAdminAssignment.ip_id == verified_ip.id).all()
@@ -311,10 +329,32 @@ def verify_ip(
     }
 
 
+class InternalRequest(BaseModel):
+    is_internal: bool
+
+
+@router.patch("/ips/{ip_id}/internal")
+def set_ip_internal(
+    ip_id: Annotated[int, Path(gt=0)],
+    body: InternalRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mark an installer as company staff (or not). Self-registration never sets this."""
+    if not is_global(current_user):
+        raise HTTPException(status_code=403, detail="Only a superadmin can change this.")
+    db_ip = db.get(ip, ip_id)
+    if not db_ip:
+        raise HTTPException(status_code=404, detail="Installer not found")
+    db_ip.is_internal = body.is_internal
+    db.commit()
+    db.refresh(db_ip)
+    return _serialize_ip_user(db_ip, current_user)
+
+
 @router.get("/waiting-counts")
 def get_waiting_counts(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """What is waiting for this user. Manager-only counts are null for everyone else."""
-    from app.model.invoice_request import InvoiceRequest
     from app.model.purchase_order_request import PurchaseOrderRequest
 
     visible = [u.id for u in _visible_ip_users(db, current_user) if not u.is_id_verified]
@@ -330,29 +370,22 @@ def get_waiting_counts(db: Session = Depends(get_db), current_user: User = Depen
         if visible
         else 0
     )
-    counts = {"id_checks": id_checks, "job_approvals": None, "invoices": None, "purchase_orders": None, "vendor_bills": None}
+    counts = {"id_checks": id_checks, "job_approvals": None, "purchase_orders": None, "vendor_bills": None}
     if not is_manager(current_user):
         return counts
 
     scope = None if is_global(current_user) else supervisor_ids(db, current_user)
     jobs = db.query(Job.id).filter(Job.status == "pending_approval")
-    invoices = (
-        db.query(InvoiceRequest.id)
-        .join(Job, InvoiceRequest.job_id == Job.id)
-        .filter(
-            InvoiceRequest.status == "pending",
-            # Nobody approves their own request.
-            (InvoiceRequest.requested_by_id.is_(None)) | (InvoiceRequest.requested_by_id != current_user.id),
-        )
-    )
     orders = db.query(PurchaseOrderRequest.id)
     if scope is not None:
         jobs = jobs.filter(Job.admin_assigned.in_(scope))
-        invoices = invoices.filter(Job.admin_assigned.in_(scope))
-        orders = orders.filter(PurchaseOrderRequest.requested_by_id.in_(scope + [current_user.id]))
+        # City ops cannot approve their own PO or bill, so they are not counted.
+        orders = orders.filter(
+            PurchaseOrderRequest.requested_by_id.in_(scope),
+            PurchaseOrderRequest.requested_by_id != current_user.id,
+        )
     counts.update(
         job_approvals=jobs.count(),
-        invoices=invoices.count(),
         purchase_orders=orders.filter(PurchaseOrderRequest.status == "pending").count(),
         vendor_bills=orders.filter(PurchaseOrderRequest.bill_status == "pending").count(),
     )
@@ -369,7 +402,7 @@ def get_ips(db: Session = Depends(get_db), current_user: User = Depends(get_curr
     else:
         ips = _visible_ip_users(db, current_user)
 
-    return [_serialize_ip_user(ip_user) for ip_user in ips]
+    return [_serialize_ip_user(ip_user, current_user) for ip_user in ips]
 
 
 @router.get("/ips/approved")
@@ -386,7 +419,7 @@ def get_approved_ips_list(db: Session = Depends(get_db), current_user: User = De
         # Regular admins only see IPs assigned to them that are approved
         approved_ips = [u for u in _visible_ip_users(db, current_user) if u.is_id_verified]
 
-    return [_serialize_ip_user(ip_user) for ip_user in approved_ips]
+    return [_serialize_ip_user(ip_user, current_user) for ip_user in approved_ips]
 
 
 @router.get("/admin-users", response_model=List[AdminUserResponse])
@@ -597,25 +630,26 @@ def get_all_attendance(
         for record in attendance_rows
         if record.attendance_type == "check_out" and record.report_document_url
     }
-    current = now_ist()
     missing_reports = []
     for record in attendance_rows:
         key = (record.ip_user_id or record.phone, record.job_id, record.attendance_date)
         if record.attendance_type != "check_in" or key in checkouts:
             continue
-        overdue = record.attendance_date < current.date() or current.time() > CHECK_OUT_CUTOFF
         missing_reports.append({
             "ip_user_id": record.ip_user_id,
             "phone": record.phone,
             "job_id": record.job_id,
             "job_name": job_names.get(record.job_id),
             "attendance_date": record.attendance_date.isoformat(),
-            "status": "overdue" if overdue else "missing",
+            "status": "missing",
         })
 
     # A check-out files the report, never the checklist. Flag what is still open so the
     # supervisor sees it on the same row, without that ever having blocked the IP.
     pending_items = checklist_items_pending(db, [r.job_id for r in records])
+    # Rejected or pending Sundays stay in the list but are labelled for payroll.
+    sunday = sunday_labels(db, min(r.attendance_date for r in records), max(r.attendance_date for r in records)) if records else {}
+    id_by_phone = {u.phone_number: u.id for u in visible_ips if u.phone_number}
 
     return {
         "total": total,
@@ -643,6 +677,7 @@ def get_all_attendance(
                 "report_document_url": r.report_document_url,
                 "checkout_source": r.checkout_source,
                 "report_status": _report_status(r),
+                "sunday_label": sunday.get(("ip", r.ip_user_id or id_by_phone.get(r.phone), r.attendance_date)),
                 "recorded_at": r.recorded_at.isoformat(),
             }
             for r in records
@@ -904,6 +939,13 @@ def mark_attendance_for_someone(
         admin = db.get(User, body.admin_id)
         if admin is None or not admin.is_active or admin.is_superadmin:
             raise HTTPException(status_code=404, detail="We could not find that supervisor.")
+        # One mark per supervisor per IST day, whoever made it.
+        recent = db.query(AdminAttendance.marked_at).filter(
+            AdminAttendance.admin_id == admin.id,
+            AdminAttendance.marked_at >= datetime.combine(business_date - timedelta(days=1), time.min),
+        ).all()
+        if any(to_ist_date(row.marked_at) == business_date for row in recent):
+            raise HTTPException(status_code=409, detail="This supervisor is already marked present today.")
         record = AdminAttendance(
             admin_id=admin.id,
             latitude=job.latitude,
@@ -927,18 +969,27 @@ def mark_attendance_for_someone(
         raise HTTPException(status_code=400, detail="This site has no map pin. Add the pin to the job first.")
     if not ip_user.phone_number:
         raise HTTPException(status_code=400, detail="This installer has no phone number on file.")
-
+    # The installer's own rules apply: ID-approved, and assigned or rostered on this job today.
+    if not ip_user.is_id_verified:
+        raise HTTPException(status_code=409, detail="This installer's ID is not approved yet.")
     # Same key as the installer's own check-in: the first roster slot today, else the job.
     span = day_entries(db, ip_user_id=ip_user.id, job_id=job.id, work_date=business_date)
     roster_entry_id = span[0].id if span else None
+    if not span and job.assigned_ip_id != ip_user.id:
+        raise HTTPException(status_code=409, detail="This installer is not assigned or rostered to this site today.")
+    # Only a check-in needs an open job; a check-out works in any state, as for the installer.
+    if body.attendance_type == "check_in" and job.status not in {"created", "in_progress"}:
+        reason = {
+            "paused": "This job is paused. Resume it before marking a check-in.",
+            "pending_approval": "This job is waiting for approval.",
+        }.get(job.status, "This job is closed.")
+        raise HTTPException(status_code=409, detail=reason)
+    # Duplicates are judged on the DB unique key (ip, job, date, type), not the roster slot.
     today = db.query(DailyAttendance.attendance_type).filter(
         DailyAttendance.ip_user_id == ip_user.id,
         DailyAttendance.job_id == job.id,
         DailyAttendance.attendance_date == business_date,
     )
-    today = today.filter(
-        DailyAttendance.roster_entry_id == roster_entry_id
-    ) if roster_entry_id else today.filter(DailyAttendance.roster_entry_id.is_(None))
     done = {row.attendance_type for row in today.all()}
     if body.attendance_type in done:
         what = "checked in" if body.attendance_type == "check_in" else "checked out"
@@ -960,9 +1011,13 @@ def mark_attendance_for_someone(
         marked_by_admin_id=current_user.id,
     )
     db.add(record)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That attendance was just recorded already.")
     db.refresh(record)
-    if body.attendance_type == "check_in" and job.status in {"created", "paused"}:
+    if body.attendance_type == "check_in" and job.status == "created":
         try:
             start_job(db, job.id, admin_id=current_user.id, is_superadmin=True)
         except HTTPException:

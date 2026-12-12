@@ -24,16 +24,44 @@ const statusLabel = (status?: string | null) => jobStatusMeta(status).label;
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useJobChecklists } from "@/hooks/useChecklists";
-import { useJob } from "@/hooks/useJobs";
+import { useJob, useJobAction } from "@/hooks/useJobs";
 
 const JobFormModal = lazy(() => import("@/components/JobFormModal"));
+
+function ReopenJobDialog({ jobId, onClose }: { jobId: number; onClose: () => void }) {
+  const [reason, setReason] = useState("");
+  const { mutate, isPending } = useJobAction();
+  const tooShort = reason.trim().length < 3;
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !isPending) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Reopen this job?</DialogTitle>
+          <DialogDescription>The job goes back to in progress and the installer can work on it again. The reason is saved in its history.</DialogDescription>
+        </DialogHeader>
+        <Label htmlFor="reopen-reason">Why is it being reopened?</Label>
+        <Textarea id="reopen-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={isPending}>Cancel</Button>
+          <Button disabled={tooShort || isPending} onClick={() => mutate({ id: jobId, action: "reopen", notes: reason.trim() }, { onSuccess: onClose })}>
+            {isPending ? "Reopening…" : "Reopen job"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export default function JobWorkspace() {
   const [editing, setEditing] = useState(useSearchParams()[0].get("choose") === "installer");
   const [editStep, setEditStep] = useState<"people" | undefined>(editing ? "people" : undefined);
   const [closing, setClosing] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const jobId = Number(useParams().jobId);
   const [modalTab, setModalTab] = useState<"actions" | "checklists" | null>(null);
   const { data: job, isLoading, isError, refetch: refetchJob } = useJob(jobId);
@@ -157,6 +185,7 @@ export default function JobWorkspace() {
             <>
               <p className="mt-3 text-sm text-muted-foreground">This job is done. You can open the reports, documents and invoice.</p>
               <Button className="mt-5 w-full" variant="outline" onClick={() => setModalTab("actions")}>Open documents and invoice</Button>
+              {(user?.is_superadmin || user?.is_dev) && job.status === "completed" && <Button className="mt-2 w-full" variant="outline" onClick={() => setReopening(true)}>Reopen job</Button>}
             </>
           )}
         </div>
@@ -233,6 +262,7 @@ export default function JobWorkspace() {
 
       {editing && <Suspense fallback={<p role="status">Opening job form…</p>}><JobFormModal job={job} initialStep={editStep} onClose={() => { setEditing(false); setEditStep(undefined); }} onSuccess={handleSuccess} isSuperadmin={Boolean((user?.is_superadmin || user?.is_dev || user?.is_city_ops))} /></Suspense>}
 
+      {reopening && <ReopenJobDialog jobId={job.id!} onClose={() => setReopening(false)} />}
       {closing && <CloseJobDialog job={job} onClose={() => setClosing(false)} onSuccess={() => { setClosing(false); void handleSuccess(); }} />}
 
       {modalTab ? (

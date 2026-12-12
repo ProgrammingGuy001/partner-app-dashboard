@@ -56,7 +56,7 @@ const Workers: React.FC = () => {
   // approves them chooses who they work with.
   const needsSupervisor = Boolean(verifying && !verifying.assigned_admin_ids?.length && me?.is_superadmin);
   const admins = useQuery({ queryKey: ['admin-users'], queryFn: adminAPI.getAdminUsers, enabled: needsSupervisor, staleTime: 5 * 60 * 1000 });
-  const supervisors = (admins.data ?? []).filter((a) => !a.is_superadmin && !a.is_dev && a.isActive !== false);
+  const supervisors = (admins.data ?? []).filter((a) => !a.is_superadmin && !a.is_dev && !a.is_city_ops && a.isActive !== false);
 
   const verify = useMutation({
     mutationFn: (w: IPUser) => adminAPI.verifyIPUser(w.phone_number, needsSupervisor ? supervisorIds : undefined),
@@ -68,6 +68,15 @@ const Workers: React.FC = () => {
       setOpenId(null);
     },
     onError: (err) => toast.error(getApiErrorMessage(err, 'The approval did not go through. Check your connection and try again.')),
+  });
+
+  const setInternal = useMutation({
+    mutationFn: ({ w, value }: { w: IPUser; value: boolean }) => adminAPI.setIPInternal(w.id, value),
+    onSuccess: (_, { w, value }) => {
+      queryClient.invalidateQueries({ queryKey: IP_USERS_QUERY_KEY });
+      toast.success(`${fullName(w)} is now marked as ${value ? 'internal staff' : 'an outside partner'}.`);
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, 'Could not change this. Check your connection and try again.')),
   });
 
   const documents = useQuery({
@@ -176,6 +185,17 @@ const Workers: React.FC = () => {
                   </li>
                 ))}
               </ul>
+              {me?.is_superadmin || me?.is_dev ? (
+                <div className="flex items-center gap-2 text-sm">
+                  <Checkbox
+                    id="internal-staff"
+                    checked={opened.is_internal}
+                    disabled={setInternal.isPending}
+                    onCheckedChange={(v) => setInternal.mutate({ w: opened, value: v === true })}
+                  />
+                  <Label htmlFor="internal-staff">Internal staff</Label>
+                </div>
+              ) : null}
               {opened.pan_number || opened.account_number ? (
                 <dl className="space-y-1 text-sm">
                   {opened.pan_number ? <div className="flex justify-between gap-3"><dt className="text-muted-foreground">PAN number</dt><dd className="font-mono">{opened.pan_number}</dd></div> : null}

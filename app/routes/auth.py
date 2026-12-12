@@ -18,9 +18,11 @@ from app.core.security import (
     decode_refresh_token,
     get_current_user,
     hash_password,
+    revoke_refresh_token,
     revoke_refresh_tokens,
     set_bearer_cookie,
     store_refresh_token,
+    token_kind,
     strip_bearer_prefix,
     verify_hashed_password,
     verify_token as security_verify_token,
@@ -54,11 +56,11 @@ def _issue_session(response: Response, db: Session, email: str, kc_refresh: str 
     """Sets the dashboard's access and refresh cookies. A Google session (kc_refresh) gets a short
     access token, so each refresh re-checks the person with Keycloak."""
     minutes = settings.ACCESS_TOKEN_EXPIRE_MINUTES
-    refresh_claims = {"sub": email}
+    refresh_claims = {"sub": email, "kind": "admin"}
     if kc_refresh:
         minutes = min(minutes, hub.SSO_ACCESS_MINUTES)
         refresh_claims["kc"] = hub.seal(kc_refresh)
-    access_token = create_access_token(data={"sub": email}, expires_delta=timedelta(minutes=minutes))
+    access_token = create_access_token(data={"sub": email, "kind": "admin"}, expires_delta=timedelta(minutes=minutes))
     refresh_token = create_refresh_token(data=refresh_claims)
     store_refresh_token(db, email, refresh_token)
     set_bearer_cookie(response, key=settings.ADMIN_AUTH_COOKIE_NAME, token=access_token, max_age=minutes * 60)
@@ -165,6 +167,8 @@ def refresh_token(
 
     normalized_refresh_token = strip_bearer_prefix(refresh_token_value)
     payload = decode_refresh_token(normalized_refresh_token)
+    if payload is not None and token_kind(payload) != "admin":
+        payload = None  # an installer token: reject without consuming it
     if payload is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -268,9 +272,12 @@ def reset_password(
             detail="Admin not found",
         )
 
+    # Same rule as team._require_can_manage for global actors: only a dev may touch a dev.
+    if target.is_dev and not current_user.is_dev:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You cannot manage this account")
+
     target.password = hash_password(reset_data.new_password)
-    if current_user.is_dev:
-        log_dev_action(db, current_user, "reset_password", target.email)
+    log_dev_action(db, current_user, "reset_password", target.email)
     db.commit()
 
     # Kill any live sessions issued before the reset.
@@ -284,16 +291,14 @@ def reset_password(
 
 @router.post("/logout")
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
-    """Clear auth cookies and revoke the session's refresh tokens."""
+    """Clear auth cookies and revoke this session's refresh token."""
     clear_cookie(response, key=settings.ADMIN_AUTH_COOKIE_NAME)
     clear_cookie(response, key="access_token")
     clear_cookie(response, key=settings.ADMIN_REFRESH_COOKIE_NAME)
 
-    # Best-effort revocation: decode the refresh cookie to find the subject.
-    payload = decode_refresh_token(
-        strip_bearer_prefix(request.cookies.get(settings.ADMIN_REFRESH_COOKIE_NAME))
-    )
-    if payload and payload.get("sub"):
-        revoke_refresh_tokens(db, payload["sub"])
+    # Only this device's session: other devices keep their own refresh tokens.
+    token = strip_bearer_prefix(request.cookies.get(settings.ADMIN_REFRESH_COOKIE_NAME))
+    if token:
+        revoke_refresh_token(db, token)
 
     return {"message": "Logged out successfully"}

@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     IP_REFRESH_COOKIE_NAME: str = "ip_refresh_token"
     SERVICE_SECRET_KEY: str
 
+    # Google Sheets sync (disabled while either is empty)
+    GOOGLE_SERVICE_ACCOUNT_JSON: str = ""
+    GOOGLE_SHEETS_FOLDER_ID: str = ""
+
     # Bootstrap dev account. Seeded on startup when both are set; the password is
     # only applied when the account is first created, never on later boots.
     DEV_EMAIL: Optional[str] = None

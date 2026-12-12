@@ -9,6 +9,7 @@ and recorded nothing until approved; approving one of those still replays it.
 import logging
 from datetime import datetime
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.model.admin_attendance import AdminAttendance
@@ -53,7 +54,15 @@ def flag_for_review(
         reason=(reason or "").strip() or AUTO_REASON,
         status="pending",
     )
-    db.add(request)
+    try:
+        with db.begin_nested():
+            db.add(request)
+    except IntegrityError:
+        # A concurrent request for the same day won; use it instead of a 500.
+        existing = find_request(db, business_date, ip_user_id=ip_user_id, admin_id=admin_id)
+        if existing is None:
+            raise
+        return existing
     return request
 
 

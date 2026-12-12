@@ -64,7 +64,7 @@ def get_date_range(period: str, year: int = None, month: int = None, quarter: in
 
 
 def _payout_expression():
-    return func.coalesce(Job.rate_amount, JobRate.base_rate, 0) * func.coalesce(Job.area, 0)
+    return func.coalesce(Job.rate_amount, JobRate.base_rate, 0) * func.coalesce(Job.area, 1)  # no area: flat per-job rate
 
 
 def get_payout_analytics(

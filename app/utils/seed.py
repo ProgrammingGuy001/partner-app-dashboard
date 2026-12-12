@@ -37,12 +37,8 @@ def seed_dev_account(db: Session) -> None:
             ))
             logger.info("Seed: created dev account %s", email)
         else:
-            # Re-grant access if the flags drifted, but never touch the password.
-            existing.is_dev = True
-            existing.is_superadmin = True
-            existing.is_active = True
-            existing.is_approved = True
-            logger.debug("Seed: dev account %s already exists, flags reasserted.", email)
+            # Never re-grant roles or re-activate: roles come from centralauth, the switch from the dashboard.
+            logger.debug("Seed: dev account %s already exists, left as is.", email)
         db.commit()
     except Exception:
         db.rollback()

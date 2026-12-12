@@ -119,7 +119,7 @@ const Dashboard: React.FC = () => {
     { label: 'Missing visit reports', query: attendanceQuery },
     ...(isSuperadmin ? [
       { label: 'Jobs waiting for approval', query: pendingJobsQuery },
-      { label: 'Invoices, purchase orders and bills waiting', query: waitingQuery },
+      { label: 'Purchase orders and bills waiting', query: waitingQuery },
       { label: 'Payouts', query: payoutQuery },
       { label: 'Installer performance', query: performanceQuery },
     ] : []),
@@ -164,7 +164,6 @@ const Dashboard: React.FC = () => {
   const inProgress = useMemo(() => jobs.filter((job) => job.status === 'in_progress'), [jobs]);
   const approvalCount = isSuperadmin ? pendingJobsQuery.data?.length : undefined;
   const waiting = waitingQuery.data;
-  const invoiceCount = isSuperadmin ? waiting?.invoices ?? undefined : undefined;
   const orderCount = isSuperadmin ? waiting?.purchase_orders ?? undefined : undefined;
   const billCount = isSuperadmin ? waiting?.vendor_bills ?? undefined : undefined;
   const missingReports = attendanceQuery.data?.missing_reports?.length;
@@ -175,7 +174,6 @@ const Dashboard: React.FC = () => {
     { count: approvalCount, text: (n: number) => `${n} new job${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/jobs#job-approvals', action: (n: number) => `Review ${n} job${n === 1 ? '' : 's'}` },
     { count: missingReports, text: (n: number) => `${n} visit report${n === 1 ? ' is' : 's are'} missing from the last 7 days`, to: '/dashboard/attendance?filter=report_missing', action: (n: number) => `See ${n} missing report${n === 1 ? '' : 's'}` },
     { count: unverifiedInstallers, text: (n: number) => `${n} installer${n === 1 ? ' needs' : 's need'} an ID check`, to: '/dashboard/workers?filter=check', action: (n: number) => `Check ${n} installer ID${n === 1 ? '' : 's'}` },
-    { count: invoiceCount, text: (n: number) => `${n} invoice${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/jobs', action: (n: number) => `Check ${n} invoice${n === 1 ? '' : 's'}` },
     { count: orderCount, text: (n: number) => `${n} purchase order${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/purchase-orders', action: (n: number) => `Review ${n} purchase order${n === 1 ? '' : 's'}` },
     { count: billCount, text: (n: number) => `${n} vendor bill${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/purchase-orders#bills', action: (n: number) => `Review ${n} vendor bill${n === 1 ? '' : 's'}` },
   ].filter((item) => item.count);

@@ -255,7 +255,8 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                       <TableCell>
                         <div className="flex flex-wrap justify-end gap-2">
                           {!user.is_dev && <RemoveAccount type="admin" id={user.id} label={user.email || ""} />}
-                          {!user.is_dev && <Button size="sm" variant="outline" disabled={busy}
+                          {user.sso_linked && <span className="self-center text-xs text-muted-foreground">Role set in centralauth</span>}
+                          {!user.is_dev && !user.sso_linked && <Button size="sm" variant="outline" disabled={busy}
                             onClick={() => user.is_city_ops
                               ? askRole(user, { is_superadmin: false, is_city_ops: false }, 'Make this person a supervisor?', 'they will lose City Ops access and only see their own jobs.', 'Make supervisor')
                               : askRole(user, { is_superadmin: false, is_city_ops: true }, 'Make this person City Ops?', 'they will be able to approve jobs and payouts for their cities.', 'Make City Ops')}>
@@ -281,14 +282,14 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                               Approve
                             </Button>
                           )}
-                          <Button
+                          {!user.sso_linked && <Button
                             size="sm" variant="outline" disabled={busy}
                             onClick={() => user.is_superadmin
                               ? askRole(user, { is_superadmin: false, is_city_ops: false }, 'Remove superadmin access?', 'they will no longer see everything or approve payouts.', 'Demote')
                               : askRole(user, { is_superadmin: true, is_city_ops: false }, 'Make this person a superadmin?', 'they will see and manage everything, including payouts.', 'Promote')}
                           >
                             {user.is_superadmin ? 'Demote' : 'Promote'}
-                          </Button>
+                          </Button>}
                           <Button
                             size="sm" variant="outline" disabled={busy}
                             onClick={() => setConfirm({ title: 'Sign this person out everywhere?', text: `${user.email} will have to log in again on every device.`, action: 'Sign out', run: () => revokeMutation.mutate(user.id) })}

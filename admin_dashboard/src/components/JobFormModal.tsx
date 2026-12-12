@@ -616,7 +616,8 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
         // Explicit null, not undefined: clearing the SO has to reach the server.
         sales_order: data.sales_order?.trim() || null,
         // Left unset when blank so an unpriced job stays unpriced instead of becoming 0.
-        rate: data.rate ? parseFloat(data.rate) : undefined,
+        // Supervisors get rates from a rate card only; the server refuses a typed one.
+        rate: isSuperadmin && data.rate ? parseFloat(data.rate) : undefined,
         size: data.size ? parseInt(data.size, 10) : undefined,
         assigned_ip_id: isSuperadmin
           ? (data.ip_assignee?.startsWith("ip:")

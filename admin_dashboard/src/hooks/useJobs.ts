@@ -139,7 +139,7 @@ export const useDeleteJob = () => {
 export const useApproveJobCreation = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: number) => jobAPI.approveJobCreation(id),
+    mutationFn: ({ id, adminAssigned }: { id: number; adminAssigned?: number }) => jobAPI.approveJobCreation(id, adminAssigned),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
@@ -175,16 +175,17 @@ export const useJobHistory = (id?: number) => {
   });
 };
 
-const ACTION_TOAST = { start: 'Job started', pause: 'Job paused', finish: 'Job marked as done' } as const;
+const ACTION_TOAST = { start: 'Job started', pause: 'Job paused', finish: 'Job marked as done', reopen: 'Job reopened' } as const;
 
 export const useJobAction = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ id, action, notes, documents }: { id: number; action: 'start' | 'pause' | 'finish'; notes?: string; documents?: CompletionDocumentLinks }) => {
+    mutationFn: async ({ id, action, notes, documents }: { id: number; action: 'start' | 'pause' | 'finish' | 'reopen'; notes?: string; documents?: CompletionDocumentLinks }) => {
       switch (action) {
         case 'start': return jobAPI.start(id, notes);
         case 'pause': return jobAPI.pause(id, notes);
+        case 'reopen': return jobAPI.reopen(id, notes ?? '');
         case 'finish':
           if (!documents) throw new Error('Completion documents are required');
           return jobAPI.finish(id, notes, documents);

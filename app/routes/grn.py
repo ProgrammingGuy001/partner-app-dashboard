@@ -5,6 +5,7 @@ from typing import List, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user
@@ -140,8 +141,11 @@ def _sync_grn_to_odoo(grn: SiteGRN) -> None:
 
 
 def _complete_grn(db: Session, grn: SiteGRN, data: GRNSubmit) -> None:
+    # Lock and re-read so a second submit waits, sees "submitted", and does not write back again.
+    db.query(SiteGRN).filter(SiteGRN.id == grn.id).with_for_update().populate_existing().first()
     if grn.status != "pending":
-        raise HTTPException(status_code=400, detail="GRN already submitted")
+        db.rollback()
+        return
 
     packages = {package.id: package for package in grn.packages}
     for submitted in data.packages:
@@ -259,7 +263,11 @@ def create_grn(
             has_missing=False,
         )
         db.add(grn)
-        db.flush()
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="This delivery is already recorded.")
 
         for pkg in raw_packages:
             db.add(GRNPackage(
@@ -279,7 +287,11 @@ def create_grn(
             detail=f"No packages found in GRN lines for '{data.source_document}'"
         )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This delivery is already recorded.")
     return [_load_grn(db, grn_id) for grn_id in created_ids]
 
 
