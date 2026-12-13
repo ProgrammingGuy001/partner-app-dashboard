@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Send, CheckCircle, AlertCircle, Loader2, Building2, FolderOpen, MapPin, UserCircle2, BadgeCheck } from 'lucide-react';
 import { bomAPI } from '@/api/bom';
@@ -24,6 +24,12 @@ const SiteRequisiteSubmit: React.FC = () => {
     const [error, setError] = useState('');
     const [pocError, setPocError] = useState('');
     const [success, setSuccess] = useState(false);
+    // One key per send attempt: a double click or a retry after a failed send reuses it, so
+    // the server returns the first order. Edited items start a new attempt.
+    const requestId = useRef<string | null>(null);
+    useEffect(() => {
+        requestId.current = null;
+    }, [bucket, salesOrder, cabinetPosition, srPoc, expectedDelivery, doNumber]);
 
     const formatOrderState = (value?: string) => {
         const normalized = (value || '').trim().toLowerCase();
@@ -100,14 +106,18 @@ const SiteRequisiteSubmit: React.FC = () => {
                 return;
             }
 
-            await bomAPI.submitRequisite({
+            requestId.current ??= crypto.randomUUID();
+            // Built outside the call: RequisiteSubmitPayload (api/bom.ts) has no client_request_id yet.
+            const payload = {
                 sales_order: salesOrder,
                 cabinet_position: cabinetPosition,
                 sr_poc: srPoc || undefined,
                 expected_delivery: expectedDelivery || undefined,
                 do_number: doNumber || undefined,
                 items: bucket,
-            });
+                client_request_id: requestId.current,
+            };
+            await bomAPI.submitRequisite(payload);
 
             setSuccess(true);
             toast.success('Material order sent');

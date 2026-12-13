@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -11,6 +11,15 @@ class SundayWorkRequest(Base):
     __tablename__ = "sunday_work_requests"
     __table_args__ = (
         UniqueConstraint("ip_user_id", "request_date", name="uq_sunday_work_request_ip_date"),
+        # Supervisor requests: one per (admin, date). Partial because ip rows have NULL admin_id.
+        Index(
+            "uq_sunday_work_request_admin_date",
+            "admin_id",
+            "request_date",
+            unique=True,
+            postgresql_where=text("admin_id IS NOT NULL"),
+            sqlite_where=text("admin_id IS NOT NULL"),
+        ),
         CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_sunday_work_request_status"),
         # Exactly one requester: an IP or a supervisor, never both and never neither.
         CheckConstraint(

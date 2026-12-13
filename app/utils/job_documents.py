@@ -51,9 +51,12 @@ def site_report_slot(job_type: str | None) -> str | None:
 def closure_documents(job_type: str | None) -> tuple[str, ...]:
     """Document slots required to close a job of this type.
 
-    Unknown and legacy types (including grn) keep the three-document rule they have
-    always had — a new type shouldn't silently become closable with nothing on file.
+    A grn job files none: its Site GRN is the closure record. Unknown and legacy types
+    keep the three-document rule — a new type shouldn't silently become closable with
+    nothing on file.
     """
+    if normalize_job_type(job_type) == "grn":
+        return ()
     slot = site_report_slot(job_type)
     return (slot,) if slot else INSTALLATION_CLOSURE_DOCUMENTS
 
@@ -81,7 +84,7 @@ if __name__ == "__main__":
     assert closure_documents("site_readiness") == ("readiness_report",)
     assert closure_documents("Site Readiness") == ("readiness_report",)
     assert closure_documents(None) == INSTALLATION_CLOSURE_DOCUMENTS
-    assert closure_documents("grn") == INSTALLATION_CLOSURE_DOCUMENTS
+    assert closure_documents("GRN") == ()
     assert files_daily_installation_report("installation")
     assert not files_daily_installation_report("site_validation")
     assert describe_closure_documents("measurement") == "Measurement Report"

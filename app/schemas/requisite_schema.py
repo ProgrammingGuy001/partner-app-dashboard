@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from uuid import UUID
 from typing import Literal, Optional, List
 
 from pydantic import BaseModel, Field
@@ -26,6 +27,8 @@ class SiteRequisiteSubmit(BaseModel):
     expected_delivery: Optional[date] = None
     do_number: Optional[str] = None
     items: List[BucketItemCreate] = Field(..., min_length=1)
+    # Optional idempotency key: a repeat with the same value returns the first requisite.
+    client_request_id: Optional[UUID] = None
 
 class SiteRequisiteResponse(BaseModel):
     id: int

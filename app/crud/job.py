@@ -25,16 +25,20 @@ from app.model.job import (
     JobRate,
 )
 from app.model.attendance import DailyAttendance
+from app.model.invoice_request import InvoiceRequest
 from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
 from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
+from app.model.site_grn import SiteGRN
 from app.model.user import User
 from app.utils.geo import pin_job_from_pincode
 from app.schemas.job import JobCreate, JobUpdate, validate_job_slot
 from app.utils.attendance_policy import now_ist
 from app.utils.job_documents import (
     closure_documents,
+    describe_closure_documents,
     document_label,
+    normalize_job_type,
     site_report_slot,
 )
 from app.utils.ip_assignment import is_admin_allowed_for_ip
@@ -142,6 +146,26 @@ def _get_customer_by_id(db: Session, customer_id: int) -> Customer:
             status_code=404, detail=f"Customer with ID {customer_id} not found"
         )
     return customer
+
+
+def _lock_job(db: Session, job_id: int) -> None:
+    """Lock the job row and refresh it, so concurrent status changes run one at a time.
+
+    No-op on SQLite. populate_existing makes the status read after this lock fresh.
+    """
+    db.execute(
+        select(Job)
+        .where(Job.id == job_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+
+
+def require_open(job: Job) -> Job:
+    """Completed jobs are read-only for everyone."""
+    if job.status == "completed":
+        raise HTTPException(status_code=409, detail="This job is closed.")
+    return job
 
 
 def get_job_by_id(db: Session, job_id: int, user_id: int = None):
@@ -295,6 +319,8 @@ def get_ip_job_by_id(
                 status_code=404,
                 detail="Job not found or not assigned to you",
             )
+        if mutating:
+            require_open(job)
         return job
     except HTTPException:
         raise
@@ -649,6 +675,9 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
         job_rate_id = job_data.pop("job_rate_id", None)
         job_type = job_data.pop("type", None)
         job_rate_val = job_data.pop("rate", None)
+        if not is_superadmin:
+            # Supervisors get rates from a rate card only; the manager sees it at approval.
+            job_rate_val = None
         job_data.pop("status", None)
 
         if job_rate_id is not None:
@@ -745,12 +774,19 @@ def update_job(
     job_update: JobUpdate,
     admin_id: int = None,
     is_superadmin: bool = False,
+    skip_roster_conflicts: bool = False,
 ):
     """Update job details, customer, and manual type/rate fields."""
     try:
         db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
 
         update_data = job_update.model_dump(exclude_unset=True)
+        if "status" in update_data:
+            if update_data.pop("status") != db_job.status:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Use Start, Pause or Close to change the status.",
+                )
         external_ip = update_data.pop("external_ip", None)
         if external_ip is not None and not is_superadmin:
             raise HTTPException(
@@ -759,7 +795,6 @@ def update_job(
 
         if not is_superadmin:
             update_data.pop("admin_assigned", None)
-            update_data.pop("status", None)
         resync_roster = external_ip is not None or bool(
             {
                 "assigned_ip_id",
@@ -770,7 +805,6 @@ def update_job(
                 "job_rate_id",
                 "slot_start",
                 "slot_end",
-                "status",
             }
             & update_data.keys()
         )
@@ -857,6 +891,11 @@ def update_job(
 
         previous_job_type = db_job.job_type
         job_rate_id = update_data.pop("job_rate_id", None)
+        if job_rate_id is None and "rate" in update_data and not is_superadmin:
+            raise HTTPException(
+                status_code=403,
+                detail="Only a manager can set a custom rate. Pick a rate card.",
+            )
         if job_rate_id is not None:
             # A picked card wins over any manually typed type/rate in the same payload.
             rate_card = _resolve_rate_card(db, job_rate_id)
@@ -896,7 +935,6 @@ def update_job(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         field_map = {
-            "status": "status",
             "admin_assigned": "admin_assigned",
             "start_date": "start_date",
             "delivery_date": "delivery_date",
@@ -914,7 +952,11 @@ def update_job(
                 setattr(db_job, target, update_data[source])
 
         if resync_roster:
-            sync_job_roster_defaults(db, db_job, admin_id)
+            # Superadmins can move a busy installer: days already taken on
+            # another job are skipped instead of blocking the save.
+            sync_job_roster_defaults(
+                db, db_job, admin_id, skip_conflicts=skip_roster_conflicts
+            )
         pin_job_from_pincode(db_job, db_job.customer.pincode if db_job.customer else None)
         db.commit()
         db.refresh(db_job)
@@ -934,6 +976,15 @@ def delete_job(
     """Delete a job and related runtime mappings."""
     try:
         db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
+
+        if db_job.status not in {"pending_approval", "created", "creation_rejected"} or any(
+            db.query(model.id).filter(model.job_id == job_id).first()
+            for model in (DailyAttendance, InvoiceRequest, SiteGRN)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This job has work recorded. Close it instead.",
+            )
 
         if db_job.assigned_ip_id:
             unassign_ip(
@@ -990,6 +1041,7 @@ def validate_job_start(
     # An IP may start the job they are on, same as its supervisor. Scoping is the only
     # difference: their own assignment (direct or via the day's roster) instead of the
     # admin ownership check.
+    _lock_job(db, job_id)
     db_job = (
         get_ip_job_by_id(db, job_id, ip_id, mutating=True)
         if ip_id is not None
@@ -1077,6 +1129,7 @@ def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
     The job keeps its status and installer, so tomorrow's roster is untouched and the
     attendance page stops expecting anyone here today.
     """
+    _lock_job(db, job.id)
     today = now_ist().date()
     if job.status not in {"created", "in_progress", "paused"}:
         raise HTTPException(status_code=409, detail="Only live sites can be paused for today")
@@ -1128,6 +1181,7 @@ def pause_job(
 ):
     """Pause a job and unassign its IP."""
     try:
+        _lock_job(db, job_id)
         db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
         if db_job.status != "in_progress":
             raise HTTPException(
@@ -1189,6 +1243,7 @@ def validate_job_completion(
     on file. Unapproved checklist items do not block: finish_job records them on the
     status log (see completion_warnings).
     """
+    _lock_job(db, job_id)
     db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
     if db_job.status != "in_progress":
         raise HTTPException(
@@ -1238,26 +1293,16 @@ def validate_job_completion(
     if documents_by_type != attached_documents:
         raise HTTPException(
             status_code=400,
-            detail="A document is missing or was added in the wrong place. Upload the Handover Document, Level 2 NCR and Project Report again, then try again.",
+            detail=f"A document is missing or was added in the wrong place. Upload the {describe_closure_documents(db_job.type)} again, then try again.",
         )
 
-    # The GRN job is the material-receipt visit, so it is the one that must show a
-    # submitted Site GRN before it can be closed.
-    if db_job.type == "grn":
-        from app.model.site_grn import SiteGRN
-
-        has_submitted_grn = (
-            db.query(SiteGRN.id)
-            .filter(
-                SiteGRN.job_id == job_id,
-                SiteGRN.status == "submitted",
-            )
-            .first()
-        )
-        if not has_submitted_grn:
+    # The GRN job is the material-receipt visit: one created Site GRN (any status)
+    # is its closure record, and it files no documents.
+    if normalize_job_type(db_job.type) == "grn":
+        if not db.query(SiteGRN.id).filter(SiteGRN.job_id == job_id).first():
             raise HTTPException(
                 status_code=400,
-                detail="The Site GRN for this job is not submitted yet. Ask your supervisor to submit it, then try again.",
+                detail="Create the Site GRN for this job before closing it.",
             )
 
     return db_job
@@ -1354,15 +1399,70 @@ def finish_job(
         raise HTTPException(status_code=500, detail="Could not finish the job.") from e
 
 
-def approve_job_creation(db: Session, job_id: int, admin_id: int = None):
-    """Superadmin approves a pending_approval job, moving it to created."""
+def reopen_job(db: Session, job_id: int, reason: str, admin_id: int):
+    """Superadmin puts a closed job back to in_progress and logs why."""
     try:
+        _lock_job(db, job_id)
+        db_job = get_job_by_id(db, job_id, user_id=None)
+        if db_job.status != "completed":
+            raise HTTPException(status_code=409, detail="Only a closed job can be reopened.")
+        if db_job.assigned_ip_id:
+            assign_ip(db, db_job.assigned_ip_id, admin_id, True, commit=False)
+        db_job.status = "in_progress"
+        # Finishing dropped future roster rows; put them back like resuming a pause.
+        fill_job_roster_defaults(db, db_job, admin_id, skip_conflicts=True)
+        db.add(
+            JobStatusLog(
+                job_id=job_id,
+                status="in_progress",
+                created_at=datetime.utcnow(),
+                notes=f"Job reopened: {reason}",
+                actor_type="admin",
+                actor_id=admin_id,
+            )
+        )
+        db.commit()
+        db.refresh(db_job)
+        return db_job
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.exception("Error reopening job")
+        raise HTTPException(status_code=500, detail="Could not reopen the job.") from e
+
+
+def approve_job_creation(
+    db: Session, job_id: int, admin_id: int = None, supervisor_id: int | None = None
+):
+    """Superadmin approves a pending_approval job, moving it to created.
+
+    A job parked on a superadmin, dev or city ops (CRM jobs) needs a real supervisor
+    chosen at approval; one already owned by a supervisor may keep it.
+    """
+    try:
+        _lock_job(db, job_id)
         db_job = get_job_by_id(db, job_id, user_id=None)
         if db_job.status != "pending_approval":
             raise HTTPException(
                 status_code=400,
                 detail=f"Job is not pending approval. Current status: {db_job.status}",
             )
+        owner = db.get(User, db_job.admin_assigned) if db_job.admin_assigned else None
+        if supervisor_id is None and (owner is None or is_manager(owner)):
+            raise HTTPException(
+                status_code=422, detail="Choose the supervisor for this job."
+            )
+        if supervisor_id is not None and supervisor_id != db_job.admin_assigned:
+            _validate_supervisor(db, supervisor_id)
+            db_job.admin_assigned = supervisor_id
+            if db_job.assigned_ip_id and not is_admin_allowed_for_ip(
+                db, db_job.assigned_ip_id, supervisor_id
+            ):
+                # The default installer isn't linked to the new supervisor.
+                _drop_stale_roster_entries(db, job_id, keep_ip_id=None)
+                db_job.assigned_ip_id = None
         db_job.status = "created"
         sync_job_roster_defaults(db, db_job, admin_id)
         db.add(
@@ -1392,6 +1492,7 @@ def reject_job_creation(
 ):
     """Superadmin rejects a pending_approval job."""
     try:
+        _lock_job(db, job_id)
         db_job = get_job_by_id(db, job_id, user_id=None)
         if db_job.status != "pending_approval":
             raise HTTPException(

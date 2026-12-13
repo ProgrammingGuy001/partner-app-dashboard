@@ -193,12 +193,11 @@ def sign_in(db: Session, claims: dict) -> User:
             # The address now belongs to a different Google account (recycled email).
             raise HubRefused("conflict")
         if user is None:
-            user = User(email=email, is_active=True)
+            user = User(email=email, is_active=True, is_approved=True)
             db.add(user)
         user.sso_sub = sub
     if not user.is_active:
         raise HubRefused("inactive")  # Deactivated here; the dashboard's own switch still wins.
-    user.is_approved = True
     if not (user.name or "").strip() and isinstance(claims.get("name"), str):
         user.name = claims["name"]
     _apply_role(user, role)

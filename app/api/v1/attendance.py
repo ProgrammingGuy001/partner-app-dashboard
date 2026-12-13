@@ -1,4 +1,3 @@
-from datetime import datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -6,6 +5,7 @@ from pydantic import ValidationError
 import logging
 
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_fully_verified_user
@@ -28,18 +28,15 @@ from app.services.sunday_attendance import (
 from app.model.media_document import MediaDocument
 from app.services.upload_service import read_validated_upload
 from app.utils.attendance_policy import (
-    ATTENDANCE_TIMEZONE,
-    CHECK_OUT_CUTOFF,
     attendance_business_date,
     ensure_attendance_window_open,
     is_sunday,
-    now_ist,
 )
 from app.utils.error_text import sanitize_validation_errors
 from app.utils.job_documents import document_label, site_report_slot
 from app.crud.checklist import checklist_items_pending
 from app.utils.geo import geofence_status
-from app.utils.roster_day import day_end_by_entry, day_entries, day_window
+from app.utils.roster_day import day_entries, day_window
 
 logger = logging.getLogger(__name__)
 
@@ -49,41 +46,32 @@ ATTENDANCE_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 ATTENDANCE_PHOTO_CONTENT_TYPES = {"image/jpeg", "image/png"}
 
 
-def _recorded_ist(record: DailyAttendance):
-    value = record.recorded_at
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(ATTENDANCE_TIMEZONE)
-
-
-def _report_status(record: DailyAttendance, day_slot_end: time | None = None) -> str | None:
-    if record.attendance_type != "check_out":
+def _report_status(record: DailyAttendance) -> str | None:
+    """Only whether a report is attached; there is no late or overdue cutoff."""
+    if record.attendance_type != "check_out" or not record.report_document_url:
         return None
-    if record.checkout_source == "auto":
-        return "auto_closed"
-    if not record.report_document_url:
-        return None
-    submitted_at = _recorded_ist(record)
-    cutoff = CHECK_OUT_CUTOFF
-    if record.roster_entry is not None:
-        cutoff = (
-            datetime.combine(record.attendance_date, day_slot_end or record.roster_entry.slot_end)
-            + timedelta(minutes=30)
-        ).time()
-    late = submitted_at.date() > record.attendance_date or submitted_at.time() > cutoff
-    return "submitted_late" if late else "submitted"
+    return "submitted"
 
 
 def _serialize(
     record: DailyAttendance,
     *,
     include_report_data: bool = True,
-    day_slot_end: time | None = None,
 ) -> dict:
     exclude = None if include_report_data else {"report_data"}
     result = DailyAttendanceResponse.model_validate(record).model_dump(mode="json", exclude=exclude)
-    result["report_status"] = _report_status(record, day_slot_end)
+    result["report_status"] = _report_status(record)
     return result
+
+
+def _existing_record(db: Session, ip_user_id: int, job_id: int, day, attendance_type: str):
+    """The row the DB unique key (ip, job, date, type) would collide with."""
+    return db.query(DailyAttendance).filter(
+        DailyAttendance.ip_user_id == ip_user_id,
+        DailyAttendance.job_id == job_id,
+        DailyAttendance.attendance_date == day,
+        DailyAttendance.attendance_type == attendance_type,
+    ).first()
 
 
 @router.post("", response_model=dict)
@@ -145,12 +133,14 @@ async def record_independent_attendance(
         job_type=job.type if job else None,
         slot_start=span_start if roster_entry else (job.slot_start if job else None),
     )
-    # Checking in starts (or resumes) the job; checking out works whatever state it is in.
-    if job and attendance_type == "check_in" and job.status not in {"created", "paused", "in_progress"}:
+    # Checking in starts a created job; checking out works whatever state it is in.
+    if job and attendance_type == "check_in" and job.status not in {"created", "in_progress"}:
         raise HTTPException(
             status_code=409,
             detail=(
-                "This job is waiting for approval. Ask your supervisor, then try again."
+                "Your supervisor paused this job. Ask them before you check in."
+                if job.status == "paused"
+                else "This job is waiting for approval. Ask your supervisor, then try again."
                 if job.status == "pending_approval"
                 else "This job is closed, so you cannot check in. Ask your supervisor if this is wrong."
             ),
@@ -183,6 +173,9 @@ async def record_independent_attendance(
             DailyAttendance.roster_entry_id.is_(None),
         )
         existing = existing_query.first()
+        if existing is None and job_id is not None:
+            # The DB unique ignores the roster slot, so check the same key it does.
+            existing = _existing_record(db, current_user.id, job_id, business_date, "check_in")
         if existing:
             raise HTTPException(status_code=409, detail="You have already checked in for this job today.")
 
@@ -213,10 +206,10 @@ async def record_independent_attendance(
 
         def open_for(record):
             check_out = check_outs.get(record.attendance_date)
-            # A manual check-out made without its report stays open for that report.
+            # A check-out made without its report (manual or automatic) stays open for it.
             return check_out is None or (
                 filing_report
-                and check_out.checkout_source == "manual"
+                and check_out.checkout_source in {"manual", "auto"}
                 and not check_out.report_document_url
             )
 
@@ -311,7 +304,8 @@ async def record_independent_attendance(
             uploaded_report.content_type,
         )
 
-    if attendance_type == "check_out" and report_document_url and job is not None:
+    # A completed job's closure documents are read-only: the report stays on the attendance row.
+    if attendance_type == "check_out" and report_document_url and job is not None and job.status != "completed":
         slot = site_report_slot(job.type)
         if slot:
             db.add(
@@ -336,11 +330,16 @@ async def record_independent_attendance(
         record = reportless_check_out
         record.report_document_url = report_document_url
         record.report_data = parsed_report.model_dump() if parsed_report else None
-        db.commit()
+        # checkout_source stays as it was: an auto check-out is still a day nobody checked out.
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            record = db.get(DailyAttendance, record.id)
         db.refresh(record)
         return {
             "message": "Daily report added to the check-out",
-            "attendance": _serialize(record, day_slot_end=span_end),
+            "attendance": _serialize(record),
             "job_status": job.status if job else None,
         }
 
@@ -363,9 +362,25 @@ async def record_independent_attendance(
         checkout_source="manual" if attendance_type == "check_out" else None,
     )
     db.add(record)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Double submit: the other request won. Answer with its record so a retry sees success.
+        db.rollback()
+        existing = (
+            _existing_record(db, current_user.id, job_id, record_date, attendance_type)
+            if job_id is not None
+            else None
+        )
+        if existing is None:
+            raise HTTPException(status_code=409, detail="Already recorded.")
+        return {
+            "message": "Already recorded",
+            "attendance": _serialize(existing),
+            "job_status": job.status if job else None,
+        }
     db.refresh(record)
-    if attendance_type == "check_in" and job and job.status in {"created", "paused"}:
+    if attendance_type == "check_in" and job and job.status == "created":
         try:
             start_job(db, job.id, ip_id=current_user.id)
         except HTTPException:
@@ -381,7 +396,7 @@ async def record_independent_attendance(
             if report_document_url
             else "Check-out recorded"
         ),
-        "attendance": _serialize(record, day_slot_end=span_end),
+        "attendance": _serialize(record),
         "job_status": job.status if job else None,
     }
     # Say what is still open rather than refusing the attendance over it.
@@ -439,43 +454,30 @@ def get_independent_attendance(
         DailyAttendance.attendance_type,
         DailyAttendance.report_document_url,
     ).all()
-    roster_slot_ends = day_end_by_entry(
-        db, [record.roster_entry_id for record in attendance_rows]
-    )
     checkouts = {
         (record.roster_entry_id, record.job_id, record.attendance_date): record
         for record in attendance_rows
         if record.attendance_type == "check_out" and record.report_document_url
     }
-    current = now_ist()
     missing_reports = []
     for record in attendance_rows:
         key = (record.roster_entry_id, record.job_id, record.attendance_date)
         if record.attendance_type != "check_in" or key in checkouts:
             continue
-        cutoff = roster_slot_ends.get(record.roster_entry_id, CHECK_OUT_CUTOFF)
-        if record.roster_entry_id:
-            cutoff = (datetime.combine(record.attendance_date, cutoff) + timedelta(minutes=30)).time()
-        overdue = record.attendance_date < current.date() or current.time() > cutoff
         missing_reports.append({
             "job_id": record.job_id,
             "roster_entry_id": record.roster_entry_id,
             "attendance_date": record.attendance_date.isoformat(),
-            "status": "overdue" if overdue else "missing",
+            "status": "missing",
         })
 
     page = base_query.order_by(DailyAttendance.recorded_at.desc()).offset(skip).limit(limit).all()
-    page_day_ends = day_end_by_entry(db, [record.roster_entry_id for record in page])
     return {
         "message": "Attendance records fetched",
         "skip": skip,
         "limit": limit,
         "records": [
-            _serialize(
-                record,
-                include_report_data=False,
-                day_slot_end=page_day_ends.get(record.roster_entry_id),
-            )
+            _serialize(record, include_report_data=False)
             for record in page
         ],
         "missing_reports": missing_reports,

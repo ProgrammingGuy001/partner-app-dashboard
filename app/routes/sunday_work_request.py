@@ -1,6 +1,7 @@
 from app.utils.admin_scope import is_manager, supervisor_ids
 from app.model.ip import IPAdminAssignment
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime
 from typing import List, Optional
 
@@ -46,6 +47,17 @@ def _load(db: Session, request_id: int) -> SundayWorkRequest:
     return request
 
 
+def _commit_new(db: Session, request: SundayWorkRequest) -> SundayWorkRequest:
+    """Commit a new request; a concurrent duplicate is a 409, never a 500."""
+    db.add(request)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A request for this Sunday already exists")
+    return _load(db, request.id)
+
+
 def _scope_requests(db, user, query):
     ids = supervisor_ids(db, user)
     if ids is not None:
@@ -78,10 +90,7 @@ def create_sunday_work_request(
         reason=data.reason,
         status="pending",
     )
-    db.add(request)
-    db.commit()
-    db.refresh(request)
-    return _load(db, request.id)
+    return _commit_new(db, request)
 
 
 @ip_router.get("", response_model=List[SundayWorkRequestResponse])
@@ -125,10 +134,7 @@ def create_supervisor_sunday_work_request(
         reason=data.reason,
         status="pending",
     )
-    db.add(request)
-    db.commit()
-    db.refresh(request)
-    return _load(db, request.id)
+    return _commit_new(db, request)
 
 
 @admin_router.get("", response_model=List[SundayWorkRequestResponse])

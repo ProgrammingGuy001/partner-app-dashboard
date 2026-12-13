@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { authAPI, rosterAPI, rosterConflictOf, type RosterConflict, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
 import { StatusBadge, type Status } from "@/components/StatusBadge";
 import { PageHeader } from "@/components/PageHeader";
+import { SheetSyncCard } from "@/components/SheetSyncCard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -461,11 +462,15 @@ export default function Roster() {
             <div className="flex items-center gap-2">
               <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
               <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
+              {/* Jump straight to any day, past or future; the week starts on the chosen day. */}
+              <Input type="date" aria-label="Go to date" value={weekStart} onChange={(event) => event.target.value && setWeekStart(event.target.value)} className="w-40" />
               <Button variant="outline" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
             </div>
           </>
         )}
       />
+
+      <SheetSyncCard refreshKeys={["roster", "supervisor-roster"]} />
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
         {isMobile ? null : <span className="text-muted-foreground">{formatDay(weekStart)} – {formatDay(weekEnd)}</span>}
@@ -507,7 +512,7 @@ export default function Roster() {
             <div className="sticky top-14 z-[5] -mx-4 space-y-2 border-b bg-background px-4 pb-3 pt-2">
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
-                <p className="flex-1 text-center text-sm font-medium tabular-nums">{formatDay(weekStart)} – {formatDay(weekEnd)}</p>
+                <Input type="date" aria-label="Go to date" value={selectedDay} onChange={(event) => { if (event.target.value) { setWeekStart(event.target.value); setPhoneDay(event.target.value); } }} className="flex-1" />
                 {days.includes(today) ? null : <Button variant="outline" size="sm" onClick={() => { setWeekStart(today); setPhoneDay(today); }}>Today</Button>}
                 <Button variant="ghost" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
               </div>

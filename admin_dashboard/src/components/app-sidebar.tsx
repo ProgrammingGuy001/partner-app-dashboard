@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Briefcase,
   CalendarCheck,
+  CalendarDays,
   CalendarRange,
   ClipboardCheck,
   ClipboardList,
@@ -33,6 +34,7 @@ const navGroups = [
     items: [
       { title: "Home", url: "/dashboard", icon: LayoutDashboard },
       { title: "Attendance", url: "/dashboard/attendance", icon: CalendarCheck },
+      { title: "Sunday requests", url: "/dashboard/sunday-requests", icon: CalendarDays },
     ],
   },
   {
@@ -93,7 +95,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     waiting.isError && !waiting.data ? "?" as const : parts.reduce<number>((total, n) => total + (n ?? 0), 0);
   const badges: Record<string, number | "?"> = {
     "/dashboard/workers": sum(waiting.data?.id_checks),
-    "/dashboard/jobs": sum(waiting.data?.job_approvals, waiting.data?.invoices),
+    "/dashboard/jobs": sum(waiting.data?.job_approvals),
     "/dashboard/purchase-orders": sum(waiting.data?.purchase_orders, waiting.data?.vendor_bills),
   };
   const peopleGroups = isManager

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CalendarCheck, ChevronLeft, ChevronRight, Download, Phone, UserCheck } from 'lucide-react';
 import {
@@ -17,7 +17,6 @@ import { AttendanceDetails } from '@/components/attendance/AttendanceDetails';
 import { fromAdmin, fromIp, timeOf, type Entry } from '@/components/attendance/entries';
 import MarkAttendanceDialog from '@/components/attendance/MarkAttendanceDialog';
 import MarkForSomeoneDialog from '@/components/attendance/MarkForSomeoneDialog';
-import { RequestSundayDialog, SundayRequestRow } from '@/components/attendance/SundayRequests';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -76,7 +75,6 @@ type Person = {
 function ipPeople(
   records: DailyAttendance[],
   summary: { name: string; phone: string; registered_at: string }[],
-  overduePhones: Set<string>,
   day: string,
   expectAbsent: boolean,
   rostered: { phone: string; job_name: string | null }[] | null | undefined,
@@ -104,17 +102,13 @@ function ipPeople(
     const out = recs.filter((r) => r.attendance_type === 'check_out').at(-1);
     let state: Pick<Person, 'tone' | 'label' | 'rank' | 'flag'>;
     if (!out) {
-      state = overduePhones.has(phone)
-        ? { tone: 'danger', label: 'Report overdue', rank: 1, flag: 'report' }
-        : { tone: 'success', label: 'Checked in', rank: 3, flag: null };
-    } else if (out.report_status === 'auto_closed') {
-      state = { tone: 'warning', label: 'No report sent', rank: 2, flag: 'report' };
-    } else if (out.report_status === 'submitted_late') {
-      state = { tone: 'warning', label: 'Report was late', rank: 2, flag: null };
+      state = { tone: 'success', label: 'Checked in', rank: 3, flag: null };
+    } else if (out.checkout_source === 'auto') {
+      state = { tone: 'warning', label: 'Did not check out', rank: 2, flag: 'report' };
     } else {
       state = { tone: 'success', label: 'Checked out', rank: 4, flag: null };
     }
-    return [{ ...base, ...state, sub: [`In at ${first}`, out && `out at ${timeOf(out.recorded_at)}`, jobs].filter(Boolean).join(', ') }];
+    return [{ ...base, ...state, sub: [recs.find((r) => r.sunday_label)?.sunday_label, `In at ${first}`, out && out.checkout_source !== 'auto' && `out at ${timeOf(out.recorded_at)}`, jobs].filter(Boolean).join(', ') }];
   });
 }
 
@@ -176,7 +170,6 @@ export default function Attendance() {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [markOpen, setMarkOpen] = useState(false);
   const [markForOpen, setMarkForOpen] = useState(false);
-  const [sundayOpen, setSundayOpen] = useState(false);
   const [exportFrom, setExportFrom] = useState(() => monthStart(todayIst()));
   const [exportTo, setExportTo] = useState(todayIst);
   const [exporting, setExporting] = useState(false);
@@ -211,9 +204,8 @@ export default function Attendance() {
   const ipRecords = useMemo(() => ip.data?.records ?? [], [ip.data]);
   const ipComplete = (ip.data?.total ?? 0) <= ipRecords.length;
   const allPeople = useMemo(() => {
-    const overdue = new Set((ip.data?.missing_reports ?? []).filter((m) => m.attendance_date === day && m.status === 'overdue').map((m) => m.phone));
     const list: Person[] = ip.data
-      ? ipPeople(ipRecords, ip.data.completion_summary ?? [], overdue, day, expectAbsent && ipComplete, ip.data.rostered)
+      ? ipPeople(ipRecords, ip.data.completion_summary ?? [], day, expectAbsent && ipComplete, ip.data.rostered)
       : [];
     if (global && admins.data) {
       list.push(...adminPeople(admins.data.records, admins.data.completion_summary ?? [], day, expectAbsent && admins.data.total <= admins.data.records.length, admins.data.rostered));
@@ -233,9 +225,7 @@ export default function Attendance() {
   const opened = allPeople.find((p) => p.key === openKey);
   const markedToday = !global && people.some((p) => p.role === 'You' && p.entries.length) && day === today;
 
-  const requests = sunday.data ?? [];
-  const pending = requests.filter((r) => r.status === 'pending');
-  const earlier = requests.filter((r) => r.status !== 'pending').slice(0, 10);
+  const pending = (sunday.data ?? []).filter((r) => r.status === 'pending');
 
   const loading = userLoading || ip.isLoading || admins.isLoading || mine.isLoading;
   const failures = [
@@ -310,13 +300,18 @@ export default function Attendance() {
           {sunday.isError ? (
             <Alert variant="destructive">
               <AlertDescription className="flex flex-wrap items-center gap-3">
-                Sunday work requests could not be loaded.
+                Sunday requests could not be counted.
                 <Button variant="outline" size="sm" onClick={() => sunday.refetch()}>Try again</Button>
               </AlertDescription>
             </Alert>
           ) : null}
           {sunday.isLoading ? <Skeleton className="h-12 w-full" /> : null}
-          {pending.map((req) => <SundayRequestRow key={req.id} req={req} canReview={global} />)}
+          {pending.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <p className="text-sm font-medium">{pending.length} Sunday {pending.length === 1 ? 'request is' : 'requests are'} waiting</p>
+              <Button size="sm" variant="outline" asChild><Link to="/dashboard/sunday-requests">Review</Link></Button>
+            </div>
+          ) : null}
           {absent > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 py-3">
               <p className="text-sm font-medium">{absent} {absent === 1 ? 'person has' : 'people have'} not checked in on {longDay(day)}</p>
@@ -371,7 +366,7 @@ export default function Attendance() {
               <AlertDescription>Too many records to show for one day. Use "Download spreadsheet" at the top of the page to see all of them. Missing check-ins are hidden until then.</AlertDescription>
             </Alert>
           ) : null}
-          {isSunday && !loading ? <p className="text-sm text-muted-foreground">Sunday is a day off, so nobody is marked as missing. Only people with an approved request will show.</p> : null}
+          {isSunday && !loading ? <p className="text-sm text-muted-foreground">Sunday is a day off, so nobody is marked as missing. Days without an approved Sunday request are labelled for payroll.</p> : null}
           {day > today ? <p className="text-sm text-muted-foreground">This day has not happened yet.</p> : null}
 
           {loading ? (
@@ -395,13 +390,6 @@ export default function Attendance() {
             <details className="pt-2">
               <summary className="cursor-pointer text-sm font-medium">Not rostered today ({idle.length})</summary>
               <ul className="divide-y">{idle.map((p) => <PersonRow key={p.key} person={p} onOpen={() => setOpenKey(p.key)} />)}</ul>
-            </details>
-          ) : null}
-
-          {earlier.length ? (
-            <details className="pt-2">
-              <summary className="cursor-pointer text-sm font-medium">Earlier Sunday requests ({earlier.length})</summary>
-              <div className="divide-y">{earlier.map((req) => <SundayRequestRow key={req.id} req={req} canReview={false} />)}</div>
             </details>
           ) : null}
         </CardContent>
@@ -442,13 +430,6 @@ export default function Attendance() {
         </CardContent>
       </Card>
 
-      {!global ? (
-        <details className="rounded-lg border p-4">
-          <summary className="cursor-pointer text-sm font-medium">More options</summary>
-          <div className="mt-4"><Button variant="outline" onClick={() => setSundayOpen(true)}>Ask to work on a Sunday</Button></div>
-        </details>
-      ) : null}
-
       {opened ? (
         <AttendanceDetails
           who={opened.name}
@@ -459,7 +440,6 @@ export default function Attendance() {
         />
       ) : null}
       {!global ? <MarkAttendanceDialog open={markOpen} onClose={() => setMarkOpen(false)} /> : null}
-      {!global ? <RequestSundayDialog open={sundayOpen} onOpenChange={setSundayOpen} /> : null}
     </div>
   );
 }

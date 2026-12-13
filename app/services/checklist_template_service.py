@@ -5,7 +5,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 from sqlalchemy.orm import Session
 
-from app.model.job import Checklist, ChecklistItem, JobChecklistItemStatus
+from app.model.job import Checklist, ChecklistItem
 
 
 CHECKLIST_WORKBOOK = (
@@ -197,7 +197,12 @@ def _match_existing_items(
 def sync_checklist_templates(
     db: Session, workbook_path: Path = CHECKLIST_WORKBOOK
 ) -> None:
-    """Replace global checklist templates from the supplied workbook without changing existing item IDs."""
+    """Insert checklist templates and items missing from the workbook; never change existing ones.
+
+    A checklist is "missing" when no row has its canonical name or a legacy alias; an
+    item is missing when no existing item fuzzy-matches (>=0.70) its workbook text.
+    Superadmin edits to names, wording, order and deletions-by-rename are never undone.
+    """
     workbook = load_workbook(workbook_path, read_only=True, data_only=True)
     try:
         for (
@@ -214,12 +219,12 @@ def sync_checklist_templates(
                 .first()
             )
             if checklist is None:
-                checklist = Checklist(name=canonical_name)
+                checklist = Checklist(
+                    name=canonical_name,
+                    description="Download the printable PDF, complete it on site, then upload the finished checklist.",
+                )
                 db.add(checklist)
                 db.flush()
-
-            checklist.name = canonical_name
-            checklist.description = "Download the printable PDF, complete it on site, then upload the finished checklist."
 
             sheet = workbook[sheet_name]
             texts = [
@@ -228,47 +233,18 @@ def sync_checklist_templates(
             if any(not text for text in texts):
                 raise ValueError(f"Blank checklist item found in {sheet_name}")
 
-            existing = sorted(
-                checklist.checklist_items, key=lambda item: (item.position, item.id)
-            )
-            # ponytail: fuzzy reuse preserves job history across wording edits; add stable workbook keys if imports become user-configurable.
+            existing = list(checklist.checklist_items)
+            # ponytail: fuzzy match keeps reworded items from being re-added; add stable workbook keys if imports become user-configurable.
             matches = _match_existing_items(existing, texts)
-            matched_ids = {item.id for item in matches.values()}
-
-            # Free every final position before reordering. PostgreSQL checks the
-            # unique (checklist_id, position) constraint during each UPDATE.
-            temporary_start = (
-                max(len(texts), max((item.position for item in existing), default=0))
-                + len(existing)
-                + 1
-            )
-            for offset, item in enumerate(existing):
-                item.position = temporary_start + offset
-            db.flush()
-
+            next_position = max((item.position for item in existing), default=0) + 1
             for index, text in enumerate(texts):
-                item = matches.get(index)
-                if item is None:
-                    item = ChecklistItem(checklist_id=checklist.id)
-                    db.add(item)
-                item.text = text
-                item.position = index + 1
-
-            preserved_position = len(texts) + 1
-            for item in existing:
-                if item.id in matched_ids:
-                    continue
-                has_history = (
-                    db.query(JobChecklistItemStatus.id)
-                    .filter(JobChecklistItemStatus.checklist_item_id == item.id)
-                    .first()
-                    is not None
-                )
-                if not has_history:
-                    db.delete(item)
-                else:
-                    item.position = preserved_position
-                    preserved_position += 1
+                if index not in matches:
+                    db.add(
+                        ChecklistItem(
+                            checklist_id=checklist.id, text=text, position=next_position
+                        )
+                    )
+                    next_position += 1
 
         db.commit()
     except Exception:

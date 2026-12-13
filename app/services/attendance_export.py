@@ -17,6 +17,7 @@ from app.model.attendance import DailyAttendance
 from app.model.ip import ip
 from app.model.job import Customer, Job
 from app.model.roster import JobRosterEntry, SupervisorRosterEntry
+from app.model.sunday_work_request import SundayWorkRequest
 from app.model.user import User
 from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, to_ist_date
 
@@ -97,6 +98,22 @@ def _status(planned: bool, checked_in: bool, elsewhere: bool, day: date, today: 
     if day > today:
         return "Scheduled"
     return "Not checked in yet" if day == today else "Absent"
+
+
+SUNDAY_LABELS = {"rejected": "Sunday: not approved", "pending": "Sunday: pending"}
+
+
+def sunday_labels(db: Session, date_from: date, date_to: date) -> dict[tuple, str]:
+    """(role, person id, day) -> label for Sundays whose request is rejected or pending.
+    Approved Sundays (and days without a request) get no label. Attendance itself stays."""
+    labels = {}
+    for req in db.query(SundayWorkRequest).filter(
+        SundayWorkRequest.request_date.between(date_from, date_to),
+        SundayWorkRequest.status.in_(tuple(SUNDAY_LABELS)),
+    ):
+        key = ("ip", req.ip_user_id, req.request_date) if req.ip_user_id else ("supervisor", req.admin_id, req.request_date)
+        labels[key] = SUNDAY_LABELS[req.status]
+    return labels
 
 
 def _site_names(db: Session, job_ids: set) -> dict:
@@ -188,6 +205,7 @@ def deployment_rows(
         for u in admins.all():
             people[("supervisor", u.id)] = (u.name or u.email, u.phone_number or "")
 
+    sunday = sunday_labels(db, date_from, date_to)
     sites = _site_names(db, {key[3] for key in [*plan, *actual] if key[3]})
 
     def site_of(role: str, job_id: int | None) -> tuple[str, str]:
@@ -219,7 +237,10 @@ def deployment_rows(
             when = check_in.recorded_at if role == "ip" else check_in.marked_at
         checked_out = ""
         if check_out is not None:
-            checked_out = "Auto at midnight" if check_out.checkout_source == "auto" else _hhmm(check_out.recorded_at)
+            checked_out = "Did not check out" if check_out.checkout_source == "auto" else _hhmm(check_out.recorded_at)
+        status = _status(key in plan, check_in is not None, bool(elsewhere), day, today)
+        if (role, person, day) in sunday:
+            status = f"{status} ({sunday[(role, person, day)]})"
         rows.append([
             day.isoformat(),
             "Installer" if role == "ip" else "Supervisor",
@@ -228,7 +249,7 @@ def deployment_rows(
             site,
             city,
             ", ".join(plan.get(key, [])) or "Not rostered",
-            _status(key in plan, check_in is not None, bool(elsewhere), day, today),
+            status,
             _hhmm(when),
             check_in.distance_meters if check_in else None,
             _fence_label(check_in.within_geofence) if check_in else "",

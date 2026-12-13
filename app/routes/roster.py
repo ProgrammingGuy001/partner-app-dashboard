@@ -763,6 +763,8 @@ def delete_roster_entry(
         )
     # The job keeps its IP: dated rows mirror the assignment, they do not own it.
     # Dropping the last day means "nothing scheduled yet", not "unassigned".
+    # Remember the empty slot so the nightly refill doesn't re-add the default.
+    _mark_cleared(db, entry.job_id, entry.work_date, entry.slot_number)
     db.delete(entry)
     db.commit()
 

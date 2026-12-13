@@ -28,6 +28,7 @@ const BOMHistory = React.lazy(() => import('@/pages/BOMHistory'));
 const SiteRequisite = React.lazy(() => import('@/pages/SiteRequisite'));
 const SiteRequisiteReview = React.lazy(() => import('@/pages/SiteRequisiteReview'));
 const Attendance = React.lazy(() => import('@/pages/Attendance'));
+const SundayRequests = React.lazy(() => import('@/pages/SundayRequests'));
 const Roster = React.lazy(() => import('@/pages/Roster'));
 const SiteGRN = React.lazy(() => import('@/pages/SiteGRN'));
 const PurchaseOrders = React.lazy(() => import('@/pages/PurchaseOrders'));
@@ -134,6 +135,7 @@ function App() {
                 <Route path="review" element={<SiteRequisiteReview />} />
               </Route>
               <Route path="attendance" element={<Attendance />} />
+              <Route path="sunday-requests" element={<SundayRequests />} />
               <Route path="roster" element={<Roster />} />
               <Route path="site-grn" element={<SiteGRN />} />
               <Route path="purchase-orders" element={<PurchaseOrders />} />

@@ -1,9 +1,9 @@
 import React, { lazy, Suspense, useEffect, useState, useMemo } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { authAPI, jobAPI, type InvoiceRequest, type Job, type IPUser } from '@/api/services';
+import { SheetSyncCard } from '@/components/SheetSyncCard';
+import { authAPI, type Job, type IPUser } from '@/api/services';
 import {
-  useApproveJobCreation,
   useDeleteJob,
   useJobs,
   usePendingApprovalJobs,
@@ -14,6 +14,7 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, Histo
 // Modals load on first open, so the jobs list does not ship the form (and its map) up front.
 const JobFormModal = lazy(() => import('@/components/JobFormModal'));
 const JobActionsModal = lazy(() => import('@/components/JobActionsModal'));
+const ApproveJobDialog = lazy(() => import('@/components/ApproveJobDialog'));
 const CloseJobDialog = lazy(() => import('@/components/CloseJobDialog'));
 import { StatusBadge } from '@/components/StatusBadge';
 import { PageHeader } from '@/components/PageHeader';
@@ -43,8 +44,6 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { toast } from "sonner";
-import { getApiErrorMessage } from '@/lib/apiError';
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All' },
@@ -140,7 +139,7 @@ const Jobs: React.FC = () => {
   const [editingJob, setEditingJob] = useState<Job | null>(null);
   const [actionJob, setActionJob] = useState<Job | null>(null);
   const [closingJob, setClosingJob] = useState<Job | null>(null);
-  const [actionModalTab, setActionModalTab] = useState<'actions' | 'checklists'>('actions');
+  const [approvingJob, setApprovingJob] = useState<Job | null>(null);
   // One confirmation for everything that cannot be undone.
   const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; safe?: boolean; needsReason?: boolean; run: (reason: string) => Promise<unknown> | void } | null>(null);
   const [reason, setReason] = useState('');
@@ -161,21 +160,13 @@ const Jobs: React.FC = () => {
     staleTime: 1000 * 60 * 5,
   });
   const isSuperadmin = Boolean(currentUser?.is_superadmin || currentUser?.is_dev || currentUser?.is_city_ops);
-  const invoicesQuery = useQuery({
-    queryKey: ['jobs', 'invoice-requests', 'pending'],
-    queryFn: () => jobAPI.getPendingInvoiceRequests(),
-    staleTime: 60 * 1000,
-  });
-  const { data: pendingInvoiceData, isLoading: pendingInvoicesLoading, refetch: refetchPendingInvoices } = invoicesQuery;
   const pendingJobsQuery = usePendingApprovalJobs(isSuperadmin);
   const { data: pendingJobs = [], isLoading: pendingLoading, refetch: refetchPendingJobs } = pendingJobsQuery;
   const approvalsFailed = [
     { label: 'Jobs waiting for approval', query: pendingJobsQuery },
-    { label: 'Invoice requests', query: invoicesQuery },
-  ].filter(({ query }) => query.isError && (query !== invoicesQuery ? isSuperadmin : true));
+  ].filter(({ query }) => query.isError && isSuperadmin);
 
   const deleteJobMutation = useDeleteJob();
-  const approveJobMutation = useApproveJobCreation();
   const rejectJobMutation = useRejectJobCreation();
 
   const { data: workersData, isLoading: workersLoading } = useIPUsers();
@@ -187,21 +178,6 @@ const Jobs: React.FC = () => {
     if (!ipId) return null;
     const worker = workers.find(w => w.id === ipId);
     return worker ? `${worker.first_name} ${worker.last_name}` : 'Unknown';
-  };
-
-  const handleReviewInvoice = async (request: InvoiceRequest) => {
-    if (!request.job_id) {
-      toast.error('This invoice request is not linked to a job. Ask the person who raised it to send it again.');
-      return;
-    }
-    try {
-      const job = jobs.find((item) => item.id === request.job_id)
-        || await jobAPI.getById(request.job_id);
-      setActionJob(job);
-      setActionModalTab('actions');
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, 'Could not open this invoice request. Check your internet and try again.'));
-    }
   };
 
   const askDelete = (job: Job) => setConfirm({
@@ -222,7 +198,7 @@ const Jobs: React.FC = () => {
 
   // Deep links like /dashboard/jobs#job-approvals: scroll once the sections exist.
   const { hash } = useLocation();
-  const approvalsReady = !pendingLoading && !pendingInvoicesLoading;
+  const approvalsReady = !pendingLoading;
   useEffect(() => {
     if (hash !== '#job-approvals' || !approvalsReady) return;
     const section = document.getElementById('job-approvals');
@@ -239,7 +215,6 @@ const Jobs: React.FC = () => {
     setShowCreateModal(false);
     setEditingJob(null);
     setActionJob(null);
-    refetchPendingInvoices();
   };
 
   const isLoading = jobsLoading || workersLoading;
@@ -258,6 +233,7 @@ const Jobs: React.FC = () => {
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-6 lg:gap-7">
+      <SheetSyncCard refreshKeys={['jobs']} />
       <PageHeader
         title="Jobs"
         description="Find a job, or create a new one"
@@ -295,20 +271,12 @@ const Jobs: React.FC = () => {
             isLoading={pendingLoading || workersLoading}
             getWorkerName={getWorkerName}
             onEdit={(job) => setEditingJob(job)}
-            onApprove={(id) => setConfirm({ title: 'Approve this job?', text: 'The installer can start work on it once you approve.', action: 'Yes, approve', safe: true, run: () => approveJobMutation.mutate(id) })}
+            onApprove={(id) => setApprovingJob(pendingJobs.find((job) => job.id === id) ?? null)}
             onReject={askRejectJob}
-            isMutating={approveJobMutation.isPending || rejectJobMutation.isPending}
+            isMutating={rejectJobMutation.isPending}
           />
         )}
 
-        {(pendingInvoicesLoading || (pendingInvoiceData?.requests?.length ?? 0) > 0) && (
-          <PendingInvoiceSection
-            requests={pendingInvoiceData?.requests || []}
-            isLoading={pendingInvoicesLoading}
-            onReview={handleReviewInvoice}
-            isManager={isSuperadmin}
-          />
-        )}
       </div>
 
       <Card>
@@ -432,6 +400,7 @@ const Jobs: React.FC = () => {
       </AlertDialog>
 
       <Suspense fallback={null}>
+      {approvingJob && <ApproveJobDialog job={approvingJob} onClose={() => setApprovingJob(null)} />}
       {showCreateModal && (
         <JobFormModal
           onClose={() => setShowCreateModal(false)}
@@ -456,7 +425,6 @@ const Jobs: React.FC = () => {
       {actionJob && (
         <JobActionsModal
           job={actionJob}
-          initialTab={actionModalTab}
           onClose={() => setActionJob(null)}
           onSuccess={handleSuccess}
         />
@@ -467,42 +435,6 @@ const Jobs: React.FC = () => {
 };
 
 // Sub-components
-const PendingInvoiceSection: React.FC<{
-  requests: InvoiceRequest[];
-  isLoading: boolean;
-  onReview: (request: InvoiceRequest) => void;
-  isManager: boolean;
-}> = ({ requests, isLoading, onReview, isManager }) => (
-  <Card className="shadow-none">
-    <CardHeader>
-      <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="size-4 text-warning" /> Invoices to check</CardTitle>
-      <CardDescription>{isManager ? 'Open each one, check the work, then approve or reject it.' : 'Only a manager can approve payouts.'}</CardDescription>
-    </CardHeader>
-    <CardContent>
-      {isLoading ? (
-        <TableSkeleton />
-      ) : (
-        <div className="grid gap-3 lg:grid-cols-2">
-          {requests.map((request) => (
-            <Card key={request.id} className="gap-0 py-0 shadow-none sm:gap-0 sm:py-0"><CardContent className="p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="truncate text-sm font-semibold">{request.job_name || `Job #${request.job_id}`}</h3>
-                  <p className="mt-1 text-xs text-muted-foreground">Requested {new Date(request.requested_at).toLocaleDateString('en-IN')}</p>
-                </div>
-                <StatusBadge status="warning">Waiting</StatusBadge>
-              </div>
-              {request.completion_percentage != null && <p className="mt-3 text-sm">Completion: {request.completion_percentage}%</p>}
-              {request.notes && <p className="mt-2 whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">{request.notes}</p>}
-              <Button className="mt-4 w-full sm:w-auto" size="sm" onClick={() => onReview(request)}>Open invoice</Button>
-            </CardContent></Card>
-          ))}
-        </div>
-      )}
-    </CardContent>
-  </Card>
-);
-
 const PendingApprovalSection: React.FC<{
   jobs: Job[];
   workers: IPUser[];

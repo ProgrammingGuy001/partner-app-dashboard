@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { devAPI } from '@/api/services';
-import { timeOf, type Entry } from './entries';
+import { entryTime, type Entry } from './entries';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -40,7 +40,7 @@ function DeleteEntry({ entry, who }: Readonly<{ entry: Entry; who: string }>) {
           <DialogHeader>
             <DialogTitle>Delete this record?</DialogTitle>
             <DialogDescription>
-              {who} will no longer show as "{entry.title.toLowerCase()}" at {timeOf(entry.at)}. This cannot be undone. Your reason is saved in the audit log.
+              {who} will no longer show as "{entry.title.toLowerCase()}"{entryTime(entry)}. This cannot be undone. Your reason is saved in the audit log.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
@@ -76,13 +76,10 @@ export function AttendanceDetails({ who, dayLabel, entries, canDelete, onClose }
         <div className="min-h-0 flex-1 divide-y overflow-y-auto">
           {entries.map((e) => (
             <div key={`${e.subject}-${e.id}`} className="space-y-2 py-3 first:pt-0">
-              <p className="font-medium">{e.title} at {timeOf(e.at)}</p>
-              {e.job ? <p className="text-sm text-muted-foreground">{e.job}</p> : null}
-              <p className="text-sm">
-                {e.place ? `${e.place}. ` : ''}{e.fence}.{' '}
-                {e.mapUrl ? <a className="font-medium text-primary underline underline-offset-4" href={e.mapUrl} target="_blank" rel="noreferrer">Open in Maps</a> : null}
-              </p>
+              <p className="font-medium">{e.title}{entryTime(e)}</p>
+              {e.place ? <p className="text-sm">{e.place}</p> : null}
               {e.notes ? <p className="text-sm text-muted-foreground">Note: {e.notes}</p> : null}
+              {e.dayNote ? <p className="text-sm font-medium text-warning">{e.dayNote}</p> : null}
               {e.reportNote ? <p className="text-sm text-warning">{e.reportNote}</p> : null}
               <div className="flex flex-wrap items-center gap-3">
                 {e.photo ? (

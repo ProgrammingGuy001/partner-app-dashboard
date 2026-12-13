@@ -51,7 +51,7 @@ from app.crud.checklist import (
     get_job_checklists_status,
     replace_job_type_checklist_mapping,
 )
-from app.crud.job import get_job_by_id
+from app.crud.job import get_job_by_id, require_open
 
 router = APIRouter(prefix="/checklists", tags=["Checklists"])
 
@@ -153,7 +153,7 @@ async def upload_job_checklist_document(
     current_user = Depends(get_current_user),
 ):
     """Attach a completed checklist document to the job checklist."""
-    _authorize_job(db, job_id, current_user)
+    require_open(_authorize_job(db, job_id, current_user))
     job_checklist = get_assigned_job_checklist(db, job_id, checklist_id)
     upload = await read_validated_upload(
         file,
@@ -240,7 +240,7 @@ def delete_existing_checklist_item(item_id: int, db: Session = Depends(get_db), 
 def create_new_job_checklist(
     job_checklist: JobChecklistCreate, db: Session = Depends(get_db), current_user = Depends(get_current_user)
 ):
-    _authorize_job(db, job_checklist.job_id, current_user)
+    require_open(_authorize_job(db, job_checklist.job_id, current_user))
     return create_job_checklist(db, job_checklist)
 
 
@@ -249,7 +249,7 @@ def create_new_job_checklist(
 def create_new_job_checklist_item_status(
     status: JobChecklistItemStatusCreate, db: Session = Depends(get_db), current_user = Depends(get_current_user)
 ):
-    _authorize_job(db, status.job_id, current_user)
+    require_open(_authorize_job(db, status.job_id, current_user))
     return create_job_checklist_item_status(db, status)
 
 
@@ -278,5 +278,5 @@ def update_existing_job_checklist_item_status(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user)
 ):
-    _authorize_job(db, job_id, current_user)
+    require_open(_authorize_job(db, job_id, current_user))
     return update_job_checklist_item_status(db, job_id, item_id, status)

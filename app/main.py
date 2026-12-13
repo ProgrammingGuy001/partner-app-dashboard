@@ -30,6 +30,7 @@ from app.routes.job import router as job_router
 from app.routes.job_rate import router as job_rate_router
 from app.routes.purchase_order import router as purchase_order_router
 from app.routes.roster import admin_router as roster_admin_router, ip_router as roster_ip_router
+from app.routes.sheets import router as sheets_router
 from app.routes.sunday_work_request import (
     admin_router as sunday_work_request_admin_router,
     ip_router as sunday_work_request_ip_router,
@@ -222,6 +223,7 @@ app.include_router(grn_ip_router)
 app.include_router(purchase_order_router)
 app.include_router(roster_admin_router)
 app.include_router(roster_ip_router)
+app.include_router(sheets_router)
 app.include_router(sunday_work_request_admin_router)
 app.include_router(sunday_work_request_ip_router)
 app.include_router(crm_webhook_router)  # /webhooks/crm

@@ -116,6 +116,7 @@ const Team: React.FC = () => {
                           <div className="flex flex-wrap gap-1">
                             <Badge variant="secondary">{ROLE_LABEL[m.role]}</Badge>
                             {!m.is_active && <Badge variant="destructive">Disabled</Badge>}
+                            {m.sso_linked && <span className="text-xs text-muted-foreground">Role set in centralauth</span>}
                           </div>
                         </TableCell>
                         <TableCell>

@@ -1,3 +1,4 @@
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from fastapi import HTTPException
 from app.model.job import (
@@ -195,6 +196,8 @@ def replace_job_type_checklist_mapping(
         job
         for job in db.query(Job).all()
         if normalize_job_type(job.job_type) == normalized
+        # Running and finished jobs keep the checklists they started with.
+        and job.status in ("pending_approval", "created")
     ]
 
     for job in jobs:
@@ -344,11 +347,17 @@ def update_job_checklist_item_status(
         create_data['job_id'] = job_id
         create_data['checklist_item_id'] = checklist_item_id
 
-        db_status = JobChecklistItemStatus(**create_data)
-        db.add(db_status)
-        db.commit()
-        db.refresh(db_status)
-        return db_status
+        try:
+            with db.begin_nested():
+                db.add(JobChecklistItemStatus(**create_data))
+        except IntegrityError:
+            # A concurrent first write won; fall through and update its row.
+            db_status = get_job_checklist_item_status(db, job_id, checklist_item_id)
+            if not db_status:
+                raise
+        else:
+            db.commit()
+            return get_job_checklist_item_status(db, job_id, checklist_item_id)
 
     update_data = status.model_dump(exclude_unset=True)
     if update_data.get('review_status') == 'approved' or update_data.get('is_approved') is True:

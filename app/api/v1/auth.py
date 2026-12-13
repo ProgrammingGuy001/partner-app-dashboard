@@ -15,9 +15,10 @@ from app.core.security import (
     create_refresh_token,
     decode_access_token,
     decode_refresh_token,
-    revoke_refresh_tokens,
+    revoke_refresh_token,
     set_bearer_cookie,
     store_refresh_token,
+    token_kind,
     strip_bearer_prefix,
 )
 
@@ -66,7 +67,7 @@ def register_user(request: Request, user_data: UserRegistration, db: Session = D
         city=user_data.city,
         pincode=int(user_data.pincode),
         is_phone_verified=False,
-        is_internal=user_data.is_internal,
+        is_internal=False,  # self-registration is always an external installer
     )
 
     db.add(new_user)
@@ -136,8 +137,8 @@ def verify_otp(request: Request, otp_data: OTPVerification, response: Response, 
     db.refresh(user)
 
     # Generate access token
-    access_token = create_access_token(data={"sub": str(user.id)})
-    refresh_token = create_refresh_token(data={"sub": str(user.id)})
+    access_token = create_access_token(data={"sub": str(user.id), "kind": "ip"})
+    refresh_token = create_refresh_token(data={"sub": str(user.id), "kind": "ip"})
     store_refresh_token(db, str(user.id), refresh_token)
     set_bearer_cookie(response, key=settings.IP_AUTH_COOKIE_NAME, token=access_token)
     set_bearer_cookie(
@@ -211,7 +212,8 @@ def refresh_token(
     refresh_token_value = strip_bearer_prefix(refresh_token_value)
 
     payload = decode_refresh_token(refresh_token_value)
-    if not payload or "sub" not in payload:
+    # An admin's refresh token must go to the admin endpoint (Keycloak re-check); not consumed here.
+    if not payload or "sub" not in payload or token_kind(payload) != "ip":
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
 
     # Single-use rotation: the presented token must exist server-side and is
@@ -220,8 +222,8 @@ def refresh_token(
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
 
     sub = payload["sub"]
-    access_token = create_access_token(data={"sub": sub})
-    new_refresh_token = create_refresh_token(data={"sub": sub})
+    access_token = create_access_token(data={"sub": sub, "kind": "ip"})
+    new_refresh_token = create_refresh_token(data={"sub": sub, "kind": "ip"})
     store_refresh_token(db, sub, new_refresh_token)
     set_bearer_cookie(response, key=settings.IP_AUTH_COOKIE_NAME, token=access_token)
     set_bearer_cookie(
@@ -246,6 +248,7 @@ def read_users_me(current_user: Union[ip, User] = Depends(get_current_user)):
 
 @router.post("/logout")
 def logout(
+    request: Request,
     response: Response,
     current_user: Union[ip, User] = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -257,9 +260,10 @@ def logout(
     clear_cookie(response, key="access_token")
     clear_cookie(response, key=settings.IP_REFRESH_COOKIE_NAME)
 
-    # Revoke all refresh tokens for this account so stolen tokens die with the session.
-    subject = str(current_user.id) if isinstance(current_user, ip) else current_user.email
-    revoke_refresh_tokens(db, subject)
+    # Revoke only this device's refresh token; other devices stay signed in.
+    token = strip_bearer_prefix(request.cookies.get(settings.IP_REFRESH_COOKIE_NAME))
+    if token:
+        revoke_refresh_token(db, token)
 
     if isinstance(current_user, ip):
         # Do NOT reset is_phone_verified — that flag records a permanent one-time

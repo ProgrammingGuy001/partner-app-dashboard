@@ -20,7 +20,7 @@ def compile_array_for_sqlite(_type, _compiler, **_kwargs):
     return "JSON"
 
 
-def test_sync_vacates_unique_positions_before_reordering():
+def test_sync_never_reorders_or_deletes_existing_items():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
@@ -50,8 +50,8 @@ def test_sync_vacates_unique_positions_before_reordering():
         sync_checklist_templates(db)
         sync_checklist_templates(db)
 
-        assert db.get(ChecklistItem, matched_id).position == 4
-        assert db.get(ChecklistItem, stale_id) is None
+        assert db.get(ChecklistItem, matched_id).position == 3
+        assert db.get(ChecklistItem, stale_id).position == 4
 
 
 def test_every_checklist_uses_its_supplied_pdf_template():
