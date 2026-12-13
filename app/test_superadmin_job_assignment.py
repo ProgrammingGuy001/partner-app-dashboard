@@ -170,8 +170,7 @@ def test_external_ip_requires_a_job_supervisor():
         assert error.value.status_code == 400
 
 
-def test_adding_an_external_ip_to_an_existing_job_updates_its_roster():
-    # Rosters only fill from today on, so the job must be dated relative to now.
+def test_adding_an_external_ip_to_an_existing_job_does_not_create_visits():
     day = now_ist().date() + timedelta(days=1)
     with _session() as db:
         supervisor, superadmin = _admins(db)
@@ -202,8 +201,8 @@ def test_adding_an_external_ip_to_an_existing_job_updates_its_roster():
             is_superadmin=True,
         )
 
-        entry = db.query(JobRosterEntry).filter_by(job_id=job.id).one()
-        assert entry.ip_user_id == updated.assigned_ip_id
+        assert updated.assigned_ip_id is not None
+        assert db.query(JobRosterEntry).filter_by(job_id=job.id).count() == 0
 
 
 def test_superadmin_can_edit_the_existing_customer_attached_to_a_job():

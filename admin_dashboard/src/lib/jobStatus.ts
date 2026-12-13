@@ -17,6 +17,10 @@ export function jobStatusMeta(status?: string | null): { label: string; tone: St
 
 const todayIST = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
+export function needsDailyStart(job: { status?: string | null; started_on?: string | null; paused_on?: string | null }): boolean {
+  return job.status === 'in_progress' && job.started_on !== todayIST() && !isPausedToday(job);
+}
+
 /** True when the site was paused for today only (it is back on the roster tomorrow). */
 export function isPausedToday(job: { status?: string | null; paused_on?: string | null }): boolean {
   return Boolean(job.paused_on && job.paused_on === todayIST() && job.status !== 'completed' && job.status !== 'creation_rejected');

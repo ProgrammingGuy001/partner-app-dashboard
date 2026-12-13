@@ -1,19 +1,15 @@
-"""A superadmin can give a job an installer who is busy elsewhere today.
-
-The busy slots are skipped; anyone else still gets the 409.
-"""
+"""Default installer assignments never move or create dated visits."""
 from datetime import date, datetime, time
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
 import app.model  # noqa: F401 - register every referenced table
-from app.crud.job import sync_job_roster_defaults, update_job
+from app.crud.job import update_job
 from app.database import Base
 from app.model.ip import IPAdminAssignment, ip
 from app.model.job import Customer, Job
@@ -32,7 +28,8 @@ TODAY = date(2026, 12, 12)
 NOW = datetime(2026, 12, 12, 9, tzinfo=ATTENDANCE_TIMEZONE)
 
 
-def test_superadmin_moves_a_busy_installer_and_busy_slots_are_skipped():
+@pytest.mark.parametrize("is_superadmin", [False, True])
+def test_assigning_busy_installer_preserves_manual_roster(is_superadmin):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     with Session(engine) as db, patch("app.crud.job.now_ist", return_value=NOW):
@@ -52,16 +49,12 @@ def test_superadmin_moves_a_busy_installer_and_busy_slots_are_skipped():
             RosterSlotSetting(slot_number=1, start_time=time(10), end_time=time(14)),
         ])
         db.flush()
-        sync_job_roster_defaults(db, old_job, sup.id)
+        db.add(JobRosterEntry(job_id=old_job.id, ip_user_id=happy.id, work_date=TODAY,
+                              slot_number=1, slot_start=time(10), slot_end=time(14)))
         db.commit()
 
-        with pytest.raises(HTTPException) as caught:
-            update_job(db, new_job.id, JobUpdate(assigned_ip_id=happy.id), admin_id=sup.id)
-        assert caught.value.status_code == 409
-        db.rollback()
-
         update_job(db, new_job.id, JobUpdate(assigned_ip_id=happy.id), admin_id=sup.id,
-                   is_superadmin=True, skip_roster_conflicts=True)
-        days = {e.work_date for e in db.query(JobRosterEntry).filter_by(job_id=new_job.id)}
+                   is_superadmin=is_superadmin)
         assert new_job.assigned_ip_id == happy.id
-        assert days == {date(2026, 12, 13)}  # today stays on the old site
+        visit = db.query(JobRosterEntry).one()
+        assert (visit.job_id, visit.work_date, visit.ip_user_id) == (old_job.id, TODAY, happy.id)

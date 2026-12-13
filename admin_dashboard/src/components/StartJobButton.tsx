@@ -39,7 +39,7 @@ export default function StartJobButton({ job, onChanged, size = "default", class
   const [editStep, setEditStep] = useState<JobFormStep | null>(null);
   const checklists = useJobChecklists(open ? job.id : undefined);
   const { data: user } = useQuery({ queryKey: ["auth", "user"], queryFn: authAPI.getCurrentUser, staleTime: 5 * 60 * 1000 });
-  const verb = job.status === "paused" ? "Resume job" : "Start job";
+  const verb = job.status === "in_progress" ? "Start today" : job.status === "paused" ? "Resume job" : "Start job";
 
   const start = async () => {
     await action.mutateAsync({ id: job.id!, action: "start" });
@@ -48,6 +48,7 @@ export default function StartJobButton({ job, onChanged, size = "default", class
   };
 
   const onClick = async () => {
+    if (job.status === "in_progress") return start().catch(() => {});
     setChecking(true);
     let ready = false;
     try {

@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useJobs, usePendingApprovalJobs } from '@/hooks/useJobs';
 import { useCustomers } from '@/hooks/useCustomers';
-import { isPausedToday, jobStatusLabel } from '@/lib/jobStatus';
+import { isPausedToday, jobStatusLabel, needsDailyStart } from '@/lib/jobStatus';
 import { getApiErrorMessage } from '@/lib/apiError';
 import { toast } from 'sonner';
 import { useIPUsers } from '@/hooks/useIPUsers';
@@ -25,8 +25,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 const JobFormModal = lazy(() => import('@/components/JobFormModal'));
 const CloseJobDialog = lazy(() => import('@/components/CloseJobDialog'));
 const StartJobButton = lazy(() => import('@/components/StartJobButton'));
-// Not-started and paused sites get a Start button; it asks for anything missing first.
-const canStart = (job: Job) => job.status === 'created' || job.status === 'paused';
+const canStart = (job: Job) => job.status === 'created' || job.status === 'paused' || needsDailyStart(job);
 // The live-sites check opens every time Home opens, unless it was turned off for today in this browser.
 const SITES_CHECKED_KEY = 'liveSitesCheckedOn';
 type JobFormProps = React.ComponentProps<typeof JobFormModal>;
@@ -473,7 +472,7 @@ const Dashboard: React.FC = () => {
                   <Button size="sm" variant="outline" disabled={pausingId === job.id} onClick={() => void togglePauseToday(job)}>
                     {isPausedToday(job) ? 'Undo pause' : 'Pause today'}
                   </Button>
-                  {canStart(job) && !isPausedToday(job) && (!installerName(job)
+                  {canStart(job) && !isPausedToday(job) && (!installerName(job) && !job.supervisor_rostered
                     ? <span className="text-sm text-muted-foreground">Add an installer to start</span>
                     : <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>)}
                   {job.status === 'in_progress' && <Button size="sm" onClick={() => setClosingJob(job)}>Mark as done</Button>}

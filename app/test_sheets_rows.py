@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from services.sheets.rows import (
+from app.services.sheets.rows import (
     JOB_EDITABLE, JOB_HEADERS, classify, find_duplicates, normalise_phone,
     parse_date, parse_rows, row_hash,
 )

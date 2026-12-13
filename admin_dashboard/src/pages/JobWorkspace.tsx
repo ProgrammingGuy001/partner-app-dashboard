@@ -18,7 +18,7 @@ import JobActionsModal from "@/components/JobActionsModal";
 import CloseJobDialog from "@/components/CloseJobDialog";
 import StartJobButton from "@/components/StartJobButton";
 import { StatusBadge } from "@/components/StatusBadge";
-import { jobStatusMeta } from "@/lib/jobStatus";
+import { jobStatusMeta, needsDailyStart } from "@/lib/jobStatus";
 
 const statusLabel = (status?: string | null) => jobStatusMeta(status).label;
 import { Badge } from "@/components/ui/badge";
@@ -136,6 +136,7 @@ export default function JobWorkspace() {
             <span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{job.city || "No city yet"}</span>
             <span className="inline-flex items-center gap-1.5"><UserRound className="size-4" />{job.assigned_ip ? `${job.assigned_ip.first_name} ${job.assigned_ip.last_name}`.trim() : "No installer yet"}</span>
             <span className="inline-flex items-center gap-1.5"><CalendarDays className="size-4" />{job.start_date || "No start date yet"}{job.delivery_date && ` → ${job.delivery_date}`}</span>
+            {job.man_days != null && <span>Man-days: {job.man_days}</span>}
           </div>
           {job.drawing_document_link ? (
             <Button asChild variant="outline" className="mt-5 w-fit">
@@ -166,6 +167,7 @@ export default function JobWorkspace() {
             </>
           ) : job.status === "in_progress" ? (
             <>
+              {needsDailyStart(job) && <StartJobButton job={job} size="lg" className="mt-5 w-full" onChanged={handleSuccess} />}
               <p className="mt-3 text-sm text-muted-foreground">Check the installer's checklist photos. When everything is approved, mark the job as done.</p>
               <Button className="mt-5 w-full" size="lg" onClick={() => setClosing(true)}><CheckCircle2 className="mr-2 size-4" />Mark as done</Button>
               <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("checklists")}>Check the checklists</Button>

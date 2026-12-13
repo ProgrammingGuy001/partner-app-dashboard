@@ -67,6 +67,8 @@ export interface Job {
   delivery_date?: string | null;
   // The day this site is paused for, YYYY-MM-DD; only today's date means it is paused now.
   paused_on?: string | null;
+  started_on?: string | null;
+  man_days?: number | null;
   checklist_ids?: number[];
   job_checklists?: { checklist_id: number }[];
   // Read-only: derived server-side from latitude/longitude. Never send this.
