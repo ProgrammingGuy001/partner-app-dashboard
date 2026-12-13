@@ -1,3 +1,4 @@
+import { Link, useLocation } from 'react-router-dom';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Loader2, Search, ShoppingCart, XCircle } from 'lucide-react';
@@ -46,6 +47,10 @@ const plain = (map: Record<string, string>, raw: string) => map[raw] ?? raw.repl
 
 export default function PurchaseOrders() {
   const queryClient = useQueryClient();
+  const refreshRequests = () => {
+    void queryClient.invalidateQueries({ queryKey: ['purchase-order-requests'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin', 'waiting-counts'] });
+  };
   const [vendorSearch, setVendorSearch] = useState('');
   const [submittedSearch, setSubmittedSearch] = useState('');
   const [vendor, setVendor] = useState<PurchaseVendor | null>(null);
@@ -73,14 +78,17 @@ export default function PurchaseOrders() {
     enabled: submittedSearch.length >= 2,
   });
 
+  const { hash } = useLocation();
+  const queue = hash === '#bills' ? 'Pending vendor bills' : hash === '#orders' ? 'Pending purchase orders' : null;
   const shown = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
-    if (!q) return requests;
-    return requests.filter((r) =>
-      [r.sales_order, r.po_number, r.vendor_name, r.poc_name, r.product_name, r.odoo_purchase_order_name]
-        .some((v) => v?.toLowerCase().includes(q)),
-    );
-  }, [requests, listSearch]);
+    return requests.filter((r) => {
+      if (hash === '#bills' && r.bill_status !== 'pending') return false;
+      if (hash === '#orders' && r.status !== 'pending') return false;
+      return !q || [r.sales_order, r.po_number, r.vendor_name, r.poc_name, r.product_name, r.odoo_purchase_order_name]
+        .some((v) => v?.toLowerCase().includes(q));
+    });
+  }, [requests, listSearch, hash]);
 
   const createRequest = useMutation({
     mutationFn: () => purchaseOrderAPI.create({
@@ -92,7 +100,7 @@ export default function PurchaseOrders() {
       unit_price: Number(unitPrice),
     }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['purchase-order-requests'] });
+      refreshRequests();
       setVendor(null);
       setVendorSearch('');
       setSubmittedSearch('');
@@ -108,7 +116,7 @@ export default function PurchaseOrders() {
   const approveRequest = useMutation({
     mutationFn: (id: number) => purchaseOrderAPI.approve(id),
     onSuccess: (request) => {
-      queryClient.invalidateQueries({ queryKey: ['purchase-order-requests'] });
+      refreshRequests();
       toast.success(`Purchase order ${request.odoo_purchase_order_name} approved`);
     },
     onError: (error) => toast.error(errorDetail(error, 'The purchase order was not approved. Try again, or ask the office team.')),
@@ -117,7 +125,7 @@ export default function PurchaseOrders() {
   const requestBill = useMutation({
     mutationFn: (id: number) => purchaseOrderAPI.requestBill(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['purchase-order-requests'] });
+      refreshRequests();
       toast.success('Bill request sent. A manager needs to approve it.');
     },
     onError: (error) => toast.error(errorDetail(error, 'The bill request was not sent. Try again.')),
@@ -126,7 +134,7 @@ export default function PurchaseOrders() {
   const approveBill = useMutation({
     mutationFn: (id: number) => purchaseOrderAPI.approveBill(id),
     onSuccess: (request) => {
-      queryClient.invalidateQueries({ queryKey: ['purchase-order-requests'] });
+      refreshRequests();
       toast.success(`Bill ${request.odoo_vendor_bill_name} created`);
     },
     onError: (error) => toast.error(errorDetail(error, 'The bill was not created. Try again, or ask the office team.')),
@@ -136,7 +144,7 @@ export default function PurchaseOrders() {
     mutationFn: ({ kind, id, reason }: { kind: 'order' | 'bill'; id: number; reason: string }) =>
       kind === 'bill' ? purchaseOrderAPI.rejectBill(id, reason) : purchaseOrderAPI.reject(id, reason),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['purchase-order-requests'] });
+      refreshRequests();
       setRejecting(null);
       setRejectReason('');
       toast.success('Rejected');
@@ -157,11 +165,12 @@ export default function PurchaseOrders() {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
-        title="Purchase orders"
-        description="Ask to pay an installation vendor (purchase order, PO). A manager approves each request."
+        title={queue ?? 'Purchase orders'}
+        actions={queue && <Button asChild variant="outline"><Link to="/dashboard/purchase-orders">All requests</Link></Button>}
+        description={queue ? undefined : 'Ask to pay an installation vendor (purchase order, PO). A manager approves each request.'}
       />
 
-      <Card>
+      {!queue && <Card>
         <CardHeader><CardTitle>Ask for a new purchase order</CardTitle></CardHeader>
         <CardContent>
           <form onSubmit={submit} className="grid gap-5 md:grid-cols-2">
@@ -243,10 +252,10 @@ export default function PurchaseOrders() {
             </div>
           </form>
         </CardContent>
-      </Card>
+      </Card>}
 
       <Card>
-        <CardHeader><CardTitle>{(currentUser?.is_superadmin || currentUser?.is_dev || currentUser?.is_city_ops) ? 'All requests' : 'My requests'}</CardTitle>
+        <CardHeader>{!queue && <CardTitle>{(currentUser?.is_superadmin || currentUser?.is_dev || currentUser?.is_city_ops) ? 'All requests' : 'My requests'}</CardTitle>}
           <div className="relative mt-2 w-full sm:max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input value={listSearch} onChange={(e) => setListSearch(e.target.value)} placeholder="Search by job, vendor or PO number" aria-label="Search requests" className="pl-9" />
@@ -259,8 +268,8 @@ export default function PurchaseOrders() {
               <Button variant="outline" size="sm" onClick={() => void refetch()}>Try again</Button>
             </div>
           )}
-          {isLoading ? <Loader2 className="h-5 w-5 animate-spin" aria-label="Loading requests" /> : shown.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{listSearch.trim() ? 'No requests match your search. Check the spelling or clear the search.' : 'No requests yet. Use the form above to ask for one.'}</p>
+          {isLoading ? <Loader2 className="h-5 w-5 animate-spin" aria-label="Loading requests" /> : isError && !requests.length ? null : shown.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{listSearch.trim() ? 'No requests match your search. Check the spelling or clear the search.' : queue ? 'Nothing waiting for approval.' : 'No requests yet. Use the form above to ask for one.'}</p>
           ) : shown.map((request) => (
             <article key={request.id} className="flex flex-col gap-3 rounded-md border p-4 lg:flex-row lg:items-center">
               <div className="min-w-0 flex-1">

@@ -10,7 +10,7 @@ import {
   type AdminAttendanceRecord,
   type DailyAttendance,
 } from '@/api/services';
-import { useAttendance } from '@/hooks/useAttendance';
+import { useAttendance, useWeeklyReports } from '@/hooks/useAttendance';
 import { PageHeader } from '@/components/PageHeader';
 import { StatusBadge, type Status } from '@/components/StatusBadge';
 import { AttendanceDetails } from '@/components/attendance/AttendanceDetails';
@@ -77,6 +77,7 @@ function ipPeople(
   summary: { name: string; phone: string; registered_at: string }[],
   day: string,
   expectAbsent: boolean,
+  missing: Set<string>,
   rostered: { phone: string; job_name: string | null }[] | null | undefined,
 ): Person[] {
   const rosterJobs = new Map<string, string[]>();
@@ -104,9 +105,12 @@ function ipPeople(
     if (!out) {
       state = { tone: 'success', label: 'Checked in', rank: 3, flag: null };
     } else if (out.checkout_source === 'auto') {
-      state = { tone: 'warning', label: 'Did not check out', rank: 2, flag: 'report' };
+      state = { tone: 'warning', label: 'Did not check out', rank: 2, flag: null };
     } else {
       state = { tone: 'success', label: 'Checked out', rank: 4, flag: null };
+    }
+    if (missing.has(phone)) {
+      state = { tone: 'warning', label: out?.checkout_source === 'auto' ? 'Did not check out' : 'Report missing', rank: 2, flag: 'report' };
     }
     return [{ ...base, ...state, sub: [recs.find((r) => r.sunday_label)?.sunday_label, `In at ${first}`, out && out.checkout_source !== 'auto' && `out at ${timeOf(out.recorded_at)}`, jobs].filter(Boolean).join(', ') }];
   });
@@ -162,10 +166,44 @@ function PersonRow({ person, onOpen }: Readonly<{ person: Person; onOpen: () => 
 }
 
 export default function Attendance() {
+  const [params] = useSearchParams();
+  return params.get('filter') === 'report_missing' ? <WeeklyReports /> : <DailyAttendanceView />;
+}
+
+function WeeklyReports() {
+  const { data, isError, isLoading, refetch } = useWeeklyReports();
+  const names = new Map(data?.completion_summary?.map((person) => [person.phone, person.name]));
+  return (
+    <>
+      <PageHeader title="Missing visit reports" description="Last 7 days, including today"
+        actions={<Button asChild variant="outline"><Link to="/dashboard/attendance">Daily attendance</Link></Button>} />
+      {isError ? <p role="alert">Could not load reports. <Button onClick={() => void refetch()}>Try again</Button></p>
+        : isLoading ? <Skeleton className="h-24" />
+        : !data?.missing_reports?.length ? <p>No missing reports.</p> : (
+          <Card className="gap-0 divide-y py-0">
+            {data.missing_reports.map((visit, i) => (
+              <div key={i} className="flex flex-wrap items-center justify-between gap-3 p-4">
+                <div>
+                  <p className="font-semibold">{names.get(visit.phone) || visit.phone}</p>
+                  <p className="text-sm text-muted-foreground">{longDay(visit.attendance_date)} · {visit.job_name || 'Site visit'}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {visit.phone && <Button asChild variant="outline"><a href={telHref(visit.phone)}><Phone />Call installer</a></Button>}
+                  {visit.job_id && <Button asChild><Link to={`/dashboard/jobs/${visit.job_id}`}>Open job</Link></Button>}
+                </div>
+              </div>
+            ))}
+          </Card>
+        )}
+    </>
+  );
+}
+
+function DailyAttendanceView() {
   const [day, setDay] = useState(todayIst);
   const [searchParams] = useSearchParams();
   const [view, setView] = useState<'all' | Exclude<Flag, null>>(
-    searchParams.get('filter') === 'report_missing' ? 'report' : searchParams.get('filter') === 'not_checked_in' ? 'absent' : 'all',
+    searchParams.get('filter') === 'not_checked_in' ? 'absent' : 'all',
   );
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [markOpen, setMarkOpen] = useState(false);
@@ -205,7 +243,7 @@ export default function Attendance() {
   const ipComplete = (ip.data?.total ?? 0) <= ipRecords.length;
   const allPeople = useMemo(() => {
     const list: Person[] = ip.data
-      ? ipPeople(ipRecords, ip.data.completion_summary ?? [], day, expectAbsent && ipComplete, ip.data.rostered)
+      ? ipPeople(ipRecords, ip.data.completion_summary ?? [], day, expectAbsent && ipComplete, new Set(ip.data.missing_reports?.map((r) => r.phone)), ip.data.rostered)
       : [];
     if (global && admins.data) {
       list.push(...adminPeople(admins.data.records, admins.data.completion_summary ?? [], day, expectAbsent && admins.data.total <= admins.data.records.length, admins.data.rostered));
@@ -320,11 +358,11 @@ export default function Attendance() {
           ) : null}
           {reports > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <p className="text-sm font-medium">{reports} daily {reports === 1 ? 'report is' : 'reports are'} missing</p>
+              <p className="text-sm font-medium">{reports} {reports === 1 ? 'installer has' : 'installers have'} missing reports</p>
               <Button size="sm" variant="outline" onClick={() => setView('report')}>Show them</Button>
             </div>
           ) : null}
-          {!sunday.isLoading && !loading && !pending.length && !absent && !reports ? (
+          {!sunday.isLoading && !sunday.isError && !failures.length && ipComplete && !loading && !pending.length && !absent && !reports ? (
             <p className="text-sm text-muted-foreground">Nothing needs your action right now.</p>
           ) : null}
         </CardContent>
@@ -382,7 +420,7 @@ export default function Attendance() {
             </ul>
           ) : (
             <p className="py-6 text-center text-sm text-muted-foreground">
-              {view === 'all' ? 'No attendance on this day. Pick another day above.' : 'Nobody here. Everyone is sorted for this day.'}
+              {view === 'all' ? 'No attendance on this day. Pick another day above.' : 'No matching records in this list.'}
             </p>
           )}
 

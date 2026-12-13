@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { toast } from 'sonner';
 import { Search, ShoppingCart, Building2, FolderOpen, MapPin, CircleAlert, UserCircle2, BadgeCheck } from 'lucide-react';
 import { bomAPI, type BOMTreeNode as BOMTreeNodeType, type SOLookupDetails } from '@/api/bom';
 import { jobAPI, type Job } from '@/api/services';
@@ -73,9 +72,6 @@ const SiteRequisite: React.FC = () => {
             }
 
             const resolvedDetails = detailsResult.status === 'fulfilled' ? detailsResult.value : null;
-            if (so !== state.salesOrder && state.bucket.length > 0) {
-                toast.info('Your list was cleared because you changed the sales order');
-            }
             setSO(so, cab, resolvedDetails);
             setBomData(bomResult.value);
             setLoadedSO(so);
@@ -91,7 +87,18 @@ const SiteRequisite: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    }, [setSO, state.salesOrder, state.bucket.length]);
+    }, [setSO]);
+
+    const chooseOrder = (so: string, jobId: string) => {
+        if (so !== state.salesOrder && state.bucket.length &&
+            !window.confirm('Changing the sales order will remove all selected items. Change order?')) {
+            setSalesOrderInput(state.salesOrder);
+            return;
+        }
+        setPickedJob(jobId);
+        setSalesOrderInput(so);
+        void loadItems(so);
+    };
 
     const handleFetchBOM = (e: React.FormEvent) => {
         e.preventDefault();
@@ -100,16 +107,12 @@ const SiteRequisite: React.FC = () => {
             setError('Type a sales order number first.');
             return;
         }
-        setPickedJob('');
-        void loadItems(so);
+        chooseOrder(so, '');
     };
 
     const handlePickJob = (jobId: string) => {
         const so = jobsQuery.data?.find((j) => String(j.id) === jobId)?.sales_order;
-        if (!so) return;
-        setPickedJob(jobId);
-        setSalesOrderInput(so);
-        void loadItems(so);
+        if (so) chooseOrder(so, jobId);
     };
 
     // Coming back from the next step: reload the item list so the picked items stay visible.
@@ -181,6 +184,7 @@ const SiteRequisite: React.FC = () => {
 
             <Card>
                 <CardContent className="pt-6">
+                    {state.bucket.length > 0 && <p className="mb-3 font-medium">Selected items for {state.salesOrder}</p>}
                     <p className="mb-4 text-sm text-muted-foreground">Order replacements for items that arrived damaged or are missing.</p>
                     <div className="mb-4 space-y-2">
                         <Label htmlFor="pickJob">Pick a job</Label>

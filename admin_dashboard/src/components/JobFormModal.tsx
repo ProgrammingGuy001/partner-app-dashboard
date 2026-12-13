@@ -20,6 +20,8 @@ import {
   useUpdateJob,
 } from "@/hooks/useJobs";
 import { useApprovedIPUsers } from "@/hooks/useIPUsers";
+import { jobTypeLabel } from "@/lib/jobStatus";
+import { chosenLang } from "@/lib/i18n";
 import { useCustomers } from "@/hooks/useCustomers";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -64,6 +66,7 @@ import { getApiErrorMessage } from "@/lib/apiError";
 const DRAWING_TYPES = new Set(["site_validation", "installation"]);
 // Mirrors app/schemas/job.py SLOT_EXCLUDED_JOB_TYPES: every other type must name a slot.
 const SLOTLESS_TYPES = new Set(["installation", "grn"]);
+const REQUIRED_LABEL = "after:text-primary after:content-['*']";
 const KNOWN_TYPES = new Set(["site_validation", "measurement", "site_readiness", "grn", "installation"]);
 
 const jobSchema = z
@@ -185,8 +188,6 @@ const STEPS: { id: JobFormStep; label: string; fields: (keyof z.infer<typeof job
 interface JobFormModalProps {
   /** Open on this step. Used by "Choose installer" buttons to land on People. */
   initialStep?: JobFormStep;
-  /** New job for this saved customer, or for a new customer with this name (no id). */
-  initialCustomer?: { id?: number; name?: string };
   job?: Job;
   onClose: () => void;
   onSuccess: () => void;
@@ -205,7 +206,6 @@ const salesOrderError = (err: unknown, notFound: string) => {
 
 const JobFormModal: React.FC<JobFormModalProps> = ({
   initialStep,
-  initialCustomer,
   job,
   onClose,
   onSuccess,
@@ -240,7 +240,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
 
   // Use React Query hooks instead of direct API calls - enables caching and deduplication
   const { data: ipUsers = [] } = useApprovedIPUsers();
-  const { data: customers = [] } = useCustomers();
+  const { data: customers = [], isLoading: loadingCustomers, isError: customersError } = useCustomers();
   // Rate cards: the backend allows only real superadmins, not dev or city ops.
   const { data: me } = useQuery({
     queryKey: ["auth", "user"],
@@ -271,7 +271,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     setValue,
     getValues,
     trigger,
-    formState: { errors },
+    formState: { errors, isDirty },
     reset,
     watch,
   } = useForm<JobFormValues>({
@@ -316,6 +316,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       )
     : [];
   const jobType = watch("type");
+  const startDate = watch("start_date");
   const slotStart = watch("slot_start");
   const slotEnd = watch("slot_end");
   const latitude = watch("latitude");
@@ -409,22 +410,25 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     }
   }, [isSuperadmin, job, reset, supervisors]);
 
-  // Opened from the home search: preselect the saved customer, or start a new one by name.
-  useEffect(() => {
-    if (job || !initialCustomer) return;
-    if (!initialCustomer.id) {
-      setValue("customer_name", initialCustomer.name ?? "");
-    } else if (customers.length && !getValues("customer_id")) {
-      handleCustomerChange(String(initialCustomer.id));
-    }
-    // handleCustomerChange is recreated every render; only the inputs below matter.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job, initialCustomer, customers]);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const search = customerSearch.trim().toLowerCase();
+  const digits = search.replace(/\D/g, "");
+  const localMatches = search ? customers.filter((c) =>
+    c.name.toLowerCase().includes(search) ||
+    (digits && c.phone_number?.replace(/\D/g, "").includes(digits))
+  ).slice(0, 6) : [];
+
+  const older = useQuery({
+    queryKey: ["customers", "search", search],
+    queryFn: () => jobAPI.getCustomers({ search, limit: 6 }),
+    enabled: customers.length === 500 && search.length >= 3 && !localMatches.length,
+  });
+  const matches = localMatches.length ? localMatches : older.data ?? [];
 
   const handleCustomerChange = (value: string) => {
     if (value === "__new__") {
       setSelectedCustomerId("");
-      setValue("customer_id", "");
+      setValue("customer_id", "", { shouldDirty: true });
       setValue("customer_name", "", { shouldValidate: true });
       setValue("customer_phone", "", { shouldValidate: true });
       setValue("address_line_1", "", { shouldValidate: true });
@@ -438,10 +442,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     }
 
     setSelectedCustomerId(value);
-    setValue("customer_id", value);
+    setValue("customer_id", value, { shouldDirty: true });
     setSoResult(null);
 
-    const selectedCustomer = customers.find((c) => c.id.toString() === value);
+    const selectedCustomer = customers.find((c) => c.id.toString() === value) ?? matches.find((c) => c.id.toString() === value);
     if (!selectedCustomer) return;
 
     setValue("customer_name", selectedCustomer.name || "", {
@@ -499,7 +503,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     setSoResult(result);
     setValue("sales_order", soNumber, { shouldValidate: true });
     setSelectedCustomerId("");
-    setValue("customer_id", "");
+    setValue("customer_id", "", { shouldDirty: true });
     if (result.customer_name)
       setValue("customer_name", result.customer_name, { shouldValidate: true });
     if (result.phone)
@@ -585,7 +589,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     setIsUploadingDrawing(true);
     try {
       const response = await jobAPI.uploadFile(file);
-      setValue("drawing_document_link", response.url, { shouldValidate: true });
+      setValue("drawing_document_link", response.url, { shouldValidate: true, shouldDirty: true });
     } catch (error) {
       setSubmitError(getApiErrorMessage(error, "Drawing upload failed"));
     } finally {
@@ -596,6 +600,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   const onSubmit = async (data: JobFormValues) => {
     setSubmitError("");
     if (!data.assignee) {
+      setStepIndex(2);
       setSubmitError(`Choose ${isSuperadmin ? "a supervisor" : "an installer"} before saving`);
       return;
     }
@@ -693,6 +698,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   const isLastStep = stepIndex === STEPS.length - 1;
 
   const isLoading = createJobMutation.isPending || updateJobMutation.isPending;
+  const requestClose = () => {
+    if (!isLoading && (!isDirty || window.confirm("Discard your changes to this job?"))) onClose();
+  };
   const isExistingCustomerSelected = !!selectedCustomerId;
   const customerFieldsReadOnly = isExistingCustomerSelected && !(job && isSuperadmin);
 
@@ -705,7 +713,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     setAddressOpen(false);
     setAddressSearch("");
     const picked = place.address;
-    setValue("address_line_1", picked.address_line_1 || place.label, { shouldValidate: true });
+    setValue("address_line_1", picked.address_line_1 || place.label, { shouldValidate: true, shouldDirty: true });
     (["address_line_2", "city", "state", "pincode"] as const).forEach((field) => {
       const value = picked[field];
       if (value) setValue(field, value, { shouldValidate: true });
@@ -724,14 +732,14 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   };
 
   return (
-    <Dialog open={true} onOpenChange={onClose}>
+    <Dialog open={true} onOpenChange={requestClose}>
       <DialogContent className="flex max-h-[94dvh] w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
         <DialogHeader className="shrink-0 border-b p-4 sm:p-6">
           <DialogTitle>{job ? "Edit job" : "New job"}</DialogTitle>
           <DialogDescription>
             {job
               ? "Change the details below, then save."
-              : "Fill in what is needed. Everything else is optional."}
+              : "Fields marked * are required."}
           </DialogDescription>
         </DialogHeader>
 
@@ -740,9 +748,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             <li key={s.id} className="flex-1">
               <button
                 type="button"
+                disabled={!job && i > stepIndex + 1}
                 onClick={() => void goTo(i)}
                 aria-current={i === stepIndex ? "step" : undefined}
-                className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm font-medium ${
+                className={`flex min-h-11 w-full items-center justify-center gap-1 rounded-md border px-1 py-2 text-sm font-medium disabled:opacity-50 sm:gap-2 sm:px-3 ${
                   i === stepIndex ? "border-primary bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted"
                 }`}
               >
@@ -755,11 +764,18 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
           ))}
         </ol>
 
-        <div className="min-h-[50dvh] flex-1 overflow-y-auto p-4 sm:p-6">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <form
             id="job-form"
-            onSubmit={handleSubmit(onSubmit, onInvalid)}
-            className="space-y-6"
+            onSubmit={(event) => {
+              if (!job && !isLastStep) {
+                event.preventDefault();
+                void goTo(stepIndex + 1);
+                return;
+              }
+              void handleSubmit(onSubmit, onInvalid)(event);
+            }}
+            className="space-y-6 max-md:[&_input]:min-h-11 max-md:[&_[role=combobox]]:min-h-11"
           >
             {submitError && (
               <Alert variant="destructive">
@@ -779,15 +795,15 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               <h3 className="text-base font-semibold">What needs doing?</h3>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="type">Kind of job</Label>
+                <Label htmlFor="type" className={REQUIRED_LABEL}>Kind of job</Label>
                 <Select
                   value={normalizedJobType}
                   disabled={!!selectedRateCard}
                   onValueChange={(value) =>
-                    setValue("type", value, { shouldValidate: true })
+                    setValue("type", value, { shouldValidate: true, shouldDirty: true })
                   }
                 >
-                  <SelectTrigger id="type" aria-invalid={!!errors.type}>
+                  <SelectTrigger id="type" aria-required="true" aria-invalid={!!errors.type}>
                     <SelectValue placeholder="Choose a kind of job" />
                   </SelectTrigger>
                   <SelectContent>
@@ -818,9 +834,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 </p>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="start_date">Start date</Label>
+                <Label htmlFor="start_date" className={REQUIRED_LABEL}>Start date</Label>
                 <Input
-                  id="start_date"
+                  id="start_date" aria-required="true"
                   type="date"
                   {...register("start_date")}
                   aria-invalid={!!errors.start_date}
@@ -833,12 +849,12 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>
               {normalizedJobType && !SLOTLESS_TYPES.has(normalizedJobType) && (
                 <div className="space-y-2 md:col-span-2">
-                  <Label>
+                  <Label className={REQUIRED_LABEL} htmlFor="slot_start">
                     Visit time
                   </Label>
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <Input
-                      id="slot_start"
+                      id="slot_start" aria-required="true"
                       type="time"
                       aria-label="Visit starts"
                       aria-invalid={!!errors.slot_start}
@@ -846,7 +862,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     />
                     <span className="text-sm text-muted-foreground">to</span>
                     <Input
-                      id="slot_end"
+                      id="slot_end" aria-required="true"
                       type="time"
                       aria-label="Visit ends"
                       aria-invalid={!!errors.slot_end}
@@ -922,7 +938,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                         className="h-6 w-6 p-0 ml-auto"
                         onClick={() =>
                           setValue("drawing_document_link", "", {
-                            shouldValidate: true,
+                            shouldValidate: true, shouldDirty: true,
                           })
                         }
                       >
@@ -944,6 +960,27 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             <div hidden={step !== "site"} className="space-y-6">
             <section className="space-y-4">
               <h3 className="text-base font-semibold">Customer</h3>
+              {!job && <div className="space-y-2">
+                <Label htmlFor="customer-search">Find a saved customer by name or phone</Label>
+                <Input id="customer-search" type="search" value={customerSearch}
+                  onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
+                  onChange={(event) => setCustomerSearch(event.target.value)} />
+                {search && !matches.length && <p role="status" className="text-sm">
+                  {loadingCustomers || older.isLoading ? "Searching..." : customersError || older.isError
+                    ? "Saved customers could not be loaded." : "No match. Enter the new customer below."}
+                </p>}
+                {isExistingCustomerSelected && <Button type="button" variant="outline" onClick={() => handleCustomerChange("__new__")}>New customer</Button>}
+                {matches.map((customer) => (
+                  <Button key={customer.id} type="button" variant="outline"
+                    className="h-auto w-full justify-start whitespace-normal text-left"
+                    onClick={() => {
+                      handleCustomerChange(String(customer.id));
+                      setCustomerSearch("");
+                    }}>
+                    {[customer.name, customer.phone_number, customer.city].filter(Boolean).join(" · ")}
+                  </Button>
+                ))}
+              </div>}
               {!job && (
                 <details className="rounded-lg border p-4">
                   <summary className="cursor-pointer text-sm font-medium">Fill in from Odoo (optional)</summary>
@@ -1052,7 +1089,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               )}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <input type="hidden" {...register("customer_id")} />
-              <div className="space-y-2">
+              {job && <div className="space-y-2">
                 <Label htmlFor="customer_select">Customer</Label>
                 <Select
                   value={selectedCustomerId || "__new__"}
@@ -1076,16 +1113,16 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     ))}
                   </SelectContent>
                 </Select>
-                {job && isSuperadmin && isExistingCustomerSelected && (
+                {isSuperadmin && isExistingCustomerSelected && (
                   <p className="text-xs text-muted-foreground">
                     Changes below update this customer anywhere they are used.
                   </p>
                 )}
-              </div>
+              </div>}
               <div className="space-y-2">
-                <Label htmlFor="customer_name">Customer name</Label>
+                <Label htmlFor="customer_name" className={REQUIRED_LABEL}>Customer name</Label>
                 <Input
-                  id="customer_name"
+                  id="customer_name" aria-required="true"
                   {...register("customer_name")}
                   readOnly={customerFieldsReadOnly}
                   className={customerFieldsReadOnly ? "bg-muted" : ""}
@@ -1118,7 +1155,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 </p>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="address_line_1">Street address</Label>
+                <Label htmlFor="address_line_1" className={REQUIRED_LABEL}>Street address</Label>
                 <AddressSuggestions
                   places={addressSuggest.places}
                   error={addressSuggest.error}
@@ -1129,7 +1166,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 >
                   <div className="relative">
                     <Input
-                      id="address_line_1"
+                      id="address_line_1" aria-required="true"
                       {...register("address_line_1", {
                         onChange: (e) => {
                           setAddressSearch(e.target.value);
@@ -1154,9 +1191,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="city">City</Label>
+                <Label htmlFor="city" className={REQUIRED_LABEL}>City</Label>
                 <Input
-                  id="city"
+                  id="city" aria-required="true"
                   {...register("city")}
                   readOnly={customerFieldsReadOnly}
                   className={customerFieldsReadOnly ? "bg-muted" : ""}
@@ -1169,9 +1206,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="state">State</Label>
+                <Label htmlFor="state" className={REQUIRED_LABEL}>State</Label>
                 <Input
-                  id="state"
+                  id="state" aria-required="true"
                   {...register("state")}
                   readOnly={customerFieldsReadOnly}
                   className={customerFieldsReadOnly ? "bg-muted" : ""}
@@ -1185,10 +1222,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="pincode">Pincode</Label>
+                <Label htmlFor="pincode" className={REQUIRED_LABEL}>Pincode</Label>
                 <Input
-                  id="pincode"
-                  type="number"
+                  id="pincode" aria-required="true"
+                  inputMode="numeric" maxLength={6}
                   {...register("pincode")}
                   readOnly={customerFieldsReadOnly}
                   className={customerFieldsReadOnly ? "bg-muted" : ""}
@@ -1228,12 +1265,12 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     geofenceRadius: geofenceRadius ?? null,
                   }}
                   onChange={(v) => {
-                    setValue("latitude", v.latitude, { shouldValidate: true });
+                    setValue("latitude", v.latitude, { shouldValidate: true, shouldDirty: true });
                     setValue("longitude", v.longitude, {
                       shouldValidate: true,
                     });
                     setValue("geofence_radius", v.geofenceRadius, {
-                      shouldValidate: true,
+                      shouldValidate: true, shouldDirty: true,
                     });
                   }}
                   onAddress={fillEmptyAddress}
@@ -1243,21 +1280,25 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>}
             </div>
             <div hidden={step !== "people"}>
+              {!job && <div className="mb-4 rounded-lg bg-muted p-4 text-sm">
+                <p className="font-semibold">{watch("customer_name")} · {watch("city")}</p>
+                <p><span>{jobTypeLabel(jobType)}</span> · {startDate && new Date(startDate).toLocaleDateString(typeof window !== "undefined" && chosenLang() === "hi" ? "hi-IN" : "en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}</p>
+              </div>}
             <section className="space-y-4">
               <h3 className="text-base font-semibold">Who will do it?</h3>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="assignee">
+                <Label htmlFor="assignee" className={REQUIRED_LABEL}>
                   {isSuperadmin ? "Supervisor" : "Installer"}
                 </Label>
                 <Select
                   value={assignee}
                   onValueChange={(value) => {
-                    setValue("assignee", value);
+                    setValue("assignee", value, { shouldDirty: true });
                     if (isSuperadmin) setValue("ip_assignee", "");
                   }}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="assignee" aria-required="true">
                     <SelectValue placeholder={`Choose ${isSuperadmin ? "a supervisor" : "an installer"}`} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1292,7 +1333,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   <Label htmlFor="ip-assignee">Installer <span className="font-normal text-muted-foreground">(optional)</span></Label>
                   <Select
                     value={ipAssignee || ""}
-                    onValueChange={(value) => setValue("ip_assignee", value)}
+                    onValueChange={(value) => setValue("ip_assignee", value, { shouldDirty: true })}
                     disabled={!(assignee || "").startsWith("admin:")}
                   >
                     <SelectTrigger id="ip-assignee">
@@ -1319,9 +1360,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   {ipAssignee === "external" && (
                     <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
                       <div className="space-y-2">
-                        <Label htmlFor="external-ip-name">Installer name</Label>
+                        <Label className={REQUIRED_LABEL} htmlFor="external-ip-name">Installer name</Label>
                         <Input
-                          id="external-ip-name"
+                          id="external-ip-name" aria-required="true"
                           placeholder="e.g. Ravi Kumar"
                           {...register("external_ip_name")}
                           aria-invalid={!!errors.external_ip_name}
@@ -1333,9 +1374,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                         )}
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="external-ip-phone">Phone number</Label>
+                        <Label className={REQUIRED_LABEL} htmlFor="external-ip-phone">Phone number</Label>
                         <Input
-                          id="external-ip-phone"
+                          id="external-ip-phone" aria-required="true"
                           type="tel"
                           placeholder="10-digit mobile number"
                           {...register("external_ip_phone")}
@@ -1396,7 +1437,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 <Select
                   value={jobRateId || "__none__"}
                   onValueChange={(value) =>
-                    setValue("job_rate_id", value === "__none__" ? "" : value)
+                    setValue("job_rate_id", value === "__none__" ? "" : value, { shouldDirty: true })
                   }
                 >
                   <SelectTrigger id="job_rate_id">
@@ -1473,7 +1514,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                           base_rate: parseFloat(newRate.base_rate),
                           description: newRate.description.trim() || null,
                         });
-                        setValue("job_rate_id", card.id.toString());
+                        setValue("job_rate_id", card.id.toString(), { shouldDirty: true });
                         setNewRate({
                           job_type_name: "",
                           location: "",
@@ -1569,10 +1610,10 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
           </form>
         </div>
 
-        <DialogFooter className="shrink-0 border-t p-4 sm:p-6">
+        <DialogFooter className="grid shrink-0 grid-cols-2 border-t p-3 sm:flex sm:p-6 max-sm:[&>button]:min-h-11">
           <Button
             variant="outline"
-            onClick={onClose}
+            onClick={requestClose}
             type="button"
             className="w-full sm:mr-auto sm:w-auto"
           >
@@ -1589,8 +1630,8 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             </Button>
           )}
           {!isLastStep && (
-            <Button type="button" variant={job ? "outline" : "default"} onClick={() => void goTo(stepIndex + 1)} className="w-full sm:w-auto">
-              Next
+            <Button type="button" variant={job ? "outline" : "default"} onClick={() => void goTo(stepIndex + 1)} className="w-full last:odd:col-span-2 sm:w-auto">
+              {step === "site" ? "Next: Work" : "Next: People"}
             </Button>
           )}
           {(isLastStep || job) && (
@@ -1598,9 +1639,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               type="submit"
               form="job-form"
               disabled={isLoading}
-              className="w-full sm:w-auto"
+              className="col-span-2 w-full sm:w-auto"
             >
-              {isLoading ? "Saving..." : "Save job"}
+              {isLoading ? "Saving..." : job ? "Save job" : isSuperadmin ? "Create job" : "Send for approval"}
             </Button>
           )}
         </DialogFooter>
