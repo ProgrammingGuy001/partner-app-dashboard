@@ -119,6 +119,8 @@ class Job(Base):
     # The one day this site is paused ("no work today"). Only today's value means anything;
     # an older date is simply stale and needs no clean-up.
     paused_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # The day a supervisor first pressed Start on this job.
+    started_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     handover_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     ncr_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     project_report_document_link: Mapped[Optional[str]] = mapped_column(String, nullable=True)

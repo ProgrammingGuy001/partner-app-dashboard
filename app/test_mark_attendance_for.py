@@ -72,7 +72,7 @@ def test_superadmin_checks_an_installer_in_and_out_at_the_site_pin():
     assert (rows[0].latitude, rows[0].longitude, rows[0].notes) == (12.9, 77.6, "Phone was dead")
     assert rows[1].checkout_source == "manual"
     db.refresh(job)
-    assert job.status == "in_progress"
+    assert job.status == "created"
 
 
 def test_check_out_needs_a_check_in_first():

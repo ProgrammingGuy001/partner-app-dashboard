@@ -26,3 +26,4 @@ from .sunday_work_request import SundayWorkRequest  # noqa: F401
 from .dev_audit_log import DevAuditLog  # noqa: F401
 from .map_api_usage import MapApiUsage  # noqa: F401
 from .admin_sheet import AdminSheet  # noqa: F401
+from .job_active_day import JobActiveDay  # noqa: F401

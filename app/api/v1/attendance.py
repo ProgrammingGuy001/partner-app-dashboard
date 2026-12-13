@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_fully_verified_user
-from app.crud.job import get_ip_job_by_id, start_job
+from app.crud.job import get_ip_job_by_id
 from app.database import get_db
 from app.model.attendance import DailyAttendance
 from app.model.ip import ip
@@ -133,7 +133,7 @@ async def record_independent_attendance(
         job_type=job.type if job else None,
         slot_start=span_start if roster_entry else (job.slot_start if job else None),
     )
-    # Checking in starts a created job; checking out works whatever state it is in.
+    # Only the supervisor starts a job; checking out works whatever state it is in.
     if job and attendance_type == "check_in" and job.status not in {"created", "in_progress"}:
         raise HTTPException(
             status_code=409,
@@ -380,13 +380,6 @@ async def record_independent_attendance(
             "job_status": job.status if job else None,
         }
     db.refresh(record)
-    if attendance_type == "check_in" and job and job.status == "created":
-        try:
-            start_job(db, job.id, ip_id=current_user.id)
-        except HTTPException:
-            # The check-in stands; the supervisor can start the job from the dashboard.
-            logger.info("Check-in did not start job %s", job.id)
-        db.refresh(job)
 
     response = {
         "message": (

@@ -13,12 +13,11 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_fully_verified_user
 from app.core.security import get_current_user
-from app.crud.job import sync_job_roster_defaults
 from app.database import get_db
 from app.model.attendance import DailyAttendance
 from app.model.ip import IPAdminAssignment, ip
 from app.model.job import Job
-from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
+from app.model.roster import JobRosterEntry, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
 from app.utils.attendance_policy import now_ist, check_in_window
 from app.utils.ip_assignment import is_admin_allowed_for_ip
@@ -149,14 +148,6 @@ def _validated_roster_ip(db: Session, job: Job, ip_user_id: int) -> ip:
     return ip_user
 
 
-def _mark_cleared(db: Session, job_id: int, work_date: date, slot_number: int) -> None:
-    exists = db.query(RosterClearedSlot.id).filter_by(
-        job_id=job_id, work_date=work_date, slot_number=slot_number
-    ).first()
-    if not exists:
-        db.add(RosterClearedSlot(job_id=job_id, work_date=work_date, slot_number=slot_number))
-
-
 def _resolve_ip_conflict(
     db: Session,
     current_user: User,
@@ -211,9 +202,6 @@ def _resolve_ip_conflict(
                 },
             },
         )
-    # Leave the other job's slot empty on purpose, so its default schedule does not refill it.
-    if other.is_job_default:
-        _mark_cleared(db, other.job_id, other.work_date, other.slot_number)
     db.delete(other)
     db.flush()  # the unique (ip, day, slot) row must be gone before the new one is written
 
@@ -612,9 +600,6 @@ def create_roster_entry(
         db, current_user, ip_user, payload.work_date, payload.slot_number,
         exclude_entry_id=None, move=payload.move_from_conflict,
     )
-    db.query(RosterClearedSlot).filter_by(
-        job_id=job.id, work_date=payload.work_date, slot_number=payload.slot_number
-    ).delete()
 
     slot_start, slot_end = roster_entry_window(job, slot)
     entry = JobRosterEntry(
@@ -631,10 +616,6 @@ def create_roster_entry(
         if job.status == "in_progress":
             ip_user.is_assigned = True
     db.add(entry)
-    if assigned_default:
-        # The first installer becomes the job's default. Days where they are busy on
-        # another job stay open on the roster instead of refusing this assignment.
-        sync_job_roster_defaults(db, job, current_user.id, skip_conflicts=True)
     try:
         db.commit()
     except IntegrityError as exc:
@@ -763,8 +744,6 @@ def delete_roster_entry(
         )
     # The job keeps its IP: dated rows mirror the assignment, they do not own it.
     # Dropping the last day means "nothing scheduled yet", not "unassigned".
-    # Remember the empty slot so the nightly refill doesn't re-add the default.
-    _mark_cleared(db, entry.job_id, entry.work_date, entry.slot_number)
     db.delete(entry)
     db.commit()
 
@@ -814,7 +793,6 @@ def clear_roster(
     for entry in entries:
         if entry.id in attended:
             continue
-        _mark_cleared(db, entry.job_id, entry.work_date, entry.slot_number)
         db.delete(entry)
         removed += 1
     visits_removed = (

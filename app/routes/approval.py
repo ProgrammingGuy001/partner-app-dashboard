@@ -6,7 +6,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Annotated, List, Literal, Optional
-from app.crud.job import start_job
 from app.utils.roster_day import day_entries
 from app.database import get_db
 from app.crud.checklist import checklist_items_pending
@@ -1017,12 +1016,6 @@ def mark_attendance_for_someone(
         db.rollback()
         raise HTTPException(status_code=409, detail="That attendance was just recorded already.")
     db.refresh(record)
-    if body.attendance_type == "check_in" and job.status == "created":
-        try:
-            start_job(db, job.id, admin_id=current_user.id, is_superadmin=True)
-        except HTTPException:
-            # The check-in stands; the job can still be started from its page.
-            pass
     return {
         "message": "Check-in marked" if body.attendance_type == "check_in" else "Check-out marked",
         "id": record.id,

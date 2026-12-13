@@ -239,6 +239,8 @@ class JobResponse(BaseModel):
     start_date: Optional[date] = None
     delivery_date: Optional[date] = None
     paused_on: Optional[date] = None
+    started_on: Optional[date] = None
+    man_days: Optional[int] = None
     # Derived server-side from the customer / the dropped pin; read-only.
     google_map_link: Optional[str] = None
     latitude: Optional[float] = None

@@ -1,4 +1,4 @@
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -9,11 +9,10 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 
 import app.model  # noqa: F401 - register every referenced table
-from app.crud.job import extend_open_job_rosters, sync_job_roster_defaults
 from app.database import Base
 from app.model.ip import IPAdminAssignment, ip
 from app.model.job import Customer, Job
-from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting
+from app.model.roster import JobRosterEntry, RosterSlotSetting
 from app.model.user import User
 from app.routes.roster import (
     RosterClear,
@@ -41,6 +40,16 @@ def _slots(db: Session, job_id: int, day: date) -> set[int]:
     }
 
 
+def _roster_days(db: Session, job: Job, worker: ip, first: date, last: date) -> None:
+    for offset in range((last - first).days + 1):
+        for number, (start, end) in enumerate(((time(10), time(14)), (time(15), time(18))), 1):
+            db.add(JobRosterEntry(
+                job_id=job.id, ip_user_id=worker.id, work_date=first + timedelta(days=offset),
+                slot_number=number, slot_start=start, slot_end=end, is_job_default=True,
+                created_by_admin_id=job.admin_assigned,
+            ))
+
+
 def test_clear_stays_empty_and_conflict_can_move_installer():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -53,7 +62,6 @@ def test_clear_stays_empty_and_conflict_can_move_installer():
         site_a, site_b = Customer(name="Site A"), Customer(name="Site B")
         db.add_all([supervisor, asha, ravi, site_a, site_b])
         db.flush()
-        # Open-ended job: the nightly run keeps refilling its default schedule.
         job_a = Job(customer_id=site_a.id, admin_assigned=supervisor.id, assigned_ip_id=asha.id,
                     job_type="installation", status="created", start_date=date(2026, 8, 24))
         job_b = Job(customer_id=site_b.id, admin_assigned=supervisor.id, assigned_ip_id=ravi.id,
@@ -67,16 +75,15 @@ def test_clear_stays_empty_and_conflict_can_move_installer():
             RosterSlotSetting(slot_number=2, start_time=time(15), end_time=time(18)),
         ])
         db.flush()
-        sync_job_roster_defaults(db, job_a, supervisor.id)
-        sync_job_roster_defaults(db, job_b, supervisor.id)
+        _roster_days(db, job_a, asha, date(2026, 8, 24), date(2026, 9, 3))
+        _roster_days(db, job_b, ravi, date(2026, 8, 24), date(2026, 9, 3))
         db.commit()
         assert _slots(db, job_a.id, date(2026, 8, 25)) == {1, 2}
 
-        # Clear one week: rows go, and the refill leaves them gone.
+        # Clear one week: rows go.
         result = clear_roster(RosterClear(date_from=date(2026, 8, 24), date_to=date(2026, 8, 30)),
                               current_user=supervisor, db=db)
         assert result["removed"] == 28 and result["kept"] == 0  # 2 jobs x 7 days x 2 slots
-        extend_open_job_rosters(db)
         assert _slots(db, job_a.id, date(2026, 8, 25)) == set()
         assert _slots(db, job_a.id, date(2026, 8, 31)) == {1, 2}  # outside the cleared week
 
@@ -96,7 +103,6 @@ def test_clear_stays_empty_and_conflict_can_move_installer():
                                         current_user=supervisor, db=db)
         assert moved["ip_user_id"] == asha.id
         assert _slots(db, job_a.id, date(2026, 8, 31)) == {2}
-        extend_open_job_rosters(db)  # Site A's freed slot is not refilled
         assert _slots(db, job_a.id, date(2026, 8, 31)) == {2}
 
         # Adding her to a new slot reports the same movable clash.
@@ -108,7 +114,7 @@ def test_clear_stays_empty_and_conflict_can_move_installer():
         db.rollback()
 
         # A job with no installer yet: moving Asha there makes her its default, and the
-        # days she is busy on Site A stay open instead of refusing the assignment.
+        # day's other slot stays on Site A.
         site_c = Customer(name="Site C")
         db.add(site_c)
         db.flush()
@@ -122,10 +128,3 @@ def test_clear_stays_empty_and_conflict_can_move_installer():
         assert job_c.assigned_ip_id == asha.id
         assert _slots(db, job_c.id, date(2026, 9, 2)) == {1}  # slot 2 that day: still on Site A
         assert _slots(db, job_a.id, date(2026, 9, 3)) == {1, 2} and _slots(db, job_c.id, date(2026, 9, 3)) == set()
-
-        # Assigning someone into a cleared slot lifts the "keep empty" marker.
-        create_roster_entry(RosterEntryCreate(job_id=job_a.id, ip_user_id=asha.id,
-                                              work_date=date(2026, 8, 25), slot_number=1),
-                            current_user=supervisor, db=db)
-        assert not db.query(RosterClearedSlot).filter_by(
-            job_id=job_a.id, work_date=date(2026, 8, 25), slot_number=1).first()

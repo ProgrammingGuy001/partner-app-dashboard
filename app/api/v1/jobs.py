@@ -31,7 +31,6 @@ from app.services.checklist_export_service import checklist_export_pdf
 from app.services.checklist_template_service import checklist_pdf_template
 from app.crud.job import (
     get_ip_job_by_id,
-    start_job,
     get_job_checklist_items_with_status,
     get_job_checklists_overview,
     get_job_status_history,
@@ -127,8 +126,11 @@ def start_assigned_job(
     current_user: ip = Depends(get_fully_verified_user),
     db: Session = Depends(get_db),
 ):
-    """Start or resume a job this IP is on."""
-    return start_job(db, job_id, ip_id=current_user.id, notes=job_start.notes)
+    """Kept so older app versions get a plain answer instead of a 404."""
+    raise HTTPException(
+        status_code=403,
+        detail="Your supervisor starts the job. Tell them when you are on site.",
+    )
 
 
 # ============ Finish (same rights as the job's supervisor) ============
