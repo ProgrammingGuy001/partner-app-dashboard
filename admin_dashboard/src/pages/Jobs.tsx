@@ -10,7 +10,7 @@ import {
   useRejectJobCreation,
 } from '@/hooks/useJobs';
 import { useIPUsers } from '@/hooks/useIPUsers';
-import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, History, User, MoreVertical, Pencil, XCircle, FileSpreadsheet } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, History, User, MoreVertical, Pencil, XCircle, FileSpreadsheet } from 'lucide-react';
 // Modals load on first open, so the jobs list does not ship the form (and its map) up front.
 const JobFormModal = lazy(() => import('@/components/JobFormModal'));
 const JobActionsModal = lazy(() => import('@/components/JobActionsModal'));
@@ -203,6 +203,8 @@ const Jobs: React.FC = () => {
     if (hash !== '#job-approvals' || !approvalsReady) return;
     const section = document.getElementById('job-approvals');
     if (!section) return;
+    const panel = section.querySelector('details');
+    if (panel) panel.open = true;
     section.scrollIntoView({ block: 'start' });
     section.focus({ preventScroll: true });
   }, [hash, approvalsReady]);
@@ -445,17 +447,15 @@ const PendingApprovalSection: React.FC<{
   onReject: (job: Job) => void;
   isMutating: boolean;
 }> = ({ jobs, workers, isLoading, getWorkerName, onEdit, onApprove, onReject, isMutating }) => (
-  <Card className="shadow-none">
-    <CardHeader>
-      <CardTitle className="flex items-center gap-2">
-        <CheckCircle2 className="size-4 text-info" />
-        New jobs waiting for your approval
-      </CardTitle>
-      <CardDescription>
-        Work cannot start on these until you approve them.
-      </CardDescription>
-    </CardHeader>
-    <CardContent>
+  <details className="group rounded-xl border bg-card text-card-foreground">
+    <summary className="flex cursor-pointer items-center gap-2 px-4 py-3 font-semibold sm:px-6">
+      <CheckCircle2 className="size-4 shrink-0 text-info" />
+      <span>New jobs waiting for your approval</span>
+      {jobs.length > 0 && <span className="tabular-nums">({jobs.length})</span>}
+      <ChevronDown className="ml-auto size-5 shrink-0 transition-transform group-open:rotate-180" />
+    </summary>
+    <CardContent className="pb-4 sm:pb-6">
+      <CardDescription className="mb-3">Work cannot start on these until you approve them.</CardDescription>
       {isLoading ? (
         <TableSkeleton />
       ) : (
@@ -553,7 +553,7 @@ const PendingApprovalSection: React.FC<{
         </div>
       )}
     </CardContent>
-  </Card>
+  </details>
 );
 
 const TableSkeleton: React.FC = () => (
