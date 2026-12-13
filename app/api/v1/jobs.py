@@ -31,7 +31,6 @@ from app.services.checklist_export_service import checklist_export_pdf
 from app.services.checklist_template_service import checklist_pdf_template
 from app.crud.job import (
     get_ip_job_by_id,
-    start_job,
     get_job_checklist_items_with_status,
     get_job_checklists_overview,
     get_job_status_history,

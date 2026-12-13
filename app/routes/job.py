@@ -514,7 +514,6 @@ def update_existing_job(
         job_update,
         admin_id=current_user.id,
         is_superadmin=is_superadmin,
-        skip_roster_conflicts=is_global(current_user),
     )
 
 

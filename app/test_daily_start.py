@@ -46,10 +46,11 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from app.api.v1.jobs import start_assigned_job
-from app.crud.job import count_man_days, pause_job, start_job
+from app.crud.job import count_man_days, pause_job, start_job, update_job
 from app.model.attendance import DailyAttendance
-from app.model.ip import ip
+from app.model.ip import IPAdminAssignment, ip
 from app.model.job_status_log import JobStatusLog
+from app.schemas.job import JobUpdate
 from app.model.roster import JobRosterEntry, RosterSlotSetting
 from app.test_attendance_group2 import TODAY, _seed, _submit
 from app.utils.attendance_policy import ATTENDANCE_TIMEZONE
@@ -158,3 +159,22 @@ def test_installer_start_route_is_refused():
     with pytest.raises(HTTPException) as err:
         start_assigned_job(job_id=1)
     assert err.value.status_code == 403
+    assert err.value.detail == "Your supervisor starts the job. Tell them when you are on site."
+
+
+def test_job_edit_writes_no_roster_rows():
+    db, sup, job, _a, worker_b = _world()
+    job.start_date, job.delivery_date = DAY1.date(), DAY1.date() + timedelta(days=3)
+    db.add(IPAdminAssignment(admin_id=sup.id, ip_id=worker_b.id))
+    db.commit()
+    update_job(db, job.id, JobUpdate(assigned_ip_id=worker_b.id), admin_id=sup.id, is_superadmin=True)
+    assert db.query(JobRosterEntry).count() == 0
+
+
+def test_resume_writes_no_roster_rows():
+    db, sup, job, *_ = _world()
+    job.start_date = DAY1.date()
+    db.commit()
+    pause_job(db, job.id, admin_id=sup.id, is_superadmin=True)
+    _start(db, job, sup)
+    assert db.query(JobRosterEntry).count() == 0

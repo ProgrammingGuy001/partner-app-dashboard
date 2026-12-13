@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 import app.model  # noqa: F401 - register all models
 from app.crud.analytics import get_payout_analytics
 from app.crud.checklist import replace_job_type_checklist_mapping
-from app.crud.job import approve_job_creation, fill_job_roster_defaults, validate_job_completion
+from app.crud.job import approve_job_creation, validate_job_completion
 from app.database import Base
 from app.model.ip import ip
 from app.model.job import Checklist, ChecklistItem, Customer, Job, JobChecklist, JobRate
@@ -58,7 +58,7 @@ def _job(db, customer, owner, worker=None, **kw):
     return job
 
 
-def test_f19_deleted_default_row_is_not_refilled():
+def test_f19_deleted_default_row_stays_deleted():
     db, boss, sup, _ops, customer, worker = _db()
     from datetime import time
 
@@ -66,13 +66,14 @@ def test_f19_deleted_default_row_is_not_refilled():
     today = now_ist().date()
     job = _job(db, customer, sup, worker, status="created", job_type="installation",
                start_date=today + timedelta(days=1), delivery_date=today + timedelta(days=2))
-    fill_job_roster_defaults(db, job, boss.id)
+    for day in (1, 2):
+        db.add(JobRosterEntry(job_id=job.id, ip_user_id=worker.id, work_date=today + timedelta(days=day),
+                              slot_number=1, slot_start=time(9), slot_end=time(13),
+                              created_by_admin_id=boss.id, is_job_default=True))
     db.commit()
     entries = db.query(JobRosterEntry).filter_by(job_id=job.id).all()
     assert len(entries) == 2
     delete_roster_entry(entries[0].id, current_user=boss, db=db)
-    fill_job_roster_defaults(db, job, boss.id)
-    db.commit()
     assert db.query(JobRosterEntry).filter_by(job_id=job.id).count() == 1
 
 

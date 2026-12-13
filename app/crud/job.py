@@ -1,7 +1,7 @@
 from app.utils.admin_scope import supervisor_ids, actor_scope_id, require_supervisor, is_manager
 from app.services.odoo_service import OdooService
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -29,7 +29,7 @@ from app.model.invoice_request import InvoiceRequest
 from app.model.job_active_day import JobActiveDay
 from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
-from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
+from app.model.roster import JobRosterEntry, SupervisorRosterEntry
 from app.model.site_grn import SiteGRN
 from app.model.user import User
 from app.utils.geo import pin_job_from_pincode
@@ -43,7 +43,6 @@ from app.utils.job_documents import (
     site_report_slot,
 )
 from app.utils.ip_assignment import is_admin_allowed_for_ip
-from app.utils.roster_day import roster_entry_window
 
 logger = logging.getLogger(__name__)
 
@@ -442,182 +441,6 @@ def _drop_stale_roster_entries(
         db.delete(entry)
 
 
-def sync_job_roster_defaults(
-    db: Session, job: Job, created_by_admin_id: int | None = None, skip_conflicts: bool = False
-) -> None:
-    """Persist the job's default IP schedule so admin and IP rosters read one source."""
-    today = now_ist().date()
-    old_defaults = (
-        db.query(JobRosterEntry)
-        .filter(
-            JobRosterEntry.job_id == job.id,
-            JobRosterEntry.is_job_default.is_(True),
-            JobRosterEntry.work_date >= today,
-        )
-        .all()
-    )
-    notification_state = {
-        (entry.ip_user_id, entry.work_date, entry.slot_number): (
-            entry.notified_at,
-            entry.reminder_sent_at,
-            entry.notified_status,
-            entry.reminder_status,
-        )
-        for entry in old_defaults
-    }
-    old_ids = [entry.id for entry in old_defaults]
-    if (
-        old_ids
-        and db.query(DailyAttendance.id)
-        .filter(DailyAttendance.roster_entry_id.in_(old_ids))
-        .first()
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="The job schedule cannot change after attendance has been recorded",
-        )
-    for entry in old_defaults:
-        db.delete(entry)
-    db.flush()
-    fill_job_roster_defaults(db, job, created_by_admin_id, notification_state, skip_conflicts)
-
-
-# Open-ended jobs (no delivery date) are rostered this far ahead; the daily
-# extend_open_job_rosters run keeps the window rolling until the job is paused or completed.
-ROSTER_HORIZON_DAYS = 42
-
-
-def fill_job_roster_defaults(
-    db: Session,
-    job: Job,
-    created_by_admin_id: int | None = None,
-    notification_state: dict | None = None,
-    skip_conflicts: bool = False,
-) -> None:
-    """Add the job's missing default roster rows from today to its end; never deletes."""
-    today = now_ist().date()
-    notification_state = notification_state or {}
-    if (
-        job.status not in {"created", "in_progress"}
-        or not job.assigned_ip_id
-        or not job.start_date
-    ):
-        return
-    end = job.delivery_date or today + timedelta(days=ROSTER_HORIZON_DAYS)
-    if job.delivery_date and end < job.start_date:
-        raise HTTPException(
-            status_code=422, detail="Delivery date must be on or after start date"
-        )
-
-    slots = db.query(RosterSlotSetting).order_by(RosterSlotSetting.slot_number).all()
-    if not slots:
-        raise HTTPException(
-            status_code=409, detail="Roster slot settings are incomplete"
-        )
-    if (job.job_type or "").strip().lower() == "installation":
-        selected_slots = slots
-    elif job.slot_start and job.slot_end:
-        selected_slots = [
-            slot
-            for slot in slots
-            if job.slot_start < slot.end_time and job.slot_end > slot.start_time
-        ]
-        if not selected_slots:
-            # Keep an out-of-shift visit visible in the nearest roster column. Its
-            # attendance still follows the exact job time stored below.
-            def minutes(value):
-                return value.hour * 60 + value.minute
-
-            selected_slots = [
-                min(
-                    slots,
-                    key=lambda slot: min(
-                        abs(minutes(job.slot_start) - minutes(slot.end_time)),
-                        abs(minutes(job.slot_end) - minutes(slot.start_time)),
-                    ),
-                )
-            ]
-    else:
-        selected_slots = slots[:1]
-    start = max(today, job.start_date)
-    if job.paused_on == today:
-        start = max(start, today + timedelta(days=1))
-    if end < start:
-        return
-    existing = (
-        db.query(JobRosterEntry)
-        .filter(
-            or_(
-                JobRosterEntry.job_id == job.id,
-                JobRosterEntry.ip_user_id == job.assigned_ip_id,
-            ),
-            JobRosterEntry.work_date.between(start, end),
-        )
-        .all()
-    )
-    job_overrides = {
-        (entry.work_date, entry.slot_number)
-        for entry in existing
-        if entry.job_id == job.id
-    }
-    # Slots an admin cleared stay empty until someone is assigned there again.
-    job_overrides |= set(
-        db.query(RosterClearedSlot.work_date, RosterClearedSlot.slot_number)
-        .filter(
-            RosterClearedSlot.job_id == job.id,
-            RosterClearedSlot.work_date.between(start, end),
-        )
-        .all()
-    )
-    ip_conflicts = {
-        (entry.work_date, entry.slot_number): entry
-        for entry in existing
-        if entry.ip_user_id == job.assigned_ip_id and entry.job_id != job.id
-    }
-    actor_id = job.admin_assigned or created_by_admin_id
-    if actor_id is None:
-        raise HTTPException(status_code=409, detail="Assign a supervisor before an IP")
-
-    work_date = start
-    while work_date <= end:
-        for slot in selected_slots:
-            slot_start, slot_end = roster_entry_window(job, slot)
-            key = (work_date, slot.slot_number)
-            if key in job_overrides:
-                continue
-            conflict = ip_conflicts.get(key)
-            if conflict and skip_conflicts:
-                continue
-            if conflict:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"The selected IP is already on Job #{conflict.job_id} "
-                        f"on {work_date.isoformat()} in slot {slot.slot_number}"
-                    ),
-                )
-            notice = notification_state.get(
-                (job.assigned_ip_id, work_date, slot.slot_number)
-            )
-            db.add(
-                JobRosterEntry(
-                    job_id=job.id,
-                    ip_user_id=job.assigned_ip_id,
-                    work_date=work_date,
-                    slot_number=slot.slot_number,
-                    slot_start=slot_start,
-                    slot_end=slot_end,
-                    created_by_admin_id=actor_id,
-                    is_job_default=True,
-                    notified_at=notice[0] if notice else None,
-                    reminder_sent_at=notice[1] if notice else None,
-                    notified_status=notice[2] if notice else None,
-                    reminder_status=notice[3] if notice else None,
-                )
-            )
-        work_date += timedelta(days=1)
-
-
 def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = False):
     """Create a job draft; regular admins require superadmin approval before it becomes active."""
     try:
@@ -737,7 +560,6 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
         for checklist_id in checklist_ids or []:
             db.add(JobChecklist(job_id=db_job.id, checklist_id=checklist_id))
 
-        sync_job_roster_defaults(db, db_job, user_id)
         pin_job_from_pincode(db_job, customer.pincode if customer else None)
 
         log_status = "created" if initial_status == "created" else "pending_approval"
@@ -775,7 +597,6 @@ def update_job(
     job_update: JobUpdate,
     admin_id: int = None,
     is_superadmin: bool = False,
-    skip_roster_conflicts: bool = False,
 ):
     """Update job details, customer, and manual type/rate fields."""
     try:
@@ -796,19 +617,6 @@ def update_job(
 
         if not is_superadmin:
             update_data.pop("admin_assigned", None)
-        resync_roster = external_ip is not None or bool(
-            {
-                "assigned_ip_id",
-                "admin_assigned",
-                "start_date",
-                "delivery_date",
-                "type",
-                "job_rate_id",
-                "slot_start",
-                "slot_end",
-            }
-            & update_data.keys()
-        )
         new_supervisor_id = update_data.get("admin_assigned", db_job.admin_assigned)
         if "admin_assigned" in update_data:
             _validate_supervisor(db, new_supervisor_id)
@@ -952,12 +760,6 @@ def update_job(
             if source in update_data:
                 setattr(db_job, target, update_data[source])
 
-        if resync_roster:
-            # Superadmins can move a busy installer: days already taken on
-            # another job are skipped instead of blocking the save.
-            sync_job_roster_defaults(
-                db, db_job, admin_id, skip_conflicts=skip_roster_conflicts
-            )
         pin_job_from_pincode(db_job, db_job.customer.pincode if db_job.customer else None)
         db.commit()
         db.refresh(db_job)
@@ -1104,8 +906,6 @@ def start_job(
             job_id=job_id, work_date=today
         ).first():
             db.add(JobActiveDay(job_id=job_id, work_date=today, supervisor_id=admin_id))
-        if prev_status == "paused":
-            fill_job_roster_defaults(db, db_job, admin_id, skip_conflicts=True)
         note = notes or (
             "Started for today"
             if prev_status == "in_progress"
@@ -1189,12 +989,11 @@ def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
 
 
 def resume_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
-    """Undo a pause for today and put back the job's usual roster rows for today."""
+    """Undo a pause for today. Supervisors re-add roster rows by hand."""
     if job.paused_on != now_ist().date():
         return job
     job.paused_on = None
     db.flush()
-    fill_job_roster_defaults(db, job, admin_id, skip_conflicts=True)
     db.add(JobStatusLog(
         job_id=job.id, status=job.status, created_at=datetime.utcnow(),
         notes="Pause for today undone", actor_type="admin", actor_id=admin_id,
@@ -1441,8 +1240,6 @@ def reopen_job(db: Session, job_id: int, reason: str, admin_id: int):
         if db_job.assigned_ip_id:
             assign_ip(db, db_job.assigned_ip_id, admin_id, True, commit=False)
         db_job.status = "in_progress"
-        # Finishing dropped future roster rows; put them back like resuming a pause.
-        fill_job_roster_defaults(db, db_job, admin_id, skip_conflicts=True)
         db.add(
             JobStatusLog(
                 job_id=job_id,
@@ -1496,7 +1293,6 @@ def approve_job_creation(
                 _drop_stale_roster_entries(db, job_id, keep_ip_id=None)
                 db_job.assigned_ip_id = None
         db_job.status = "created"
-        sync_job_roster_defaults(db, db_job, admin_id)
         db.add(
             JobStatusLog(
                 job_id=job_id,
@@ -1671,19 +1467,3 @@ def get_job_checklist_items_with_status(db: Session, job_id: int, checklist_id: 
         raise HTTPException(
             status_code=500, detail="Could not load the checklist items."
         ) from e
-
-
-def extend_open_job_rosters(db: Session) -> None:
-    """Roll open-ended jobs' default roster forward; a slot another job holds is skipped."""
-    jobs = db.query(Job).filter(
-        Job.delivery_date.is_(None),
-        Job.status.in_(["created", "in_progress"]),
-        Job.assigned_ip_id.isnot(None),
-    ).all()
-    for job in jobs:
-        try:
-            fill_job_roster_defaults(db, job, skip_conflicts=True)
-            db.commit()
-        except Exception:
-            db.rollback()
-            logger.exception("Could not extend roster for job %s", job.id)

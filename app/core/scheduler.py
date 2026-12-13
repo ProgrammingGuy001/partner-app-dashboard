@@ -1,5 +1,4 @@
 import logging
-from datetime import datetime
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from app.services.attendance_autoclose import run_auto_close
@@ -29,29 +28,6 @@ scheduler.add_job(
     CronTrigger(minute='*/5', timezone=ATTENDANCE_TIMEZONE),
     id='visit_notifications',
     name='Customer visit notices and hour-before reminders',
-    replace_existing=True
-)
-
-
-def run_extend_open_job_rosters() -> None:
-    from app.crud.job import extend_open_job_rosters
-
-    try:
-        with SessionLocal() as db:
-            extend_open_job_rosters(db)
-    except Exception:
-        logger.exception("Roster extension job failed")
-
-
-# Jobs without a delivery date stay rostered until paused or completed: push the
-# rolling window forward a day each night.
-scheduler.add_job(
-    run_extend_open_job_rosters,
-    CronTrigger(hour=0, minute=15, timezone=ATTENDANCE_TIMEZONE),
-    id='extend_open_job_rosters',
-    # Also once at boot, so jobs opened up by a deploy are rostered without waiting a night.
-    next_run_time=datetime.now(ATTENDANCE_TIMEZONE),
-    name='Extend roster for jobs without a delivery date',
     replace_existing=True
 )
 
