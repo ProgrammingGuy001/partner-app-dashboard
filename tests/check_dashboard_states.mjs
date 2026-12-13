@@ -17,12 +17,15 @@ const result = await build({
       import Dashboard from './src/pages/Dashboard';
       import { getApiErrorMessage } from './src/lib/apiError';
 
-      function render(failures = [], superadmin = false) {
+      function render(failures = [], superadmin = false, reports = []) {
         const client = new QueryClient({defaultOptions: {queries: {retry: false, retryOnMount: false, refetchOnMount: false, staleTime: Infinity}}});
         client.setQueryData(['auth', 'user'], {id: 1, is_superadmin: superadmin});
         client.setQueryData(['jobs', undefined], []);
         client.setQueryData(['ip-users'], []);
-        client.setQueryData(['analytics', 'job-stages'], []);
+        const day = offset => new Date(Date.now() + offset * 86400000).toLocaleDateString('en-CA', {timeZone:'Asia/Kolkata'});
+        client.setQueryData(['ip-attendance', {date_from:day(-6), date_to:day(0), limit:1}], {missing_reports: reports});
+        client.setQueryData(['jobs', 'pending-approval'], []);
+        client.setQueryData(['admin', 'waiting-counts'], {purchase_orders: 1, vendor_bills: 2});
         client.setQueryData(['analytics', 'payout', {period: 'month'}], {total_jobs: 7, total_payout: 7000});
         client.setQueryData(['analytics', 'ip-performance'], [{ip_id: 1, ip_name: 'Test Partner', job_count: 3}]);
         for (const key of failures) {
@@ -36,17 +39,23 @@ const result = await build({
       }
 
       const unavailable = render([['jobs', undefined], ['ip-users']]);
-      assert.match(unavailable, /Could not update:/);
+      assert.match(unavailable, /Could not load:/);
       assert.match(unavailable, /Try again/);
-      assert.match(unavailable, /Approval counts are unavailable/);
-      assert.doesNotMatch(unavailable, /All Caught Up|No recent jobs found/);
+      assert.match(unavailable, /Active sites could not be loaded/);
+      assert.doesNotMatch(unavailable, /Nothing needs your attention|No active sites yet/);
       const empty = render();
-      assert.match(empty, /All Caught Up/);
-      assert.match(empty, /No recent jobs found/);
-      assert.match(empty, /Manage jobs/);
+      assert.match(empty, /Nothing needs your attention/);
+      assert.match(empty, /No active sites yet/);
+      assert.match(empty, /New job/);
       const partial = render([['analytics', 'payout', {period: 'month'}]], true);
-      assert.match(partial, /Payout figures are unavailable/);
+      assert.match(partial, /Payout figures could not be loaded/);
       assert.match(partial, /Test Partner/);
+      assert.match(partial, /purchase-orders#bills/);
+      assert.match(partial, /purchase-orders#orders/);
+      assert.doesNotMatch(empty, /purchase-orders#bills/);
+      const attention = render([], false, [{phone: '123'}]);
+      assert.match(attention, /attendance[?]filter=report_missing/);
+      assert.doesNotMatch(attention, /Nothing needs your attention/);
       const message = detail => getApiErrorMessage({response: {status: 422, data: {detail}}}, 'Try again');
       assert.equal(message('Upload the handover document first'), 'Upload the handover document first');
       assert.equal(message('SQLAlchemy Error: secret query'), 'Try again');
@@ -54,6 +63,7 @@ const result = await build({
     `,
   },
   alias: { '@': admin + 'src' },
+  loader: { ".css": "empty" },
   bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
   define: { 'import.meta.env': JSON.stringify({}) }, logLevel: 'silent',
 });

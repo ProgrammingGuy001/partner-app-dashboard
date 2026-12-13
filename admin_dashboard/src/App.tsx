@@ -1,15 +1,15 @@
 import React, { Suspense, useRef } from 'react';
 import { useRouteFocus } from '@/hooks/useRouteFocus';
-import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, NavLink, Outlet } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Toaster } from "@/components/ui/sonner"
 import { InstallPrompt } from "@/components/InstallPrompt"
 import { authAPI } from "@/api/services"
-import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar"
+import { SidebarProvider, SidebarInset, SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/app-sidebar"
 import { Separator } from "@/components/ui/separator"
 import { BreadcrumbNav } from "@/components/BreadcrumbNav"
-import { Loader2 } from "lucide-react"
+import { Briefcase, CalendarCheck, House, Loader2, Menu } from "lucide-react"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
 import axios from 'axios';
@@ -84,6 +84,27 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   return <>{children}</>;
 };
 
+function MobileNavigation() {
+  const { setOpenMobile, openMobile } = useSidebar();
+  return (
+    <nav aria-label="Main navigation" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t bg-background pb-[env(safe-area-inset-bottom)] text-xs font-medium text-muted-foreground md:hidden">
+      {[
+        { to: '/dashboard', label: 'Home', icon: House },
+        { to: '/dashboard/jobs', label: 'Jobs', icon: Briefcase },
+        { to: '/dashboard/attendance', label: 'Attendance', icon: CalendarCheck },
+      ].map(({ to, label, icon: Icon }) => (
+        <NavLink key={to} to={to} end={to === '/dashboard'}
+          className="flex min-h-16 flex-col items-center justify-center gap-1 border-t-2 border-transparent aria-[current=page]:border-primary aria-[current=page]:text-primary">
+          <Icon className="size-5" />{label}
+        </NavLink>
+      ))}
+      <button type="button" aria-expanded={openMobile} className="flex flex-col items-center justify-center gap-1" onClick={() => setOpenMobile(true)}>
+        <Menu className="size-5" />More
+      </button>
+    </nav>
+  );
+}
+
 const DashboardLayout = () => {
   const mainRef = useRef<HTMLElement>(null);
   useRouteFocus(mainRef);
@@ -102,11 +123,12 @@ const DashboardLayout = () => {
               <ThemeToggle />
             </div>
           </header>
-          <main ref={mainRef} tabIndex={-1} className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-6 outline-none sm:px-6 lg:py-8">
+          <main ref={mainRef} tabIndex={-1} className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-6 max-md:pb-[calc(5rem+env(safe-area-inset-bottom))] outline-none sm:px-6 lg:py-8">
             <Suspense fallback={<div className="flex items-center justify-center h-full min-h-[400px]"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>}>
               <Outlet />
             </Suspense>
           </main>
+          <MobileNavigation />
         </SidebarInset>
       </SidebarProvider>
     </ProtectedRoute>

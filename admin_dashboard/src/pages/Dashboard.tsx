@@ -1,16 +1,16 @@
-import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useJobs, usePendingApprovalJobs } from '@/hooks/useJobs';
-import { useCustomers } from '@/hooks/useCustomers';
-import { isPausedToday, jobStatusLabel, needsDailyStart } from '@/lib/jobStatus';
+import { isPausedToday, jobStatusLabel, jobTypeLabel, needsDailyStart } from '@/lib/jobStatus';
+import { chosenLang, switchLanguage } from '@/lib/i18n';
 import { getApiErrorMessage } from '@/lib/apiError';
 import { toast } from 'sonner';
 import { useIPUsers } from '@/hooks/useIPUsers';
-import { useAttendance } from '@/hooks/useAttendance';
+import { useWeeklyReports } from '@/hooks/useAttendance';
 import { adminAPI, authAPI, jobAPI, type Job } from '@/api/services';
 import { useIPPerformance, usePayoutReport } from '@/hooks/useAnalytics';
-import { Activity, Briefcase, CheckCircle2, ChevronDown, IndianRupee, Plus, Search, Users } from 'lucide-react';
+import { Activity, Briefcase, CalendarCheck, Package, CheckCircle2, ChevronDown, ChevronRight, IndianRupee, Plus, Search, Users } from 'lucide-react';
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,19 +26,7 @@ const JobFormModal = lazy(() => import('@/components/JobFormModal'));
 const CloseJobDialog = lazy(() => import('@/components/CloseJobDialog'));
 const StartJobButton = lazy(() => import('@/components/StartJobButton'));
 const canStart = (job: Job) => job.status === 'created' || job.status === 'paused' || needsDailyStart(job);
-// The live-sites check opens every time Home opens, unless it was turned off for today in this browser.
-const SITES_CHECKED_KEY = 'liveSitesCheckedOn';
 type JobFormProps = React.ComponentProps<typeof JobFormModal>;
-
-const JOB_TYPE_LABEL: Record<string, string> = {
-  site_validation: 'Site validation',
-  measurement: 'Site measurement',
-  site_readiness: 'Site readiness',
-  grn: 'Materials received',
-  installation: 'Installation',
-};
-const jobTypeLabel = (type?: string | null) =>
-  type ? JOB_TYPE_LABEL[type.trim().toLowerCase().replace(/\s+/g, '_')] ?? type.replaceAll('_', ' ') : '—';
 
 const isLive = (job: Job) => job.status !== 'completed' && job.status !== 'creation_rejected';
 
@@ -59,9 +47,6 @@ const formatCurrency = (value?: number) => new Intl.NumberFormat('en-IN', {
 // Table cards carry their own header row, so they drop the Card's default padding and gap.
 const TABLE_CARD = 'gap-0 overflow-hidden py-0 shadow-none sm:gap-0 sm:py-0';
 
-const isoDay = (offsetDays = 0) =>
-  new Date(Date.now() + offsetDays * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-
 // Why a job needs a look today, or null when it is on track. Dates are YYYY-MM-DD, so string compare orders them.
 const lateReason = (job: Job, today: string) => {
   if (job.status === 'completed' || job.status === 'creation_rejected') return null;
@@ -76,18 +61,18 @@ const installerName = (job: Job) =>
     : '';
 
 const Dashboard: React.FC = () => {
-  const today = isoDay();
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const hindi = typeof window !== 'undefined' && chosenLang() === 'hi';
   const navigate = useNavigate();
   const jobsQuery = useJobs();
-  const customersQuery = useCustomers();
   const [siteSearch, setSiteSearch] = useState('');
   // Props for the job form while it is open from this page; null when closed.
-  const [jobForm, setJobForm] = useState<Pick<JobFormProps, 'job' | 'initialStep' | 'initialCustomer'> | null>(null);
+  const [jobForm, setJobForm] = useState<Pick<JobFormProps, 'job' | 'initialStep'> | null>(null);
   const [closingJob, setClosingJob] = useState<Job | null>(null);
   const [pausingId, setPausingId] = useState<number | null>(null);
-  // Closed for this visit only; reopening Home shows it again unless it is off for today.
-  const [sitesChecked, setSitesChecked] = useState(() => localStorage.getItem(SITES_CHECKED_KEY) === isoDay());
-  const siteSearchRef = useRef<HTMLInputElement>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [checkedOn, setCheckedOn] = useState('');
+  const [showAllLate, setShowAllLate] = useState(false);
   const ipsQuery = useIPUsers();
   const { data: jobsData, isLoading: jobsLoading } = jobsQuery;
   const { data: ipsData, isLoading: ipsLoading } = ipsQuery;
@@ -108,8 +93,9 @@ const Dashboard: React.FC = () => {
     enabled: isSuperadmin,
     refetchInterval: 60 * 1000,
   });
-  // limit 1: only the missing_reports list is used, not the records.
-  const attendanceQuery = useAttendance({ date_from: isoDay(-7), date_to: today, limit: 1 });
+  const attendanceQuery = useWeeklyReports();
+  const reviewKey = `sitesChecked:${currentUser?.id}`;
+  const reviewed = (checkedOn || (typeof window !== 'undefined' && localStorage.getItem(reviewKey))) === today;
   const { data: payout, isLoading: payoutLoading } = payoutQuery;
   const { data: ipPerformance = [], isLoading: performanceLoading } = performanceQuery;
   const failedQueries = [
@@ -138,7 +124,22 @@ const Dashboard: React.FC = () => {
     () => [...liveJobs].sort((a, b) => Number(Boolean(lateReason(b, today))) - Number(Boolean(lateReason(a, today)))),
     [liveJobs, today],
   );
-  const markSitesChecked = () => setSitesChecked(true);
+  const query = siteSearch.trim().toLowerCase();
+  const visibleJobs = liveJobs.filter((job) => !query ||
+    [job.name, job.customer_name, job.customer_phone, job.city, installerName(job), job.sales_order]
+      .some((value) => value?.toLowerCase().includes(query)));
+  const siteAction = (job: Job) => {
+    if (canStart(job) && !isPausedToday(job)) {
+      if (!job.assigned_ip_id && !job.assigned_ip && !job.supervisor_rostered) {
+        return <Button size="sm" onClick={(event) => {
+          event.stopPropagation();
+          setJobForm({ job, initialStep: 'people' });
+        }}>Choose installer</Button>;
+      }
+      return <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>;
+    }
+    return <Button asChild size="sm" variant="outline"><Link onClick={(e) => e.stopPropagation()} to={`/dashboard/jobs/${job.id}`}>Open job</Link></Button>;
+  };
   const togglePauseToday = async (job: Job) => {
     const paused = isPausedToday(job);
     setPausingId(job.id!);
@@ -152,14 +153,6 @@ const Dashboard: React.FC = () => {
       setPausingId(null);
     }
   };
-  const hideSitesCheckToday = () => { localStorage.setItem(SITES_CHECKED_KEY, today); setSitesChecked(true); };
-  const customerMatches = useMemo(() => {
-    const q = siteSearch.trim().toLowerCase();
-    if (!q) return [];
-    return (customersQuery.data ?? [])
-      .filter((c) => c.name.toLowerCase().includes(q) || (c.phone_number ?? '').includes(q))
-      .slice(0, 6);
-  }, [customersQuery.data, siteSearch]);
   const inProgress = useMemo(() => jobs.filter((job) => job.status === 'in_progress'), [jobs]);
   const approvalCount = isSuperadmin ? pendingJobsQuery.data?.length : undefined;
   const waiting = waitingQuery.data;
@@ -170,11 +163,11 @@ const Dashboard: React.FC = () => {
 
   // Only things that need someone are listed; an empty list is the good news.
   const attention = [
-    { count: approvalCount, text: (n: number) => `${n} new job${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/jobs#job-approvals', action: (n: number) => `Review ${n} job${n === 1 ? '' : 's'}` },
-    { count: missingReports, text: (n: number) => `${n} visit report${n === 1 ? ' is' : 's are'} missing from the last 7 days`, to: '/dashboard/attendance?filter=report_missing', action: (n: number) => `See ${n} missing report${n === 1 ? '' : 's'}` },
-    { count: unverifiedInstallers, text: (n: number) => `${n} installer${n === 1 ? ' needs' : 's need'} an ID check`, to: '/dashboard/workers?filter=check', action: (n: number) => `Check ${n} installer ID${n === 1 ? '' : 's'}` },
-    { count: orderCount, text: (n: number) => `${n} purchase order${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/purchase-orders', action: (n: number) => `Review ${n} purchase order${n === 1 ? '' : 's'}` },
-    { count: billCount, text: (n: number) => `${n} vendor bill${n === 1 ? ' is' : 's are'} waiting for your approval`, to: '/dashboard/purchase-orders#bills', action: (n: number) => `Review ${n} vendor bill${n === 1 ? '' : 's'}` },
+    { count: approvalCount, label: 'Jobs to approve', to: '/dashboard/jobs#job-approvals' },
+    { count: missingReports, label: 'Missing reports in the last 7 days', to: '/dashboard/attendance?filter=report_missing' },
+    { count: unverifiedInstallers, label: 'Installer IDs to check', to: '/dashboard/workers?filter=check' },
+    { count: orderCount, label: 'Purchase orders to approve', to: '/dashboard/purchase-orders#orders' },
+    { count: billCount, label: 'Vendor bills to approve', to: '/dashboard/purchase-orders#bills' },
   ].filter((item) => item.count);
   const attentionLoading = jobsLoading || ipsLoading || attendanceQuery.isLoading
     || (isSuperadmin && (pendingJobsQuery.isLoading || waitingQuery.isLoading));
@@ -182,80 +175,115 @@ const Dashboard: React.FC = () => {
 
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-6 lg:gap-7">
-      <PageHeader
-        title="Today"
-        description={new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}
-        actions={
-          <nav aria-label="Common tasks" className="flex flex-wrap gap-2">
-            <Button asChild variant="outline"><Link to="/dashboard/attendance">Check attendance</Link></Button>
-            <Button asChild><Link to="/dashboard/jobs?new=1"><Plus className="size-4" />New job</Link></Button>
-          </nav>
-        }
-      />
+      <div className="flex items-center justify-between gap-2">
+        <PageHeader
+          title="Today"
+          description={new Date().toLocaleDateString(hindi ? 'hi-IN' : 'en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long' })}
+        />
+        <Button variant="outline" translate="no" onClick={() => switchLanguage(hindi ? 'en' : 'hi')}>{hindi ? 'English' : 'हिन्दी'}</Button>
+      </div>
+
+      {failedQueries.length > 0 && (
+        <Card className="border-destructive/30 bg-destructive/5 py-0 shadow-none sm:py-0">
+          <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <p role="alert" className="text-sm">
+              <span className="font-semibold">Could not load: {failedQueries.map(({ label }) => label).join(', ')}.</span>{' '}
+              Check your internet connection, then press Try again.
+            </p>
+            <Button variant="outline" size="sm" disabled={failedQueries.some(({ query }) => query.isFetching)} onClick={() => { failedQueries.forEach(({ query }) => void query.refetch()); }}>Try again</Button>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card className="shadow-none">
+        <CardContent className="space-y-3">
+          <h2 className="text-xl font-semibold tracking-tight">Needs your attention</h2>
+          {attentionLoading ? (
+            <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+          ) : allClear ? (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <CheckCircle2 className="size-5 text-success" />Nothing needs your attention right now.
+            </p>
+          ) : !attention.length && !lateJobs.length ? (
+            <p className="text-sm text-muted-foreground">Some tasks could not be checked.</p>
+          ) : (
+            <ul className="divide-y">
+              {attention.map((item) => (
+                <li key={item.to}>
+                  <Link to={item.to} className="flex min-h-13 items-center gap-3 py-2 text-sm font-medium hover:text-primary sm:text-base">
+                    <span className="min-w-8 rounded-md bg-primary/10 px-2 py-1 text-center font-semibold tabular-nums text-primary">{item.count}</span>
+                    <span>{item.label}</span>
+                    <ChevronRight aria-hidden="true" className="ml-auto size-5 shrink-0 text-muted-foreground" />
+                  </Link>
+                </li>
+              ))}
+              {lateJobs.slice(0, showAllLate ? undefined : 5).map(({ job, reason }) => (
+                <li key={job.id} className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:gap-3">
+                  <p className="min-w-0 flex-1 text-sm">
+                    <span className="font-medium">{job.name || job.customer_name || `Job #${job.id}`}</span>
+                    <span className="text-muted-foreground"> · {reason}</span>
+                  </p>
+                  <Button asChild size="sm" variant="outline"><Link to={`/dashboard/jobs/${job.id}`}>Open job</Link></Button>
+                </li>
+              ))}
+              {!showAllLate && lateJobs.length > 5 && (
+                <li className="py-3 text-sm"><Button variant="outline" onClick={() => setShowAllLate(true)}>Show all late jobs</Button></li>
+              )}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <nav aria-label="Common tasks" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Button className="min-h-12" onClick={() => setJobForm({})}><Plus />New job</Button>
+        <Button className="min-h-12" asChild variant="outline"><Link to="/dashboard/attendance"><CalendarCheck />Attendance</Link></Button>
+        <Button className="min-h-12" asChild variant="outline"><Link to="/dashboard/site-requisite"><Package />Materials</Link></Button>
+        <Button className="min-h-12" asChild variant="outline"><Link to={isSuperadmin ? '/dashboard/team' : '/dashboard/workers'}><Users />{isSuperadmin ? 'Team' : 'Installers'}</Link></Button>
+      </nav>
 
       <Card className={TABLE_CARD}>
         <div className="space-y-3 border-b px-5 py-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xl font-semibold tracking-tight">Live sites</h2>
+            <h2 className="text-xl font-semibold tracking-tight">Active sites</h2>
             <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">All jobs</Link>
           </div>
+          {liveJobs.length > 0 && (
+            <Button variant="outline" onClick={() => setReviewOpen(true)}>
+              {reviewed && <CheckCircle2 className="text-success" />}
+              {reviewed ? 'Sites reviewed today' : "Review today's sites"}
+            </Button>
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <Input
-              role="combobox"
-              aria-expanded={Boolean(siteSearch.trim())}
-              aria-controls="site-options"
-              ref={siteSearchRef}
-              aria-label="Find a customer or add a new site"
-              placeholder="Find a customer or add a new site"
+              type="search"
+              aria-label="Search active sites"
+              placeholder="Name, phone or city"
               value={siteSearch}
               onChange={(e) => setSiteSearch(e.target.value)}
-              className="pl-9"
+              className="min-h-11 pl-9"
               autoComplete="off"
             />
-            {siteSearch.trim() && (
-              <ul id="site-options" role="listbox" className="absolute z-20 mt-1 w-full overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md">
-                {customerMatches.map((c) => (
-                  <li key={c.id} role="option" aria-selected={false}>
-                    <button
-                      type="button"
-                      className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
-                      onClick={() => { setJobForm({ initialCustomer: { id: c.id, name: c.name } }); setSiteSearch(''); }}
-                    >
-                      <span className="font-medium">{c.name}</span>
-                      <span className="text-muted-foreground">{[c.city, c.phone_number].filter(Boolean).map((x) => ` · ${x}`)}</span>
-                    </button>
-                  </li>
-                ))}
-                {customersQuery.isError && (
-                  <li role="presentation" className="px-3 py-2 text-xs text-muted-foreground">Saved customers could not be loaded, so only new sites can be added right now.</li>
-                )}
-                <li role="option" aria-selected={false}>
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-primary hover:bg-muted"
-                    onClick={() => { setJobForm({ initialCustomer: { name: siteSearch.trim() } }); setSiteSearch(''); }}
-                  >
-                    <Plus className="size-4" aria-hidden="true" />Add “{siteSearch.trim()}” as a new site
-                  </button>
-                </li>
-              </ul>
-            )}
           </div>
         </div>
         {jobsLoading ? (
           <div className="space-y-3 p-5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
         ) : jobsMissing ? (
           <div className="flex flex-wrap items-center gap-3 p-5 text-sm">
-            <p role="alert" className="text-muted-foreground">Live sites could not be loaded. Check your internet connection.</p>
+            <p role="alert" className="text-muted-foreground">Active sites could not be loaded. Check your internet connection.</p>
             <Button size="sm" variant="outline" disabled={jobsQuery.isFetching} onClick={() => void jobsQuery.refetch()}>Try again</Button>
           </div>
         ) : liveJobs.length === 0 ? (
-          <p className="p-8 text-center text-sm text-muted-foreground">No live sites yet. Search above to add one.</p>
+          <p className="p-8 text-center text-sm text-muted-foreground">No active sites yet. Choose New job to add one.</p>
+        ) : !visibleJobs.length ? (
+          <div className="space-y-3 p-5">
+            <p role="status">No matching sites in the latest 100 jobs.</p>
+            <Button variant="outline" onClick={() => setSiteSearch('')}>Clear search</Button>
+          </div>
         ) : (
           <>
           <ul className="divide-y md:hidden">
-            {liveJobs.map((job) => {
+            {visibleJobs.map((job) => {
               const status = jobStatusLabel(job);
               return (
                 <li key={job.id} className="space-y-2 p-4">
@@ -264,15 +292,11 @@ const Dashboard: React.FC = () => {
                     <StatusBadge status={status.tone}>{status.label}</StatusBadge>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {[job.city, jobTypeLabel(job.type)].filter(Boolean).join(' · ')}
-                    {job.start_date ? ` · Starts ${new Date(job.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}` : ''}
+                    {job.city && <>{job.city} · </>}<span>{jobTypeLabel(job.type)}</span>
+                    {job.start_date && <> · <span>Starts</span> {new Date(job.start_date).toLocaleDateString(hindi ? 'hi-IN' : 'en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' })}</>}
                   </p>
-                  {installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : (
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="text-muted-foreground">No installer yet</span>
-                      <Button size="sm" variant="outline" onClick={() => setJobForm({ job, initialStep: 'people' })}>Choose installer</Button>
-                    </div>
-                  ))}
+                  <p className="text-sm">{installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')}</p>
+                  {siteAction(job)}
                 </li>
               );
             })}
@@ -290,7 +314,7 @@ const Dashboard: React.FC = () => {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {liveJobs.map((job) => {
+              {visibleJobs.map((job) => {
                 const status = jobStatusLabel(job);
                 const open = () => navigate(`/dashboard/jobs/${job.id}`);
                 return (
@@ -312,9 +336,7 @@ const Dashboard: React.FC = () => {
                     <TableCell><StatusBadge status={status.tone}>{status.label}</StatusBadge></TableCell>
                     <TableCell className="text-right tabular-nums">{job.start_date ? new Date(job.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</TableCell>
                     <TableCell className="px-5 text-right">
-                      {canStart(job) && !isPausedToday(job) && (!installerName(job) && !job.supervisor_rostered
-                        ? <span className="text-sm text-muted-foreground">Add an installer to start</span>
-                        : <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>)}
+                      {siteAction(job)}
                     </TableCell>
                   </TableRow>
                 );
@@ -323,52 +345,6 @@ const Dashboard: React.FC = () => {
           </Table>
           </>
         )}
-      </Card>
-
-      {failedQueries.length > 0 && (
-        <Card className="border-destructive/30 bg-destructive/5 py-0 shadow-none sm:py-0">
-          <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-            <p role="alert" className="text-sm">
-              <span className="font-semibold">Could not load: {failedQueries.map(({ label }) => label).join(', ')}.</span>{' '}
-              Everything else below is still correct. Check your internet connection, then press Try again.
-            </p>
-            <Button variant="outline" size="sm" disabled={failedQueries.some(({ query }) => query.isFetching)} onClick={() => { failedQueries.forEach(({ query }) => void query.refetch()); }}>Try again</Button>
-          </CardContent>
-        </Card>
-      )}
-
-      <Card className="shadow-none">
-        <CardContent className="space-y-3">
-          <h2 className="text-xl font-semibold tracking-tight">Needs your attention</h2>
-          {attentionLoading ? (
-            <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
-          ) : allClear ? (
-            <p className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-              <CheckCircle2 className="size-5 text-success" />Nothing needs your attention right now.
-            </p>
-          ) : (
-            <ul className="divide-y">
-              {attention.map((item) => (
-                <li key={item.to} className="flex flex-wrap items-center gap-3 py-3">
-                  <p className="min-w-0 flex-1 text-sm">{item.text(item.count!)}</p>
-                  <Button asChild size="sm"><Link to={item.to}>{item.action(item.count!)}</Link></Button>
-                </li>
-              ))}
-              {lateJobs.slice(0, 5).map(({ job, reason }) => (
-                <li key={job.id} className="flex flex-wrap items-center gap-3 py-3">
-                  <p className="min-w-0 flex-1 text-sm">
-                    <span className="font-medium">{job.name || job.customer_name || `Job #${job.id}`}</span>
-                    <span className="text-muted-foreground"> · {reason}</span>
-                  </p>
-                  <Button asChild size="sm" variant="outline"><Link to={`/dashboard/jobs/${job.id}`}>Open job</Link></Button>
-                </li>
-              ))}
-              {lateJobs.length > 5 && (
-                <li className="py-3 text-sm"><Link to="/dashboard/jobs" className="font-medium text-primary hover:text-primary-hover">See all {lateJobs.length} late jobs in the jobs list</Link></li>
-              )}
-            </ul>
-          )}
-        </CardContent>
       </Card>
 
       <section aria-label="Totals" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -446,10 +422,10 @@ const Dashboard: React.FC = () => {
         </details>
       )}
 
-      <Dialog open={!sitesChecked && !jobForm && !closingJob && !jobsLoading && sitesToCheck.length > 0} onOpenChange={(open) => { if (!open) markSitesChecked(); }}>
+      <Dialog open={reviewOpen && !jobForm && !closingJob} onOpenChange={setReviewOpen}>
         <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Are these sites still live?</DialogTitle>
+            <DialogTitle>Review today's sites</DialogTitle>
             <DialogDescription>
               Check today's sites before the day starts. Update a site whose date or installer changed, mark finished ones as done, and add any new site.
             </DialogDescription>
@@ -463,30 +439,29 @@ const Dashboard: React.FC = () => {
                   <div className="min-w-0 basis-full">
                     <p className="truncate font-medium">{job.name || job.customer_name || `Job #${job.id}`}</p>
                     <p className="text-sm text-muted-foreground">
-                      {[job.city, jobTypeLabel(job.type), installerName(job) || 'No installer yet'].filter(Boolean).join(' · ')}
+                      {[job.city, jobTypeLabel(job.type), installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')].filter(Boolean).join(' · ')}
                     </p>
                     {reason && <p className="text-sm text-warning">{reason}</p>}
                   </div>
                   <StatusBadge status={status.tone}>{status.label}</StatusBadge>
-                  <Button size="sm" variant="outline" onClick={() => setJobForm({ job, initialStep: installerName(job) ? 'work' : 'people' })}>Update</Button>
+                  <Button size="sm" variant="outline" onClick={() => setJobForm({ job, initialStep: 'work' })}>Update</Button>
                   <Button size="sm" variant="outline" disabled={pausingId === job.id} onClick={() => void togglePauseToday(job)}>
                     {isPausedToday(job) ? 'Undo pause' : 'Pause today'}
                   </Button>
-                  {canStart(job) && !isPausedToday(job) && (!installerName(job) && !job.supervisor_rostered
-                    ? <span className="text-sm text-muted-foreground">Add an installer to start</span>
-                    : <Suspense fallback={null}><StartJobButton job={job} size="sm" onChanged={() => jobsQuery.refetch()} /></Suspense>)}
+                  {canStart(job) && !isPausedToday(job) && siteAction(job)}
                   {job.status === 'in_progress' && <Button size="sm" onClick={() => setClosingJob(job)}>Mark as done</Button>}
                 </li>
               );
             })}
           </ul>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => { markSitesChecked(); setTimeout(() => siteSearchRef.current?.focus(), 0); }}><Plus className="size-4" />Add a site</Button>
-            <Button onClick={markSitesChecked}>All sites are up to date</Button>
+            <Button variant="outline" onClick={() => setJobForm({})}><Plus />New job</Button>
+            <Button onClick={() => {
+              localStorage.setItem(reviewKey, today);
+              setCheckedOn(today);
+              setReviewOpen(false);
+            }}>All sites are up to date</Button>
           </DialogFooter>
-          <button type="button" onClick={hideSitesCheckToday} className="self-center text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
-            Don't show this again today
-          </button>
         </DialogContent>
       </Dialog>
 

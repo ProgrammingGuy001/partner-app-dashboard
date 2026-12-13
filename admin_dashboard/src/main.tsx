@@ -41,7 +41,7 @@ reactDOM.createRoot(rootElement).render(
           </LanguageGate>
         </ErrorBoundary>
         {/* Dev only: the devtools panel exposes every cached API payload. */}
-        {import.meta.env.DEV && <ReactQueryDevtools initialIsOpen={false} />}
+        {import.meta.env.DEV && <div className="hidden md:block"><ReactQueryDevtools initialIsOpen={false} /></div>}
       </QueryClientProvider>
     </ThemeProvider>
   </StrictMode>

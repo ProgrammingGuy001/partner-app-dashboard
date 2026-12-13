@@ -20,6 +20,14 @@ export const useAttendance = (filters?: {
   });
 };
 
+export function useWeeklyReports() {
+  const now = new Date().getTime();
+  const day = (offset: number) => new Date(now + offset * 86_400_000)
+    .toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  // The API pairs visits across the full window independently of record pagination.
+  return useAttendance({ date_from: day(-6), date_to: day(0), limit: 1 });
+}
+
 export const useMyAdminAttendance = (params?: { skip?: number; limit?: number }) => {
   return useQuery({
     queryKey: ['admin-attendance', 'mine', params],

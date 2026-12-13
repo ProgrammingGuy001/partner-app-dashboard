@@ -67,7 +67,7 @@ export function InstallPrompt() {
   };
 
   return (
-    <div role="dialog" aria-label="Install the app" className="fixed inset-x-4 bottom-4 z-40 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:w-96">
+    <div role="dialog" aria-label="Install the app" className="fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-40 sm:inset-x-auto sm:right-6 md:bottom-6 sm:w-96">
       <Card>
         <CardContent className="space-y-3">
           <p className="text-base font-semibold">{ios ? 'Add Modula Admin to your home screen' : 'Install Modula Admin'}</p>

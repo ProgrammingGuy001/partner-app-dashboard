@@ -53,7 +53,7 @@ export function NavMain({
                     asChild
                     tooltip={item.title}
                     isActive={isActive(item.url)}
-                    className="h-9 rounded-lg px-2.5 hover:bg-sidebar-accent/50 data-[active=true]:hover:bg-sidebar-accent [&>svg]:text-muted-foreground data-[active=true]:[&>svg]:text-sidebar-accent-foreground"
+                    className="h-9 max-md:min-h-12 rounded-lg px-2.5 hover:bg-sidebar-accent/50 data-[active=true]:hover:bg-sidebar-accent [&>svg]:text-muted-foreground data-[active=true]:[&>svg]:text-sidebar-accent-foreground"
                   >
                     <Link to={item.url} onClick={() => setOpenMobile(false)} className="flex items-center gap-2.5">
                       {item.icon && <item.icon />}

@@ -42,3 +42,13 @@ export function jobStatusLabel(job: { status?: string | null; start_date?: strin
   const meta = jobStatusMeta(job.status ?? 'created');
   return isJobLate(job) ? { label: `Late · ${meta.label.toLowerCase()}`, tone: 'warning' } : meta;
 }
+
+const JOB_TYPE_LABEL: Record<string, string> = {
+  site_validation: 'Site validation',
+  measurement: 'Site measurement',
+  site_readiness: 'Site readiness',
+  grn: 'Materials received',
+  installation: 'Installation',
+};
+export const jobTypeLabel = (type?: string | null) =>
+  type ? JOB_TYPE_LABEL[type.trim().toLowerCase().replace(/\s+/g, '_')] ?? type.replaceAll('_', ' ') : '—';
