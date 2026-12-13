@@ -173,7 +173,7 @@ def test_check_in_on_a_paused_job_is_refused_and_a_created_job_starts():
     assert db.query(DailyAttendance).count() == 0
     job.status = "created"
     db.commit()
-    assert _submit(db, worker, entry, "check_in")["job_status"] == "in_progress"
+    assert _submit(db, worker, entry, "check_in")["job_status"] == "created"
 
 
 # ---- F17 ------------------------------------------------------------------------------------

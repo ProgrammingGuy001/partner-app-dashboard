@@ -26,6 +26,7 @@ from app.model.job import (
 )
 from app.model.attendance import DailyAttendance
 from app.model.invoice_request import InvoiceRequest
+from app.model.job_active_day import JobActiveDay
 from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
 from app.model.roster import JobRosterEntry, RosterClearedSlot, RosterSlotSetting, SupervisorRosterEntry
@@ -1053,7 +1054,7 @@ def validate_job_start(
             status_code=400,
             detail="Job is pending superadmin approval and cannot be started yet.",
         )
-    if db_job.status not in {"created", "paused"}:
+    if db_job.status not in {"created", "paused", "in_progress"}:
         raise HTTPException(
             status_code=400,
             detail=f"Job cannot be started. Current status: {db_job.status}",
@@ -1077,14 +1078,17 @@ def start_job(
     notes: str = None,
     ip_id: int = None,
 ):
-    """Start/resume a job and assign IP. Actor is the supervisor, or the IP on the job."""
+    """Start or resume a job, or start it again for a new day. Records the day's start."""
     try:
         db_job = validate_job_start(
             db, job_id, admin_id=admin_id, is_superadmin=is_superadmin, ip_id=ip_id
         )
         prev_status = db_job.status
+        today = now_ist().date()
+        if prev_status == "in_progress" and db_job.started_on == today:
+            return db_job
 
-        if db_job.assigned_ip_id:
+        if prev_status != "in_progress" and db_job.assigned_ip_id:
             # An IP starting their own job is already scoped by get_ip_job_by_id, so the
             # admin-to-IP allow-list check does not apply to them.
             assign_ip(
@@ -1095,9 +1099,18 @@ def start_job(
                 commit=False,
             )
         db_job.status = "in_progress"
+        db_job.started_on = today
+        if admin_id is not None and not db.query(JobActiveDay.id).filter_by(
+            job_id=job_id, work_date=today
+        ).first():
+            db.add(JobActiveDay(job_id=job_id, work_date=today, supervisor_id=admin_id))
         if prev_status == "paused":
             fill_job_roster_defaults(db, db_job, admin_id, skip_conflicts=True)
-        note = notes or ("Job resumed" if prev_status == "paused" else "Job started")
+        note = notes or (
+            "Started for today"
+            if prev_status == "in_progress"
+            else "Job resumed" if prev_status == "paused" else "Job started"
+        )
         # Warned, not blocked: checklist mapping is admin setup the field can't fix.
         if not db.query(JobChecklist.id).filter(JobChecklist.job_id == job_id).first():
             note += " (warning: no checklist mapped for this job type)"
@@ -1121,6 +1134,25 @@ def start_job(
         db.rollback()
         logger.exception("Error starting job")
         raise HTTPException(status_code=500, detail="Could not start the job.") from e
+
+
+def count_man_days(db: Session, job_id: int) -> int:
+    """Distinct installer-days on days a supervisor started the job."""
+    # Distinct pairs counted in Python: SQLite cannot count a distinct tuple.
+    pairs = (
+        db.query(JobRosterEntry.work_date, JobRosterEntry.ip_user_id)
+        .join(
+            JobActiveDay,
+            and_(
+                JobActiveDay.job_id == JobRosterEntry.job_id,
+                JobActiveDay.work_date == JobRosterEntry.work_date,
+            ),
+        )
+        .filter(JobRosterEntry.job_id == job_id)
+        .distinct()
+        .all()
+    )
+    return len(pairs)
 
 
 def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
@@ -1183,10 +1215,10 @@ def pause_job(
     try:
         _lock_job(db, job_id)
         db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
-        if db_job.status != "in_progress":
+        if db_job.status not in {"created", "in_progress"}:
             raise HTTPException(
                 status_code=400,
-                detail=f"Only jobs in progress can be paused. Current status: {db_job.status}",
+                detail=f"Only jobs that are created or in progress can be paused. Current status: {db_job.status}",
             )
 
         if db_job.assigned_ip_id:

@@ -51,6 +51,7 @@ from app.crud.job import (
     update_job,
     delete_job,
     start_job,
+    count_man_days,
     pause_job,
     pause_job_today,
     resume_job_today,
@@ -458,6 +459,7 @@ def read_job(
     """Get a specific job by ID."""
     job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
     job.supervisor_rostered = has_supervisor_roster(db, job_id)
+    job.man_days = count_man_days(db, job_id)
     return job
 
 
