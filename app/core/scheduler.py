@@ -4,11 +4,28 @@ from apscheduler.triggers.cron import CronTrigger
 from app.services.attendance_autoclose import run_auto_close
 from app.services.visit_notifications import run_visit_notifications
 from app.database import SessionLocal
-from app.utils.attendance_policy import ATTENDANCE_TIMEZONE
+from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, now_ist
 
 logger = logging.getLogger(__name__)
 
 scheduler = BackgroundScheduler()
+
+
+def run_overnight_pause() -> None:
+    from app.crud.job import pause_overnight_jobs
+
+    with SessionLocal() as db:
+        pause_overnight_jobs(db)
+
+
+scheduler.add_job(
+    run_overnight_pause,
+    CronTrigger(hour=0, minute=0, timezone=ATTENDANCE_TIMEZONE),
+    id="overnight_job_pause",
+    next_run_time=now_ist(),  # Catch up if the service was offline at midnight.
+    misfire_grace_time=None,
+    replace_existing=True,
+)
 
 # Just past midnight IST, close any check-in the IP never closed. Timezone is
 # explicit because BackgroundScheduler otherwise uses the host's local time.

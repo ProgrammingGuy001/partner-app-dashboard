@@ -19,7 +19,7 @@ from app.model.ip import IPAdminAssignment, ip
 from app.model.job import Job
 from app.model.roster import JobRosterEntry, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
-from app.utils.attendance_policy import now_ist, check_in_window
+from app.utils.attendance_policy import now_ist, check_in_window, job_paused_for_check_in
 from app.utils.ip_assignment import is_admin_allowed_for_ip
 from app.utils.roster_day import roster_entry_window
 
@@ -230,13 +230,14 @@ def _entry_status(
         # is always overdue, whatever the clock says right now.
         overdue = entry.work_date < today or now.time() >= span_end
         return "report_due" if overdue else "checked_in"
-    # Checking in starts the job, so only a job that cannot run at all blocks the visit.
     if entry.job.status not in {"created", "in_progress", "paused"}:
         return "blocked"
     if entry.work_date < today:
         return "missed"
     if entry.work_date > today:
         return "scheduled"
+    if job_paused_for_check_in(entry.job, today):
+        return "blocked"
     window_start, window_end = check_in_window(entry.job.type, span_start)
     if window_start <= now.time() <= window_end:
         return "check_in_open"

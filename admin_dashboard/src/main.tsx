@@ -23,6 +23,18 @@ const queryClient = new QueryClient({
   },
 });
 
+// Refresh open job screens just after the midnight IST pause, without reloading forms.
+function scheduleJobRefresh() {
+  const next = new Date();
+  next.setUTCHours(18, 30, 5, 0);
+  if (next.getTime() <= Date.now()) next.setUTCDate(next.getUTCDate() + 1);
+  window.setTimeout(() => {
+    void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    scheduleJobRefresh();
+  }, next.getTime() - Date.now());
+}
+scheduleJobRefresh();
+
 const rootElement = document.getElementById("root");
 
 if (!rootElement) {

@@ -14,6 +14,13 @@ def attendance_business_date():
     return now_ist().date()
 
 
+def job_paused_for_check_in(job, business_date) -> bool:
+    # Enforce midnight even before the scheduled pause commits.
+    return job.status == "paused" or (
+        job.status == "in_progress" and job.started_on != business_date
+    )
+
+
 def is_sunday(business_date) -> bool:
     return business_date.weekday() == 6
 

@@ -46,7 +46,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from app.api.v1.jobs import start_assigned_job
-from app.crud.job import count_man_days, pause_job, start_job, update_job
+from app.crud.job import count_man_days, pause_job, pause_overnight_jobs, start_job, update_job
 from app.model.attendance import DailyAttendance
 from app.model.ip import IPAdminAssignment, ip
 from app.model.job_status_log import JobStatusLog
@@ -178,3 +178,47 @@ def test_resume_writes_no_roster_rows():
     pause_job(db, job.id, admin_id=sup.id, is_superadmin=True)
     _start(db, job, sup)
     assert db.query(JobRosterEntry).count() == 0
+
+
+def test_midnight_pause_preserves_visits_and_man_days_until_supervisor_resumes():
+    db, sup, job, worker, _ = _world()
+    midnight = (DAY1 + timedelta(days=1)).replace(hour=0)
+    _roster(db, job, worker, DAY1.date(), 1)
+    _roster(db, job, worker, midnight.date(), 1)
+    _start(db, job, sup)
+    with patch("app.crud.job.now_ist", return_value=midnight - timedelta(seconds=1)):
+        assert pause_overnight_jobs(db) == 0
+    with patch("app.crud.job.now_ist", return_value=midnight):
+        assert pause_overnight_jobs(db) == 1
+        assert pause_overnight_jobs(db) == 0
+        assert job.status == "paused" and job.assigned_ip_id == worker.id
+        assert not worker.is_assigned
+        assert _logs(db, job) == 2
+        assert db.query(JobRosterEntry).count() == 2
+        assert count_man_days(db, job.id) == 1
+        _start(db, job, sup, midnight)
+        assert pause_overnight_jobs(db) == 0
+        assert worker.is_assigned and job.status == "in_progress"
+        assert count_man_days(db, job.id) == 2
+
+
+def test_catch_up_pauses_undated_work_only_and_keeps_shared_installer_busy():
+    db, sup, job, worker, _ = _world()
+    _start(db, job, sup)
+    legacy = Job(status="in_progress", assigned_ip_id=worker.id)
+    unchanged = ["paused", "created", "completed", "pending_approval", "creation_rejected"]
+    others = [Job(status=status) for status in unchanged]
+    db.add_all([legacy, *others])
+    db.commit()
+    with patch("app.crud.job.now_ist", return_value=DAY1):
+        assert pause_overnight_jobs(db) == 1
+    assert legacy.status == "paused"
+    assert [other.status for other in others] == unchanged
+    assert worker.is_assigned
+
+
+def test_midnight_schedule_uses_ist():
+    from app.core.scheduler import scheduler
+
+    trigger = scheduler.get_job("overnight_job_pause").trigger
+    assert trigger.get_next_fire_time(None, DAY1) == (DAY1 + timedelta(days=1)).replace(hour=0)

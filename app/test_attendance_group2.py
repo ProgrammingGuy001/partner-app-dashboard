@@ -47,6 +47,7 @@ def _seed(status="created", job_type="measurement", roster=True, verified=True):
     db.add_all([boss, sup, customer, worker])
     db.flush()
     job = Job(customer_id=customer.id, admin_assigned=sup.id, status=status, assigned_ip_id=worker.id,
+              started_on=TODAY if status == "in_progress" else None,
               job_type=job_type, latitude=12.9, longitude=77.6)
     db.add(job)
     db.flush()
@@ -169,7 +170,7 @@ def test_check_in_on_a_paused_job_is_refused_and_a_created_job_stays_created():
     with pytest.raises(HTTPException) as err:
         _submit(db, worker, entry, "check_in")
     assert err.value.status_code == 409
-    assert err.value.detail == "Your supervisor paused this job. Ask them before you check in."
+    assert err.value.detail == "This job is paused. Ask your supervisor to resume it before you check in."
     assert db.query(DailyAttendance).count() == 0
     job.status = "created"
     db.commit()
@@ -256,3 +257,21 @@ def test_a_double_insert_returns_the_existing_record():
     assert result["message"] == "Already recorded"
     assert result["attendance"]["id"] == existing.id
     assert db.query(DailyAttendance).count() == 1
+
+
+def test_stale_job_blocks_check_ins_even_before_midnight_task_runs():
+    from app.routes.roster import _entry_status
+
+    db, boss, sup, worker, job, entry = _seed("in_progress")
+    job.started_on = TODAY - timedelta(days=1)
+    db.commit()
+    with patch("app.routes.roster.now_ist", return_value=NOW):
+        assert _entry_status(entry, [], [entry]) == "blocked"
+    with pytest.raises(HTTPException) as err:
+        _submit(db, worker, entry, "check_in")
+    assert err.value.status_code == 409 and "paused" in err.value.detail
+    assert "paused" in _refused(db, boss, job_id=job.id, ip_user_id=worker.id)
+    assert "paused" in _refused(db, boss, job_id=job.id, admin_id=sup.id)
+    job.started_on = TODAY
+    db.commit()
+    assert _submit(db, worker, entry, "check_in")["job_status"] == "in_progress"

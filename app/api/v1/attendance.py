@@ -29,6 +29,7 @@ from app.model.media_document import MediaDocument
 from app.services.upload_service import read_validated_upload
 from app.utils.attendance_policy import (
     attendance_business_date,
+    job_paused_for_check_in,
     ensure_attendance_window_open,
     is_sunday,
 )
@@ -134,13 +135,13 @@ async def record_independent_attendance(
         slot_start=span_start if roster_entry else (job.slot_start if job else None),
     )
     # Only the supervisor starts a job; checking out works whatever state it is in.
+    if job and attendance_type == "check_in" and job_paused_for_check_in(job, business_date):
+        raise HTTPException(status_code=409, detail="This job is paused. Ask your supervisor to resume it before you check in.")
     if job and attendance_type == "check_in" and job.status not in {"created", "in_progress"}:
         raise HTTPException(
             status_code=409,
             detail=(
-                "Your supervisor paused this job. Ask them before you check in."
-                if job.status == "paused"
-                else "This job is waiting for approval. Ask your supervisor, then try again."
+                "This job is waiting for approval. Ask your supervisor, then try again."
                 if job.status == "pending_approval"
                 else "This job is closed, so you cannot check in. Ask your supervisor if this is wrong."
             ),

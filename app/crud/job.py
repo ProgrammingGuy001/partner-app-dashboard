@@ -955,6 +955,24 @@ def count_man_days(db: Session, job_id: int) -> int:
     return len(pairs)
 
 
+def pause_overnight_jobs(db: Session) -> int:
+    """Stop yesterday's work without removing any planned visits."""
+    today = now_ist().date()
+    jobs = db.query(Job).filter(
+        Job.status == "in_progress",
+        or_(Job.started_on.is_(None), Job.started_on < today),
+    ).order_by(Job.id).with_for_update().all()
+    for job in jobs:
+        job.status = "paused"
+        db.add(JobStatusLog(job_id=job.id, status="paused", actor_type="system",
+                            notes="Automatically paused at midnight IST"))
+    db.flush()
+    for worker_id in sorted({job.assigned_ip_id for job in jobs if job.assigned_ip_id is not None}):
+        unassign_ip(db, worker_id, admin_id=None, is_superadmin=True, commit=False)
+    db.commit()
+    return len(jobs)
+
+
 def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
     """Skip this site today only: drop today's installer and supervisor roster rows.
 

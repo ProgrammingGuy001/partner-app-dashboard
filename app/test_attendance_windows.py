@@ -64,7 +64,7 @@ def test_roster_next_action_matches_attendance_acceptance(job_type, slot_start, 
 
     now = at(hour, minute)
     entry = SimpleNamespace(
-        job=SimpleNamespace(type=job_type, status="in_progress"),
+        job=SimpleNamespace(type=job_type, status="in_progress", started_on=now.date()),
         work_date=now.date(), slot_start=slot_start, slot_end=time(18),
     )
     with patch("app.routes.roster.now_ist", return_value=now):

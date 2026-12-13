@@ -28,6 +28,7 @@ from app.services.upload_service import read_validated_upload
 from app.api.v1.attendance import _report_status
 from app.utils.attendance_policy import (
     attendance_business_date,
+    job_paused_for_check_in,
     build_attendance_completion,
     ensure_attendance_window_open,
     filter_attendance_time,
@@ -931,6 +932,8 @@ def mark_attendance_for_someone(
     if job is None:
         raise HTTPException(status_code=404, detail="We could not find that site.")
     business_date = attendance_business_date()
+    if body.attendance_type == "check_in" and job_paused_for_check_in(job, business_date):
+        raise HTTPException(status_code=409, detail="This job is paused. Resume it before marking a check-in.")
 
     if body.admin_id is not None:
         if body.attendance_type != "check_in":
@@ -979,7 +982,6 @@ def mark_attendance_for_someone(
     # Only a check-in needs an open job; a check-out works in any state, as for the installer.
     if body.attendance_type == "check_in" and job.status not in {"created", "in_progress"}:
         reason = {
-            "paused": "This job is paused. Resume it before marking a check-in.",
             "pending_approval": "This job is waiting for approval.",
         }.get(job.status, "This job is closed.")
         raise HTTPException(status_code=409, detail=reason)
