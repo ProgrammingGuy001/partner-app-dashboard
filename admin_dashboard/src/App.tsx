@@ -1,7 +1,9 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useRef } from 'react';
+import { useRouteFocus } from '@/hooks/useRouteFocus';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Toaster } from "@/components/ui/sonner"
+import { InstallPrompt } from "@/components/InstallPrompt"
 import { authAPI } from "@/api/services"
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/app-sidebar"
@@ -83,6 +85,8 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 };
 
 const DashboardLayout = () => {
+  const mainRef = useRef<HTMLElement>(null);
+  useRouteFocus(mainRef);
   return (
     <ProtectedRoute>
       <SidebarProvider>
@@ -98,7 +102,7 @@ const DashboardLayout = () => {
               <ThemeToggle />
             </div>
           </header>
-          <main className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-6 sm:px-6 lg:py-8">
+          <main ref={mainRef} tabIndex={-1} className="flex min-w-0 flex-1 flex-col gap-4 px-4 py-6 outline-none sm:px-6 lg:py-8">
             <Suspense fallback={<div className="flex items-center justify-center h-full min-h-[400px]"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>}>
               <Outlet />
             </Suspense>
@@ -152,6 +156,7 @@ function App() {
         </Suspense>
       </Router>
 
+      <InstallPrompt />
       <Toaster
         position="top-right"
         toastOptions={{

@@ -13,6 +13,14 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   overflow-x: hidden;
+  /* Installed-app feel: no grey tap flash, no whole-page rubber band, no double-tap zoom delay. */
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  touch-action: manipulation;
+}
+
+button {
+  user-select: none;
 }
 
 #root {
@@ -37,4 +45,16 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--muted-foreground) 50%, transparent);
+}
+
+/* Respect "reduce motion": no animated transitions or smooth scrolling. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

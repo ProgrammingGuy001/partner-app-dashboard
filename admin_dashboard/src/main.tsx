@@ -7,6 +7,7 @@ import './index.css';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LanguageGate } from './components/LanguageGate.tsx';
+import { AppStatus } from './components/AppStatus.tsx';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -32,6 +33,8 @@ reactDOM.createRoot(rootElement).render(
   <StrictMode>
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
+        {/* Outside the language gate: it registers the service worker, which must not wait for a first-visit choice. */}
+        <AppStatus />
         <ErrorBoundary>
           <LanguageGate>
             <App />
