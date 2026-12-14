@@ -195,7 +195,7 @@ def deployment_rows(
             admins = admins.filter(User.id.in_(supervisor_scope))
         for visit in visits.order_by(SupervisorRosterEntry.slot_number).all():
             plan.setdefault(("supervisor", visit.supervisor_id, visit.work_date, visit.job_id), []).append(
-                f"Slot {visit.slot_number}"
+                f"{visit.visit.slot_start:%H:%M}–{visit.visit.slot_end:%H:%M}" if visit.visit else f"Slot {visit.slot_number}"
             )
         for mark in marks.order_by(AdminAttendance.marked_at).all():
             day = to_ist_date(mark.marked_at)

@@ -130,7 +130,7 @@ const Dashboard: React.FC = () => {
       .some((value) => value?.toLowerCase().includes(query)));
   const siteAction = (job: Job) => {
     if (canStart(job) && !isPausedToday(job)) {
-      if (!job.assigned_ip_id && !job.assigned_ip && !job.supervisor_rostered) {
+      if (!job.assigned_ip_id && !job.assigned_ip && !job.installer_rostered && !job.supervisor_rostered) {
         return <Button size="sm" onClick={(event) => {
           event.stopPropagation();
           setJobForm({ job, initialStep: 'people' });
@@ -295,7 +295,7 @@ const Dashboard: React.FC = () => {
                     {job.city && <>{job.city} · </>}<span>{jobTypeLabel(job.type)}</span>
                     {job.start_date && <> · <span>Starts</span> {new Date(job.start_date).toLocaleDateString(hindi ? 'hi-IN' : 'en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' })}</>}
                   </p>
-                  <p className="text-sm">{installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')}</p>
+                  <p className="text-sm">{installerName(job) || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')}</p>
                   {siteAction(job)}
                 </li>
               );
@@ -329,7 +329,7 @@ const Dashboard: React.FC = () => {
                     <TableCell>{job.city || '—'}</TableCell>
                     <TableCell>{jobTypeLabel(job.type)}</TableCell>
                     <TableCell>
-                      {installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : (
+                      {installerName(job) || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor visit' : (
                         <span className="text-muted-foreground">No installer yet</span>
                       ))}
                     </TableCell>
@@ -439,7 +439,7 @@ const Dashboard: React.FC = () => {
                   <div className="min-w-0 basis-full">
                     <p className="truncate font-medium">{job.name || job.customer_name || `Job #${job.id}`}</p>
                     <p className="text-sm text-muted-foreground">
-                      {[job.city, jobTypeLabel(job.type), installerName(job) || (job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')].filter(Boolean).join(' · ')}
+                      {[job.city, jobTypeLabel(job.type), installerName(job) || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')].filter(Boolean).join(' · ')}
                     </p>
                     {reason && <p className="text-sm text-warning">{reason}</p>}
                   </div>

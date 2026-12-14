@@ -12,7 +12,7 @@ export type RosterSlot = {
 export type RosterEntry = {
   id: number;
   work_date: string;
-  slot_number: 1 | 2;
+  slot_number: 1 | 2 | null;
   slot_start: string;
   slot_end: string;
   status: string;

@@ -17,7 +17,7 @@ type Need = { label: string; met: boolean; fix: { text: string; step?: JobFormSt
 function startNeeds(job: Job, checklistCount: number): Need[] {
   return [
     { label: "A supervisor is assigned", met: Boolean(job.user_id || job.admin_assigned), fix: { text: "Choose supervisor", step: "people" } },
-    { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.supervisor_rostered), fix: { text: "Choose installer", step: "people" } },
+    { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.installer_rostered || job.supervisor_rostered), fix: { text: "Choose installer", step: "people" } },
     { label: "A checklist is attached", met: checklistCount > 0, fix: { text: "Set checklists", to: "/dashboard/mappings" } },
   ];
 }

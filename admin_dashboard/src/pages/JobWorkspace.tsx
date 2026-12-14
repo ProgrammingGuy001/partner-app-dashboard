@@ -97,7 +97,7 @@ export default function JobWorkspace() {
   const missingReports = attendance?.missing_reports || [];
   const startRequirements = [
     { label: "A supervisor is assigned", met: Boolean(job.user_id || job.admin_assigned) },
-    { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.supervisor_rostered) },
+    { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.installer_rostered || job.supervisor_rostered) },
     { label: "A checklist is attached", met: checklists.length > 0 },
   ];
   const canOpenStart = ["created", "paused"].includes(job.status);

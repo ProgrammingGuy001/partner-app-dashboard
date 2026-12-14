@@ -63,7 +63,7 @@ export default function RosterScreen() {
   const hasJobs = roster.entries.length > 0;
   const hasRosterData = roster.slots.length > 0 || hasJobs;
   const fatalError = Boolean(error && !hasRosterData);
-  const partial = roster.slots.length !== 2 || Boolean(error && hasRosterData);
+  const partial = Boolean(error && hasRosterData);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['top']}>
@@ -118,19 +118,17 @@ export default function RosterScreen() {
 
         {!loading && !fatalError && hasJobs ? (
           <View className="gap-3">
-            {[1, 2].map((slotNumber) => {
-              const slot = roster.slots.find((item) => item.slot_number === slotNumber);
-              const entry = entries.find((item) => item.slot_number === slotNumber);
+            {!entries.length && <Text>No visits on this day.</Text>}
+            {entries.map((entry) => {
               return (
-                <Card key={slotNumber} elevated>
+                <Card key={entry.id} elevated>
                   <View className="mb-4 flex-row items-center justify-between">
                     <View>
-                      <Text className="text-xs font-extrabold uppercase text-muted-foreground">Time {slotNumber}</Text>
-                      <Text className="mt-1 text-sm font-semibold text-foreground">{entry?.slot_start && entry?.slot_end ? `${entry.slot_start}–${entry.slot_end}` : slot ? `${slot.start_time}–${slot.end_time}` : 'Time pending'}</Text>
+                      <Text className="text-xs font-extrabold uppercase text-muted-foreground">Visit</Text>
+                      <Text className="mt-1 text-sm font-semibold text-foreground">{entry?.slot_start && entry?.slot_end ? `${entry.slot_start}–${entry.slot_end}` : 'Time pending'}</Text>
                     </View>
                     {entry ? <StatusBadge label={ROSTER_STATUS_LABEL[entry.status] || entry.status} tone={statusTone[entry.status]} /> : null}
                   </View>
-                  {entry ? (
                     <View className="border-l-2 border-primary pl-4">
                       <Text className="text-lg font-extrabold text-foreground">{entry.job?.name || 'Job details unavailable'}</Text>
                       <View className="mt-2 flex-row items-center gap-2">
@@ -141,12 +139,6 @@ export default function RosterScreen() {
                       <Button variant="outline" className="mt-3 w-full" onPress={() => navigation.navigate(ROUTES.JOB_DETAIL, { id: entry.job_id })}><Text>Open job</Text></Button>
                       {entry.status === 'blocked' ? <Text className="mt-3 text-xs text-warning">You cannot check in to this job yet. Open the job to see why.</Text> : null}
                     </View>
-                  ) : (
-                    <View className="items-center py-5">
-                      <Ionicons name="calendar-clear-outline" size={24} color={colors.textMuted} />
-                      <Text className="mt-2 text-sm text-muted-foreground">No job</Text>
-                    </View>
-                  )}
                 </Card>
               );
             })}

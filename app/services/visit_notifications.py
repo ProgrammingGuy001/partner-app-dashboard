@@ -43,7 +43,7 @@ def _day_entries(db: Session, entry: JobRosterEntry) -> list[JobRosterEntry]:
             JobRosterEntry.ip_user_id == entry.ip_user_id,
             JobRosterEntry.work_date == entry.work_date,
         )
-        .order_by(JobRosterEntry.slot_number)
+        .order_by(JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
     )
 
@@ -124,7 +124,7 @@ def send_pending_assignments(db: Session) -> int:
             JobRosterEntry.work_date >= today,
             Job.status.in_(ACTIVE_JOB_STATUSES),
         )
-        .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_number)
+        .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
     )
     seen: set[tuple[int, int, object]] = set()
@@ -151,7 +151,7 @@ def send_due_reminders(db: Session) -> int:
             JobRosterEntry.work_date == today,
             Job.status.in_(ACTIVE_JOB_STATUSES),
         )
-        .order_by(JobRosterEntry.slot_number)
+        .order_by(JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
     )
     sent = 0

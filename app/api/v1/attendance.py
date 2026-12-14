@@ -119,7 +119,7 @@ async def record_independent_attendance(
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"This job runs both slots today. Mark attendance on the first half "
+                    f"This job has multiple visits today. Mark attendance on the first visit "
                     f"({span[0].slot_start.strftime('%H:%M')}-{span[0].slot_end.strftime('%H:%M')}); "
                     f"it covers the whole day."
                 ),

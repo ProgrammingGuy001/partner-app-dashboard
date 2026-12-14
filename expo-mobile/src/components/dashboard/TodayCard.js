@@ -97,7 +97,7 @@ const PRIORITY = ["check_in_open", "report_due", "checked_in", "blocked", "sched
 
 const pickEntry = (entries) =>
   [...entries].sort(
-    (a, b) => PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || a.slot_number - b.slot_number,
+    (a, b) => PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status) || String(a.slot_start ?? a.slot_number).localeCompare(String(b.slot_start ?? b.slot_number)),
   )[0];
 
 const TodayCard = ({ onAction }) => {

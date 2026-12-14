@@ -33,7 +33,7 @@ def day_entries(
             JobRosterEntry.job_id == job_id,
             JobRosterEntry.work_date == work_date,
         )
-        .order_by(JobRosterEntry.slot_number)
+        .order_by(JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
     )
 

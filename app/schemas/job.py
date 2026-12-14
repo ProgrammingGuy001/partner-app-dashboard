@@ -64,17 +64,15 @@ class JobBase(BaseModel):
         return self
 
 # Installation runs the full shift and GRN is not a site visit, so neither is slotted.
-# Every other type names its planned visit slot; attendance is not time-gated.
+# Legacy job times are optional hints. Dated visits carry their own times.
 SLOT_EXCLUDED_JOB_TYPES = {"installation", "grn"}
 
 
 def validate_job_slot(job_type: Optional[str], slot_start, slot_end) -> None:
-    """A slot is both-or-neither, forward-going, required except for installation and GRN."""
+    """A slot is both-or-neither, forward-going, and optional."""
     slotless_type = normalize_job_type(job_type) in SLOT_EXCLUDED_JOB_TYPES
     if slot_start is None and slot_end is None:
-        if slotless_type:
-            return
-        raise ValueError("Set an attendance slot: it is required for this job type")
+        return
     if slotless_type:
         raise ValueError(f"'{job_type}' jobs cannot use an attendance slot")
     if slot_start is None or slot_end is None:
@@ -261,6 +259,7 @@ class JobResponse(BaseModel):
     supervisor_phone: Optional[str] = None
     # Set only by the single-job read; lists leave it False.
     supervisor_rostered: bool = False
+    installer_rostered: bool = False
     job_checklists: List[JobChecklistResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)

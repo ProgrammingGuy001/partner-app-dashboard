@@ -306,6 +306,7 @@ def _scope_roster(db: Session, user: User) -> list[dict]:
     today = now_ist().date()
     job_ids = _job_query(db, user).with_entities(Job.id).scalar_subquery()
     q = db.query(JobRosterEntry).filter(
+        JobRosterEntry.visit_id.is_(None),
         JobRosterEntry.job_id.in_(job_ids),
         JobRosterEntry.work_date.between(today, today + timedelta(days=ROSTER_DAYS - 1)),
     )

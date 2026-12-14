@@ -50,7 +50,7 @@ const navGroups = [
     items: [
       { title: "Installers", url: "/dashboard/workers", icon: Users },
       { title: "Who works where", url: "/dashboard/mappings", icon: Link2 },
-      { title: "Weekly roster", url: "/dashboard/roster", icon: CalendarRange },
+      { title: "Work schedule", url: "/dashboard/roster", icon: CalendarRange },
     ],
   },
   {

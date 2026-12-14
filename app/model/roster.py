@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Time,
     UniqueConstraint,
@@ -42,6 +43,22 @@ class RosterSlotSetting(Base):
     )
 
 
+class RosterVisit(Base):
+    """One dated time range. Vendors are contacts, never login accounts."""
+    __tablename__ = "roster_visits"
+    __table_args__ = (
+        CheckConstraint("slot_end > slot_start", name="ck_visit_times"),
+        UniqueConstraint("job_id", "work_date", "slot_start", "slot_end", name="uq_visit_range"),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    work_date: Mapped[date] = mapped_column(Date, index=True)
+    slot_start: Mapped[time] = mapped_column(Time)
+    slot_end: Mapped[time] = mapped_column(Time)
+    vendors: Mapped[list] = mapped_column(JSON, default=list)
+    created_by_admin_id: Mapped[int] = mapped_column(ForeignKey("admin.id"))
+
+
 class JobRosterEntry(Base):
     __tablename__ = "job_roster_entries"
     __table_args__ = (
@@ -66,9 +83,9 @@ class JobRosterEntry(Base):
         ForeignKey("ip_user.id"), nullable=False, index=True
     )
     work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
-    slot_number: Mapped[int] = mapped_column(
-        ForeignKey("roster_slot_settings.slot_number"), nullable=False
-    )
+    slot_number: Mapped[Optional[int]] = mapped_column(ForeignKey("roster_slot_settings.slot_number"))
+    visit_id: Mapped[Optional[str]] = mapped_column(ForeignKey("roster_visits.id"), index=True)
+    visit = relationship("RosterVisit")
     # Snapshot the configured hours so changing tomorrow's defaults cannot rewrite
     # historical attendance expectations.
     slot_start: Mapped[time] = mapped_column(Time, nullable=False)
@@ -126,5 +143,7 @@ class SupervisorRosterEntry(Base):
     supervisor_id: Mapped[int] = mapped_column(ForeignKey("admin.id"), nullable=False)
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), nullable=False)
     work_date: Mapped[date] = mapped_column(Date, nullable=False)
-    slot_number: Mapped[int] = mapped_column(ForeignKey("roster_slot_settings.slot_number"), nullable=False)
+    slot_number: Mapped[Optional[int]] = mapped_column(ForeignKey("roster_slot_settings.slot_number"))
+    visit_id: Mapped[Optional[str]] = mapped_column(ForeignKey("roster_visits.id"), index=True)
+    visit = relationship("RosterVisit")
     created_by_admin_id: Mapped[Optional[int]] = mapped_column(ForeignKey("admin.id"), nullable=True)

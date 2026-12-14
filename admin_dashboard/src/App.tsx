@@ -112,7 +112,7 @@ const DashboardLayout = () => {
     <ProtectedRoute>
       <SidebarProvider>
         <AppSidebar />
-        <SidebarInset>
+        <SidebarInset className="min-w-0">
           <header className="sticky top-0 z-10 flex min-h-14 shrink-0 items-center gap-2 border-b bg-background px-3 pt-[env(safe-area-inset-top)] sm:px-6">
             <SidebarTrigger className="-ml-1 size-9" />
             <Separator orientation="vertical" className="mr-2 hidden h-4 sm:block" />

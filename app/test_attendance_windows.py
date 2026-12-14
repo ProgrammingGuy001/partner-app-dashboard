@@ -71,12 +71,13 @@ def test_roster_next_action_matches_attendance_acceptance(job_type, slot_start, 
         assert _entry_status(entry, [], [entry]) == expected
 
 
-def test_slot_required_except_installation_and_grn():
+def test_job_can_be_scheduled_later_but_partial_times_are_invalid():
     validate_job_slot("installation", None, None)
     validate_job_slot("GRN", None, None)
     validate_job_slot("Site Readiness", time(9, 0), time(13, 0))
     for job_type in ("measurement", "site_validation", "site_readiness"):
+        validate_job_slot(job_type, None, None)
         with pytest.raises(ValueError):
-            validate_job_slot(job_type, None, None)
+            validate_job_slot(job_type, time(9), None)
     with pytest.raises(ValueError):
         validate_job_slot("installation", time(9, 0), time(13, 0))

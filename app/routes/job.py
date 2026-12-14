@@ -251,6 +251,19 @@ def create_new_job(
     return create_job(db, job, user_id=current_user.id, is_superadmin=is_superadmin)
 
 
+def _show_rostered_crew(db, jobs):
+    from sqlalchemy import select
+    from app.model.roster import JobRosterEntry, SupervisorRosterEntry
+    from app.utils.attendance_policy import now_ist
+
+    ids = [job.id for job in jobs]
+    for model, flag in ((JobRosterEntry, "installer_rostered"), (SupervisorRosterEntry, "supervisor_rostered")):
+        booked = set(db.scalars(select(model.job_id).where(model.job_id.in_(ids), model.work_date == now_ist().date())))
+        for job in jobs:
+            setattr(job, flag, job.id in booked)
+    return jobs
+
+
 @router.get("", response_model=List[JobResponse])
 def read_jobs(
     skip: int = Query(0, ge=0),
@@ -263,7 +276,7 @@ def read_jobs(
 ):
     """Get all jobs with pagination. Superadmins see all jobs, regular admins see only their jobs."""
     user_id = _scoped_admin_id(current_user)
-    return get_all_jobs(
+    jobs = get_all_jobs(
         db,
         skip=skip,
         limit=limit,
@@ -272,6 +285,7 @@ def read_jobs(
         search=search,
         user_id=user_id,
     )
+    return _show_rostered_crew(db, jobs)
 
 
 @router.get("/customers", response_model=List[CustomerOptionResponse])
@@ -458,7 +472,8 @@ def read_job(
 ):
     """Get a specific job by ID."""
     job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    job.supervisor_rostered = has_supervisor_roster(db, job_id)
+    _show_rostered_crew(db, [job])
+    job.supervisor_rostered = job.supervisor_rostered or has_supervisor_roster(db, job_id)
     job.man_days = count_man_days(db, job_id)
     return job
 

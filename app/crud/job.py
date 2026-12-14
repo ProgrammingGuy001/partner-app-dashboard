@@ -29,7 +29,7 @@ from app.model.invoice_request import InvoiceRequest
 from app.model.job_active_day import JobActiveDay
 from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
-from app.model.roster import JobRosterEntry, SupervisorRosterEntry
+from app.model.roster import JobRosterEntry, SupervisorRosterEntry, RosterVisit
 from app.model.site_grn import SiteGRN
 from app.model.user import User
 from app.utils.geo import pin_job_from_pincode
@@ -420,6 +420,7 @@ def _drop_stale_roster_entries(
 ) -> None:
     """Remove future visits when a supervisor/lifecycle change invalidates them."""
     stale = db.query(JobRosterEntry).filter(
+        JobRosterEntry.visit_id.is_(None),
         JobRosterEntry.job_id == job_id,
         JobRosterEntry.work_date >= now_ist().date(),
     )
@@ -620,6 +621,13 @@ def update_job(
         new_supervisor_id = update_data.get("admin_assigned", db_job.admin_assigned)
         if "admin_assigned" in update_data:
             _validate_supervisor(db, new_supervisor_id)
+            if new_supervisor_id != db_job.admin_assigned:
+                installers = db.query(JobRosterEntry.ip_user_id).filter(
+                    JobRosterEntry.job_id == job_id, JobRosterEntry.visit_id.isnot(None),
+                    JobRosterEntry.work_date >= now_ist().date(),
+                ).distinct()
+                if any(not is_admin_allowed_for_ip(db, uid, new_supervisor_id) for uid, in installers):
+                    raise HTTPException(409, "Link scheduled installers to the new supervisor or update their visits first.")
             if db_job.assigned_ip_id and not is_admin_allowed_for_ip(
                 db, db_job.assigned_ip_id, new_supervisor_id
             ):
@@ -811,6 +819,7 @@ def delete_job(
         db.query(JobRosterEntry).filter(JobRosterEntry.job_id == job_id).delete(
             synchronize_session=False
         )
+        db.query(RosterVisit).filter_by(job_id=job_id).delete(synchronize_session=False)
         db.delete(db_job)
         db.commit()
         return {"message": "Job deleted successfully"}
@@ -862,7 +871,9 @@ def validate_job_start(
             detail=f"Job cannot be started. Current status: {db_job.status}",
         )
 
-    if not db_job.assigned_ip_id and not has_supervisor_roster(db, job_id):
+    if not db_job.assigned_ip_id and not has_supervisor_roster(db, job_id) and not db.query(JobRosterEntry.id).filter_by(
+        job_id=job_id, work_date=now_ist().date()
+    ).first():
         raise HTTPException(
             status_code=400,
             detail="Cannot start job: assign a mapped IP or roster a supervisor first.",
@@ -996,6 +1007,7 @@ def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
     db.query(SupervisorRosterEntry).filter(
         SupervisorRosterEntry.job_id == job.id, SupervisorRosterEntry.work_date == today
     ).delete(synchronize_session=False)
+    db.query(RosterVisit).filter_by(job_id=job.id, work_date=today).delete(synchronize_session=False)
     job.paused_on = today
     db.add(JobStatusLog(
         job_id=job.id, status=job.status, created_at=datetime.utcnow(),
@@ -1050,10 +1062,8 @@ def pause_job(
 
         db_job.status = "paused"
         # Paused jobs stop holding the roster; today's rows stay (attendance may exist).
-        db.query(JobRosterEntry).filter(
-            JobRosterEntry.job_id == job_id,
-            JobRosterEntry.work_date > now_ist().date(),
-        ).delete(synchronize_session=False)
+        for model in (JobRosterEntry, SupervisorRosterEntry, RosterVisit):
+            db.query(model).filter(model.job_id == job_id, model.work_date > now_ist().date()).delete(synchronize_session=False)
         db.add(
             JobStatusLog(
                 job_id=job_id,
@@ -1204,10 +1214,8 @@ def finish_job(
         # A finished job stops owning tomorrow: its future roster rows would otherwise
         # keep holding the IP's slot (uq_roster_ip_date_slot) for work that is over.
         # Today's visit stays: attendance may already be recorded against it.
-        db.query(JobRosterEntry).filter(
-            JobRosterEntry.job_id == job_id,
-            JobRosterEntry.work_date > now_ist().date(),
-        ).delete(synchronize_session=False)
+        for model in (JobRosterEntry, SupervisorRosterEntry, RosterVisit):
+            db.query(model).filter(model.job_id == job_id, model.work_date > now_ist().date()).delete(synchronize_session=False)
         # Only stamp what this job type files, so an installation's three links are not
         # blanked by a measurement close and vice versa.
         if site_report_slot(db_job.type):

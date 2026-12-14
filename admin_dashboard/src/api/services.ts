@@ -59,6 +59,7 @@ export interface Job {
   // null on write clears the assignment, e.g. when a job moves from an IP to a supervisor.
   assigned_ip_id?: number | null;
   supervisor_rostered?: boolean;
+  installer_rostered?: boolean;
   // Write-only: superadmins can create/reuse and assign an external partner atomically.
   external_ip?: ExternalIPCreate;
   assigned_ip?: AssignedIPSummary;
@@ -109,6 +110,7 @@ export interface RosterSlot {
 }
 
 export interface RosterJob {
+  paused_on?: string | null;
   id: number;
   name: string;
   type: string | null;
@@ -138,7 +140,7 @@ export interface RosterEntry {
   job_id: number;
   ip_user_id: number;
   work_date: string;
-  slot_number: 1 | 2;
+  slot_number: 1 | 2 | null;
   slot_start: string;
   slot_end: string;
   is_job_default: boolean;
@@ -148,6 +150,8 @@ export interface RosterEntry {
 }
 
 export interface AdminRoster {
+  visits: Visit[];
+  supervisors: CrewMember[];
   date_from: string;
   date_to: string;
   admins: Array<{ id: number; name: string; email: string }>;
@@ -788,32 +792,20 @@ export const adminAPI = {
 
 };
 
-export interface SupervisorRoster {
-  supervisors: { id: number; name: string }[];
-  jobs: { id: number; name: string; admin_assigned: number }[];
-  entries: { id: number; supervisor_id: number; job_id: number; work_date: string; slot_number: number }[];
-}
-/** 409 body when an installer is already on another job in the same day and slot. */
-export interface RosterConflict {
-  entry_id: number;
-  job_id: number;
-  job_name: string;
-  ip_name: string;
-  work_date: string;
-  slot_number: number;
-  can_move: boolean;
-}
-
-export const rosterConflictOf = (error: unknown): { message: string; conflict: RosterConflict } | null => {
-  const detail = (error as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
-  const body = detail?.status === 409 ? detail.data?.detail : null;
-  return body && typeof body === 'object' && 'conflict' in body ? body as { message: string; conflict: RosterConflict } : null;
+export type Vendor = { name: string; phone_number: string };
+export type CrewMember = { id: number; name: string; phone_number?: string | null };
+export type VisitTime = { job_id: number; work_date: string; slot_start: string; slot_end: string };
+export type Visit = VisitTime & {
+  key: string; locked: boolean; vendors: Vendor[];
+  installers: (CrewMember & { entry_id: number })[]; supervisors: CrewMember[];
 };
+export type VisitPlan = VisitTime & { ip_ids: number[]; supervisor_ids: number[]; vendors: Vendor[] };
+export type VisitChanges = { remove: string[]; add: VisitPlan[] };
 
 export const rosterAPI = {
-  getSupervisors: (params: { date_from: string; date_to: string }): Promise<SupervisorRoster> => axiosInstance.get('/admin/roster/supervisors', { params }).then(res => handleResponse(res)),
-  createSupervisor: (data: { supervisor_id: number; job_id: number; work_date: string; slot_number: number }) => axiosInstance.post('/admin/roster/supervisors', data).then(res => handleResponse(res)),
-  deleteSupervisor: (id: number) => axiosInstance.delete(`/admin/roster/supervisors/${id}`),
+  preview: (changes: VisitChanges) => axiosInstance.post('/admin/roster/visits?preview=true', changes),
+  save: (changes: VisitChanges): Promise<VisitChanges> =>
+    axiosInstance.post('/admin/roster/visits', changes).then(res => handleResponse(res)),
   get: (params: { admin_id?: number; date_from: string; date_to: string }): Promise<AdminRoster> =>
     axiosInstance.get('/admin/roster', { params }).then(res => handleResponse(res)),
 
@@ -822,22 +814,6 @@ export const rosterAPI = {
     downloadAttachment(response, `roster-${params.date_from}-${params.date_to}.xlsx`);
   },
 
-  /** move_from_conflict takes the installer off whichever job holds them in that day and slot. */
-  create: (data: { job_id: number; ip_user_id: number; work_date: string; slot_number: 1 | 2; move_from_conflict?: boolean }): Promise<RosterEntry> =>
-    axiosInstance.post('/admin/roster/entries', data).then(res => handleResponse(res)),
-
-  replace: (id: number, ipUserId: number, moveFromConflict = false): Promise<RosterEntry> =>
-    axiosInstance.put(`/admin/roster/entries/${id}`, { ip_user_id: ipUserId, move_from_conflict: moveFromConflict }).then(res => handleResponse(res)),
-
-  /** Empties every slot and supervisor visit in the range from today on; slots with attendance stay. */
-  clear: (data: { date_from: string; date_to: string; admin_id?: number }): Promise<{ removed: number; kept: number; visits_removed: number }> =>
-    axiosInstance.post('/admin/roster/clear', data).then(res => handleResponse(res)),
-
-  remove: (id: number): Promise<void> =>
-    axiosInstance.delete(`/admin/roster/entries/${id}`).then(() => undefined),
-
-  updateSlot: (slotNumber: 1 | 2, data: { start_time: string; end_time: string }): Promise<RosterSlot> =>
-    axiosInstance.put(`/admin/roster/slots/${slotNumber}`, data).then(res => handleResponse(res)),
 };
 
 export const purchaseOrderAPI = {

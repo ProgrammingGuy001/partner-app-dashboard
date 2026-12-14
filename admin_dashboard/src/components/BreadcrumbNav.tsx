@@ -12,7 +12,7 @@ const LABELS: Record<string, string> = {
   dashboard: 'Home',
   workers: 'Installers',
   mappings: 'Who works where',
-  roster: 'Weekly roster',
+  roster: 'Work schedule',
   bom: 'Past material orders',
   'site-requisite': 'Order materials',
   'site-grn': 'Materials received',

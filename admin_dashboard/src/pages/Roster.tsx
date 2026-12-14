@@ -1,27 +1,28 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { closestCenter, DndContext, DragOverlay, type DragEndEvent, useDraggable, useDroppable } from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Clock3, Download, Eraser, GripVertical, Plus, Users } from "lucide-react";
+import { ChevronLeft, ChevronRight, GripVertical, Lock, Plus, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
-
-import { authAPI, rosterAPI, rosterConflictOf, type RosterConflict, type RosterEntry, type RosterJob, type RosterSlot } from "@/api/services";
-import { StatusBadge, type Status } from "@/components/StatusBadge";
-import { PageHeader } from "@/components/PageHeader";
-import { SheetSyncCard } from "@/components/SheetSyncCard";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+  authAPI,
+  rosterAPI,
+  type AdminRoster,
+  type CrewMember,
+  type RosterJob,
+  type Vendor,
+  type Visit,
+  type VisitChanges,
+  type VisitPlan,
+} from "@/api/services";
+import { StatusBadge, type Status } from "@/components/StatusBadge";
+import { SheetSyncCard } from "@/components/SheetSyncCard";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { getApiErrorMessage } from "@/lib/apiError";
-import { jobStatusMeta } from "@/lib/jobStatus";
+import { jobTypeLabel } from "@/lib/jobStatus";
 import { useIsMobile } from "@/hooks/use-mobile";
-
+import { chosenLang } from "@/lib/i18n";
 const toIso = (value: Date) => {
   const year = value.getFullYear();
   const month = String(value.getMonth() + 1).padStart(2, "0");
@@ -36,7 +37,8 @@ const addDays = (value: string, days: number) => {
   date.setDate(date.getDate() + days);
   return toIso(date);
 };
-const formatDay = (value: string) => fromIso(value).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+const formatDay = (value: string) =>
+  fromIso(value).toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "short" });
 // Roster day states share the app's status tones (see StatusBadge), and the same
 // wording the partner apps show, so a supervisor and an installer describe a day identically.
 const ROSTER_STATUS_TONE: Record<string, Status> = {
@@ -60,620 +62,1056 @@ const ROSTER_STATUS_LABEL: Record<string, string> = {
   missed: "Missed",
   auto_closed: "Auto closed",
 };
-const activeJobStatuses = new Set(["created", "in_progress", "paused"]);
-type DragItem = { kind: "ip" | "supervisor"; id: number; name: string; sub: string };
-type Installer = { id: number; name: string; phone_number: string };
 
-// Supervisors without a saved name come back as an email address; show the part before the @.
-const personName = (value?: string | null) => (value ? (value.includes("@") ? value.split("@")[0] : value) : "");
-const shortName = (value: string) => {
-  const [first, ...rest] = value.trim().split(/\s+/);
-  return rest.length ? `${first} ${rest[rest.length - 1][0]}.` : first;
-};
+const locale = () => (typeof window !== "undefined" && chosenLang() === "hi" ? "hi-IN" : "en-IN");
+const clock = (value: string) =>
+  value
+    ? new Date("2000-01-01T" + value).toLocaleTimeString(locale(), {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      })
+    : "";
+const hours = (v: Visit | VisitPlan) => clock(v.slot_start) + " – " + clock(v.slot_end);
+const week = (start: string) => Array.from({ length: 7 }, (_, i) => addDays(start, i));
+const eligible = (j: RosterJob, day: string, today: string) =>
+  ["created", "paused", "in_progress"].includes(j.status) &&
+  day >= today &&
+  day !== j.paused_on &&
+  (!j.start_date || day >= j.start_date) &&
+  (!j.delivery_date || day <= j.delivery_date);
+const crew = (v: Visit) => [...v.installers, ...v.supervisors, ...v.vendors];
+const plan = (v: Visit, day = v.work_date): VisitPlan => ({
+  job_id: v.job_id,
+  work_date: day,
+  slot_start: v.slot_start,
+  slot_end: v.slot_end,
+  ip_ids: v.installers.map((p) => p.id),
+  supervisor_ids: v.supervisors.map((p) => p.id),
+  vendors: v.vendors,
+});
+const toggle = <T,>(list: T[], item: T) =>
+  list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+const selectStyle = "h-11 min-w-0 max-w-full rounded-md border bg-background px-3 text-sm";
+type Edit = { job: RosterJob; day: string; visit?: Visit; installer?: number };
+type Review = { title: string; changes: VisitChanges };
+const nameFor = (data: AdminRoster, id: number) => data.jobs.find((j) => j.id === id)?.name || "#" + id;
 
-function DraggablePerson({ item }: { item: DragItem }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: `${item.kind}-${item.id}`, data: item });
-  return (
-    <div
-      ref={setNodeRef}
-      {...listeners}
-      {...attributes}
-      aria-label={`Drag ${item.name} onto a day`}
-      className={`flex touch-none items-center gap-1 rounded-full border bg-background px-2 py-1 text-xs transition-[border-color,opacity] ease-out hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isDragging ? "cursor-grabbing opacity-40" : "cursor-grab"}`}
-    >
-      <GripVertical className="size-3 shrink-0 text-muted-foreground" />
-      <span className="truncate font-medium">{item.name}</span>
-      {item.kind === "supervisor" ? <span className="text-muted-foreground">(supervisor)</span> : null}
-    </div>
+function Editor({
+  data,
+  edit,
+  review,
+  close,
+}: {
+  data: AdminRoster;
+  edit: Edit;
+  review: (r: Review) => void;
+  close: () => void;
+}) {
+  const { job, visit, day, installer } = edit;
+  const [draft, set] = useState<VisitPlan>(() =>
+    visit
+      ? plan(visit)
+      : {
+          job_id: job.id,
+          work_date: day,
+          slot_start: job.slot_start || "",
+          slot_end: job.slot_end || "",
+          ip_ids: installer ? [installer] : [],
+          supervisor_ids: [],
+          vendors: [],
+        },
   );
-}
+  const [dates, setDates] = useState([day]);
+  const [search, setSearch] = useState("");
+  const [vendor, setVendor] = useState<Vendor>({ name: "", phone_number: "" });
+  const [repeat, setRepeat] = useState(false);
 
-function InstallerMenu({ ips, emptyHint, onPick, onRemove, children }: { ips: Installer[]; emptyHint: string; onPick: (ipId: number) => void; onRemove?: () => void; children: ReactNode }) {
+  const [replace, setReplace] = useState(false);
+  const overlap = data.visits.filter(
+    (v) =>
+      v.key !== visit?.key &&
+      dates.includes(v.work_date) &&
+      draft.slot_start < v.slot_end &&
+      v.slot_start < draft.slot_end,
+  );
+  const install = data.ips.filter(
+    (p) => p.admin_ids?.includes(job.admin_assigned ?? -1) || draft.ip_ids.includes(p.id),
+  );
+  const additional = visit?.supervisors.filter((p) => !data.supervisors.some((s) => s.id === p.id)) ?? [];
+  const vendorPhone = vendor.phone_number.replace(/\D/g, "");
+  const validVendor =
+    vendor.name.trim() && /^[0-9 +()-]+$/.test(vendor.phone_number) && /^(91)?[6-9]\d{9}$/.test(vendorPhone);
+  const setHours = (start: string, end: string) => {
+    set({ ...draft, slot_start: start, slot_end: end });
+  };
+  const moving = overlap.filter(
+    (v) =>
+      v.installers.some((p) => draft.ip_ids.includes(p.id)) ||
+      v.supervisors.some((p) => draft.supervisor_ids.includes(p.id)),
+  );
+  const save = () => {
+    const changes: VisitChanges = {
+      remove: visit ? [visit.key] : [],
+      add: dates.map((work_date) => ({ ...draft, work_date })),
+    };
+    for (const v of moving) {
+      const other = plan(v);
+      other.ip_ids = other.ip_ids.filter((id) => !draft.ip_ids.includes(id));
+      other.supervisor_ids = other.supervisor_ids.filter((id) => !draft.supervisor_ids.includes(id));
+      if (other.ip_ids.length !== v.installers.length || other.supervisor_ids.length !== v.supervisors.length) {
+        changes.remove.push(v.key);
+        changes.add.push(other);
+      }
+    }
+    if (visit && replace) {
+      for (const v of data.visits.filter(
+        (v) =>
+          v.job_id === job.id &&
+          v.key !== visit.key &&
+          !v.locked &&
+          v.work_date >= day &&
+          v.slot_start === visit.slot_start &&
+          v.slot_end === visit.slot_end,
+      )) {
+        changes.remove.push(v.key);
+        changes.add.push({ ...draft, work_date: v.work_date });
+      }
+    }
+    review({ title: "Review schedule", changes });
+  };
+  const picker = (people: CrewMember[], kind: "ip_ids" | "supervisor_ids") => {
+    const group = kind === "ip_ids" ? "installers" : "supervisors";
+    const q = search.trim().toLowerCase();
+    const options = people
+      .filter(
+        (p) => draft[kind].includes(p.id) || [p.name, p.phone_number].some((x) => x?.toLowerCase().includes(q)),
+      )
+      .map((p) => ({ p, busy: overlap.filter((v) => v[group].some((member) => member.id === p.id)) }))
+      .sort((a, b) => a.busy.length - b.busy.length);
+    return (
+      <fieldset className="space-y-2">
+        <legend className="font-semibold">
+          {group === "installers" ? "Installers" : "Supervisors"} ({draft[kind].length})
+        </legend>
+        {!options.length && (
+          <p className="text-sm text-muted-foreground">{search ? "No matches" : "No eligible people"}</p>
+        )}
+        <div className="max-h-52 divide-y overflow-auto rounded-lg border empty:hidden">
+          {options.map(({ p, busy }) => {
+            const selected = draft[kind].includes(p.id);
+            const locked = busy.some((v) => v.locked);
+            return (
+              <label
+                key={p.id}
+                className="flex min-h-14 cursor-pointer items-center gap-3 p-3 has-checked:bg-primary/5"
+              >
+                <input
+                  type="checkbox"
+                  className="size-5 shrink-0 accent-primary"
+                  checked={selected}
+                  disabled={!selected && locked}
+                  onChange={() => {
+                    set({ ...draft, [kind]: toggle(draft[kind], p.id) });
+                  }}
+                />
+                <span className="min-w-0 flex-1 break-words text-sm font-medium">
+                  {p.name}
+                  {p.phone_number && (
+                    <span className="block text-xs font-normal text-muted-foreground">{p.phone_number}</span>
+                  )}
+                  {busy.map((v) => (
+                    <span key={v.key} className="block text-xs text-warning">
+                      {nameFor(data, v.job_id)} · {formatDay(v.work_date)} · {hours(v)}
+                    </span>
+                  ))}
+                </span>
+                <span className="text-xs">
+                  {locked
+                    ? "Checked in"
+                    : busy.length
+                      ? selected
+                        ? "Moving"
+                        : "Move here"
+                      : selected
+                        ? "Selected"
+                        : draft.slot_start && draft.slot_end
+                          ? "Free here"
+                          : ""}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+    );
+  };
+  const valid = draft.slot_start && draft.slot_end && draft.slot_end > draft.slot_start;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
-        {ips.length ? (
-          ips.map((ipUser) => <DropdownMenuItem key={ipUser.id} onSelect={() => onPick(ipUser.id)}>{ipUser.name}</DropdownMenuItem>)
-        ) : (
-          <div className="max-w-56 space-y-1 p-2 text-sm">
-            <p className="text-muted-foreground">{emptyHint}</p>
-            <Link to="/dashboard/mappings" className="font-medium text-primary underline-offset-4 hover:underline">Open Who works where</Link>
+    <>
+      <DialogHeader>
+        <DialogTitle>{visit ? "Edit visit" : "Plan a visit"}</DialogTitle>
+        <DialogDescription>
+          {job.name} · {formatDay(day)}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 space-y-5 overflow-y-auto px-1 pb-2">
+        <div className="grid grid-cols-2 gap-3">
+          <label className="min-w-0 text-sm">
+            Start time
+            <Input
+              type="time"
+              className="mt-1 h-11"
+              value={draft.slot_start}
+              onChange={(e) => setHours(e.target.value, draft.slot_end)}
+            />
+          </label>
+          <label className="min-w-0 text-sm">
+            End time
+            <Input
+              type="time"
+              className="mt-1 h-11"
+              value={draft.slot_end}
+              onChange={(e) => setHours(draft.slot_start, e.target.value)}
+            />
+          </label>
+        </div>
+        <p className="text-sm text-muted-foreground">For a full day, enter one start and end time.</p>
+        {draft.slot_end && draft.slot_start && !valid && (
+          <p role="alert" className="text-sm text-destructive">
+            End time must be after start time.
+          </p>
+        )}
+        {!visit && (
+          <div>
+            <label className="flex min-h-10 items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={repeat}
+                onChange={() => {
+                  setRepeat(!repeat);
+                  setDates([day]);
+                }}
+              />
+              Repeat on other days
+            </label>
+            {repeat && (
+              <div className="grid grid-cols-4 gap-1">
+                {week(day).map((d) => (
+                  <Button
+                    key={d}
+                    type="button"
+                    size="sm"
+                    variant={dates.includes(d) ? "default" : "outline"}
+                    aria-pressed={dates.includes(d)}
+                    disabled={d === day || !eligible(job, d, todayIst())}
+                    onClick={() => {
+                      setDates(toggle(dates, d));
+                    }}
+                  >
+                    {fromIso(d).toLocaleDateString(locale(), { weekday: "short", day: "numeric" })}
+                  </Button>
+                ))}
+              </div>
+            )}
           </div>
         )}
-        {onRemove ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove from this day</DropdownMenuItem>
-          </>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-const CHIP_TONE: Record<Status, string> = {
-  success: "border-success/30 bg-success/10 text-success",
-  warning: "border-warning/30 bg-warning/10 text-warning",
-  danger: "border-destructive/30 bg-destructive/10 text-destructive",
-  info: "border-info/30 bg-info/10 text-info",
-  neutral: "border-border bg-muted text-muted-foreground",
-};
-
-function RosterSlot({
-  job, day, slot, entry, visit, disabled, removing, ips, emptyHint, phone = false, onAssign, onRemove, onRemoveVisit,
-}: {
-  job: RosterJob;
-  day: string;
-  slot: RosterSlot;
-  entry?: RosterEntry;
-  visit?: { id: number; name: string };
-  disabled: boolean;
-  removing: boolean;
-  ips: Installer[];
-  emptyHint: string;
-  /** Phone layout: taller tap targets and visible hours. Drag and drop stays desktop-only. */
-  phone?: boolean;
-  onAssign: (ipId: number, jobId: number, day: string, slotNumber: number, entryId?: number) => void;
-  onRemove: (entry: RosterEntry) => void;
-  onRemoveVisit: (id: number) => void;
-}) {
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const { setNodeRef, isOver } = useDroppable({
-    id: `${phone ? "phone-" : ""}job-${job.id}-${day}-${slot.slot_number}`,
-    data: { jobId: job.id, jobName: job.name, day, slotNumber: slot.slot_number, entryId: entry?.id },
-    disabled: disabled || phone,
-  });
-  const hours = entry ? `${entry.slot_start}–${entry.slot_end}` : `${slot.start_time}–${slot.end_time}`;
-  const chipBase = phone
-    ? "flex min-h-11 w-full items-center gap-2 rounded-md border px-3 text-sm transition-[border-color,background-color] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    : "flex h-6 w-full items-center gap-1 truncate rounded-md border px-1.5 text-xs transition-[border-color,background-color] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-  const statusText = entry ? ROSTER_STATUS_LABEL[entry.status] || entry.status : "";
-  const phoneName = entry && phone ? <><span className="min-w-0 flex-1 truncate text-left font-medium">{entry.ip.name}</span><span className="shrink-0 text-xs">{statusText}</span></> : null;
-  const dropRing = isOver ? " border-primary bg-primary/10" : "";
-  return (
-    <div ref={setNodeRef} className={phone ? "flex items-start gap-3" : undefined}>
-      {phone ? <p className="w-24 shrink-0 pt-3 text-xs tabular-nums text-muted-foreground">{hours}</p> : null}
-      <div className={phone ? "min-w-0 flex-1 space-y-1" : "space-y-0.5"}>
-      {phone && disabled && !entry ? <p className="pt-3 text-sm text-muted-foreground">No work this day</p> : null}
-      {entry ? (
-        disabled ? (
-          <div title={`${entry.ip.name} · ${hours} · ${ROSTER_STATUS_LABEL[entry.status] || entry.status}`} className={`${chipBase} ${CHIP_TONE[ROSTER_STATUS_TONE[entry.status] || "neutral"]}`}>
-            {phoneName || <span className="truncate">{shortName(entry.ip.name)}</span>}
-          </div>
-        ) : (
-          <InstallerMenu ips={ips} emptyHint={emptyHint} onPick={(ipId) => onAssign(ipId, job.id, day, slot.slot_number, entry.id)} onRemove={phone ? () => setConfirmRemove(true) : undefined}>
-            <button type="button" title={`${entry.ip.name} · ${hours} · ${ROSTER_STATUS_LABEL[entry.status] || entry.status}. ${phone ? "Tap" : "Click"} to change.`} className={`${chipBase} ${CHIP_TONE[ROSTER_STATUS_TONE[entry.status] || "neutral"]}${dropRing}`}>
-              {phoneName || <span className="truncate">{shortName(entry.ip.name)}</span>}
-            </button>
-          </InstallerMenu>
-        )
-      ) : disabled ? null : (
-        <InstallerMenu ips={ips} emptyHint={emptyHint} onPick={(ipId) => onAssign(ipId, job.id, day, slot.slot_number)}>
-          <button type="button" aria-label={`Choose installer for ${job.name}, ${formatDay(day)}, ${hours}`} title={`Choose installer · ${hours}`} className={`${chipBase} justify-center border-dashed text-muted-foreground hover:border-primary/50 hover:text-primary${dropRing}`}>
-            <Plus className={phone ? "size-4" : "size-3"} />
-            {phone ? "Choose installer" : null}
-          </button>
-        </InstallerMenu>
-      )}
-      {entry && !disabled && !phone ? (
-        <div className="flex">
-          <button type="button" className="text-xs text-muted-foreground underline-offset-4 hover:text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={removing} onClick={() => setConfirmRemove(true)} aria-label={`Remove ${entry.ip.name}`}>Remove</button>
-        </div>
-      ) : null}
-      {/* A supervisor visit wears the same chip as an installer so both read as "who is on site". */}
-      {visit ? (
-        <>
-          <div title={`${visit.name} · ${hours} · Supervisor visit`} className={`${chipBase} ${CHIP_TONE[ROSTER_STATUS_TONE.scheduled]}`}>
-            {phone
-              ? <><span className="min-w-0 flex-1 truncate text-left font-medium">{visit.name}</span><span className="shrink-0 text-xs">Supervisor</span></>
-              : <span className="truncate">{shortName(visit.name)}</span>}
-          </div>
-          {day < todayIst() ? null : (
-            <div className="flex">
-              <button type="button" className="text-xs text-muted-foreground underline-offset-4 hover:text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={removing} onClick={() => onRemoveVisit(visit.id)} aria-label={`Remove supervisor ${visit.name}`}>Remove</button>
+        <Input
+          type="search"
+          className="h-11"
+          placeholder="Find a person by name or phone"
+          aria-label="Find a person by name or phone"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {picker(install, "ip_ids")}
+        {!install.length && (
+          <Link
+            className="text-sm text-primary underline"
+            to={job.admin_assigned ? "/dashboard/mappings" : "/dashboard/jobs/" + job.id}
+          >
+            {job.admin_assigned ? "Link installers to this supervisor" : "Assign a primary supervisor"}
+          </Link>
+        )}
+        {picker(data.supervisors, "supervisor_ids")}
+        {additional.map((p) => (
+          <p key={p.id} className="text-sm">
+            {p.name} · <span>Supervisor</span>
+          </p>
+        ))}
+        {data.supervisors.length === 1 && (
+          <p className="text-sm text-muted-foreground">A manager can add another supervisor.</p>
+        )}
+        {moving.length > 0 && (
+          <p role="alert" className="text-sm text-warning">
+            {moving.some((v) => v.locked)
+              ? "Someone has checked in. Choose another time or person."
+              : "Moving people removes them from their other visits at this time."}
+          </p>
+        )}
+        <section className="space-y-2">
+          <h3 className="font-semibold">External vendors</h3>
+          {draft.vendors.map((v, i) => (
+            <div
+              className="flex items-center justify-between gap-2 rounded-md bg-muted p-2 text-sm"
+              key={v.phone_number}
+            >
+              <span className="break-all">
+                {v.name} · {v.phone_number}
+              </span>
+              <Button
+                variant="ghost"
+                aria-label={"Remove " + v.name}
+                onClick={() => set({ ...draft, vendors: draft.vendors.filter((_, j) => i !== j) })}
+              >
+                <X />
+              </Button>
             </div>
+          ))}
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              className="h-11"
+              aria-label="Vendor name"
+              placeholder="Vendor name"
+              maxLength={200}
+              value={vendor.name}
+              onChange={(e) => setVendor({ ...vendor, name: e.target.value })}
+            />
+            <Input
+              className="h-11"
+              type="tel"
+              aria-label="Vendor phone"
+              placeholder="10-digit mobile number"
+              value={vendor.phone_number}
+              onChange={(e) => setVendor({ ...vendor, phone_number: e.target.value })}
+            />
+          </div>
+          <Button
+            variant="outline"
+            disabled={!validVendor || draft.vendors.some((v) => v.phone_number.endsWith(vendorPhone.slice(-10)))}
+            onClick={() => {
+              set({
+                ...draft,
+                vendors: [
+                  ...draft.vendors,
+                  { name: vendor.name.trim(), phone_number: "91" + vendorPhone.slice(-10) },
+                ],
+              });
+              setVendor({ name: "", phone_number: "" });
+            }}
+          >
+            <Plus />
+            Add vendor
+          </Button>
+          {(vendor.name || vendor.phone_number) && (
+            <p className="text-sm text-muted-foreground">Add the vendor or clear both fields before continuing.</p>
           )}
-        </>
-      ) : null}
-      {entry ? (
-        <AlertDialog open={confirmRemove} onOpenChange={setConfirmRemove}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Remove {entry.ip.name} from this day?</AlertDialogTitle>
-              <AlertDialogDescription>
-                {entry.ip.name} will no longer be scheduled for {job.name} on {formatDay(day)} ({hours}). You can choose someone else afterwards.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Keep {entry.ip.name}</AlertDialogCancel>
-              <AlertDialogAction onClick={() => onRemove(entry)}>Remove</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      ) : null}
+        </section>
+        {visit && (
+          <label className="flex gap-2 text-sm">
+            <input type="checkbox" checked={replace} onChange={() => setReplace(!replace)} />
+            Replace this and later matching visits on this site this week
+          </label>
+        )}
+        {visit && (
+          <Button
+            variant="outline"
+            className="text-destructive"
+            onClick={() => review({ title: "Remove visit", changes: { remove: [visit.key], add: [] } })}
+          >
+            Remove visit
+          </Button>
+        )}
       </div>
-    </div>
-  );
-}
-
-function SlotEditor({ slot }: { slot: RosterSlot }) {
-  const queryClient = useQueryClient();
-  const [start, setStart] = useState(slot.start_time);
-  const [end, setEnd] = useState(slot.end_time);
-  useEffect(() => {
-    setStart(slot.start_time);
-    setEnd(slot.end_time);
-  }, [slot]);
-  const update = useMutation({
-    mutationFn: () => rosterAPI.updateSlot(slot.slot_number, { start_time: start, end_time: end }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["roster"] });
-      toast.success(`Slot ${slot.slot_number} hours updated`);
-    },
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not update slot hours")),
-  });
-  return (
-    <div className="flex flex-wrap items-end gap-2">
-      <div className="min-w-0 flex-1 space-y-1 sm:flex-none">
-        <label htmlFor={`slot-${slot.slot_number}-start`} className="text-xs text-muted-foreground">Slot {slot.slot_number} starts</label>
-        <Input id={`slot-${slot.slot_number}-start`} type="time" value={start} onChange={(event) => setStart(event.target.value)} className="w-full sm:w-32" />
+      <div className="flex justify-end gap-2 border-t pt-3">
+        <Button variant="outline" onClick={close}>
+          Cancel
+        </Button>
+        <Button
+          className="h-11"
+          disabled={moving.some((v) => v.locked) || !valid || !!vendor.name || !!vendor.phone_number}
+          onClick={save}
+        >
+          {moving.length ? "Review move" : "Review changes"}
+        </Button>
       </div>
-      <div className="min-w-0 flex-1 space-y-1 sm:flex-none">
-        <label htmlFor={`slot-${slot.slot_number}-end`} className="text-xs text-muted-foreground">Slot {slot.slot_number} ends</label>
-        <Input id={`slot-${slot.slot_number}-end`} type="time" value={end} onChange={(event) => setEnd(event.target.value)} className="w-full sm:w-32" />
-      </div>
-      <Button variant="outline" onClick={() => update.mutate()} disabled={update.isPending || !start || !end}>
-        Save
-      </Button>
-    </div>
+    </>
   );
 }
 
 export default function Roster() {
-  const queryClient = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const jobFilter = Number(searchParams.get("job")) || undefined;
-  const [weekStart, setWeekStart] = useState(() => {
-    const requested = searchParams.get("date_from") || "";
-    return /^\d{4}-\d{2}-\d{2}$/.test(requested) && !Number.isNaN(fromIso(requested).getTime()) ? requested : todayIst();
-  });
-  const [supervisorId, setSupervisorId] = useState(() => String(Number(searchParams.get("admin_id")) || ""));
-  const [dragged, setDragged] = useState<DragItem | null>(null);
-  const isMobile = useIsMobile();
-  const [phoneDay, setPhoneDay] = useState(todayIst);
-  // Phone only: show just the jobs that still need someone on the chosen day.
-  const [gapsOnly, setGapsOnly] = useState(false);
-  // Most open jobs have nobody on most days; by default show only who is actually rostered.
-  const [rosteredOnly, setRosteredOnly] = useState(true);
-  // An assignment the API refused because the installer is busy elsewhere; the dialog can retry it as a move.
-  const [pendingMove, setPendingMove] = useState<{ message: string; conflict: RosterConflict; target: string; retry: () => void } | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const weekEnd = addDays(weekStart, 6);
-  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart]);
-  const { data: user } = useQuery({ queryKey: ["auth", "user"], queryFn: authAPI.getCurrentUser });
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["roster", supervisorId, weekStart],
-    queryFn: () => rosterAPI.get({ admin_id: supervisorId ? Number(supervisorId) : undefined, date_from: weekStart, date_to: weekEnd }),
-    staleTime: 0,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: true,
-  });
-  const { data: visits, isError: visitsError, refetch: refetchVisits } = useQuery({
-    queryKey: ["supervisor-roster", weekStart, weekEnd],
-    queryFn: () => rosterAPI.getSupervisors({ date_from: weekStart, date_to: weekEnd }),
-    staleTime: 0,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: true,
-  });
-  const selectedDay = days.includes(phoneDay) ? phoneDay : days[0];
-  const activeSupervisorId = supervisorId || String(data?.selected_admin_id || "");
-  // ponytail: the API returns installers only for one supervisor, so "All" has none to offer.
-  const installerHint = activeSupervisorId ? "No installers are mapped to this supervisor yet." : "No installers are mapped to any supervisor yet.";
-  // The API only rosters installers mapped to the job's own supervisor, so each + offers exactly those.
-  // An API without the mapping fields sends only the selected supervisor's installers: offer them all.
-  const ipsFor = (job: RosterJob) => (data?.ips || []).filter((ipUser) =>
-    job.admin_assigned === undefined || !ipUser.admin_ids || (job.admin_assigned !== null && ipUser.admin_ids.includes(job.admin_assigned)));
-  const hintFor = (job: RosterJob) => job.admin_assigned === null
-    ? "This job has no supervisor yet. Choose one on the job first."
-    : `No installers are mapped to ${personName(job.supervisor_name) || "this job's supervisor"} yet.`;
+  const client = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const jobFilter = Number(params.get("job")) || undefined;
+  const supervisor = String(Number(params.get("admin_id")) || "");
+  const requested = params.get("date_from") || "";
   const today = todayIst();
-  // Past days cannot change, so clearing starts today at the earliest.
-  const clearFrom = weekStart < today ? today : weekStart;
-  const canClear = Boolean(data && !isError && weekEnd >= today);
-  const clearScope = activeSupervisorId
-    ? personName(data?.admins.find((admin) => String(admin.id) === activeSupervisorId)?.name || "") || "this supervisor"
-    : "every supervisor you manage";
-  const exportRoster = useMutation({
-    mutationFn: () => rosterAPI.exportXlsx({ admin_id: activeSupervisorId ? Number(activeSupervisorId) : undefined, job_id: jobFilter, date_from: weekStart, date_to: weekEnd }),
-    onError: (error) => toast.error(getApiErrorMessage(error, "The spreadsheet did not download. Check your connection and try again.")),
+  const [start, setStart] = useState(
+    /^\d{4}-\d{2}-\d{2}$/.test(requested) && !isNaN(+fromIso(requested)) ? requested : today,
+  );
+  const [selected, setSelected] = useState(start);
+  const days = week(start);
+  const mobile = useIsMobile();
+  const [daily, setDaily] = useState(false);
+  const single = mobile || daily;
+  const visibleDays = single ? [selected] : days;
+  const [byPerson, setByPerson] = useState(false);
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [edit, setEdit] = useState<Edit>();
+  const [review, setReview] = useState<Review>();
+  const [undo, setUndo] = useState<VisitChanges>();
+  const [problem, setProblem] = useState("");
+  const [extras, setExtras] = useState(false);
+  const { data: user } = useQuery({ queryKey: ["auth", "user"], queryFn: authAPI.getCurrentUser });
+  const manager = user?.is_superadmin || user?.is_dev || user?.is_city_ops;
+  const range = { admin_id: Number(supervisor) || undefined, date_from: start, date_to: days[6] };
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ["roster", supervisor, start],
+    queryFn: () => rosterAPI.get(range),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
-
-  const create = useMutation({
-    mutationFn: (payload: { job_id: number; ip_user_id: number; work_date: string; slot_number: 1 | 2; move_from_conflict?: boolean }) => rosterAPI.create(payload),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["roster"] }),
+  const download = useMutation({
+    mutationFn: () => rosterAPI.exportXlsx({ ...range, job_id: jobFilter }),
+    onError: (e) => toast.error(getApiErrorMessage(e, "Could not download the schedule.")),
   });
-  const replace = useMutation({
-    mutationFn: ({ entryId, ipUserId, move }: { entryId: number; ipUserId: number; move?: boolean }) => rosterAPI.replace(entryId, ipUserId, move),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["roster"] });
+  const copy = useMutation({
+    mutationFn: async (period: 1 | 7) => {
+      const from = addDays(period === 1 ? selected : start, -period);
+      const source = await rosterAPI.get({ ...range, date_from: from, date_to: addDays(from, period - 1) });
+      const plans = new Map<string, VisitPlan>();
+      for (const v of source.visits) {
+        if (jobFilter && v.job_id !== jobFilter) continue;
+        const key = [v.job_id, v.work_date, v.slot_start, v.slot_end].join("/");
+        const prior = plans.get(key);
+        if (!prior) plans.set(key, plan(v, addDays(v.work_date, period)));
+        else {
+          prior.ip_ids.push(...v.installers.map((p) => p.id));
+          prior.supervisor_ids.push(...v.supervisors.map((p) => p.id));
+          prior.vendors = [...prior.vendors, ...v.vendors];
+        }
+      }
+      return [...plans.values()];
+    },
+    onSuccess: (add) => {
+      if (!add.length) return toast.info("No visits to copy.");
+      setReview({ title: "Copy visits", changes: { remove: [], add } });
+    },
+    onError: (e) => toast.error(getApiErrorMessage(e, "Could not load the earlier schedule.")),
+  });
+  const preview = useQuery({
+    queryKey: ["visit-preview", review?.changes],
+    enabled: !!review,
+    queryFn: async () => {
+      await rosterAPI.preview(review!.changes);
+      return true;
+    },
+    staleTime: 0,
+    retry: false,
+    gcTime: 0,
+  });
+  const save = useMutation({
+    mutationFn: rosterAPI.save,
+    onError: (e) => setProblem(getApiErrorMessage(e, "Could not save. Check the times and try again.")),
+    onSuccess: async (inverse) => {
+      setUndo(inverse);
+      setEdit(undefined);
+      setReview(undefined);
+      setProblem("");
+      setExtras(false);
+      toast.success("Schedule updated");
+      await Promise.all(
+        ["roster", "jobs", "ip-attendance", "admin-attendance", "supervisor-roster"].map((key) =>
+          client.invalidateQueries({ queryKey: [key] }),
+        ),
+      );
     },
   });
-  const clear = useMutation({
-    mutationFn: () => rosterAPI.clear({ date_from: weekStart, date_to: weekEnd, admin_id: activeSupervisorId ? Number(activeSupervisorId) : undefined }),
-    onSuccess: ({ removed, kept, visits_removed }) => {
-      queryClient.invalidateQueries({ queryKey: ["roster"] });
-      queryClient.invalidateQueries({ queryKey: ["supervisor-roster"] });
-      const visitsNote = visits_removed ? ` and ${visits_removed} supervisor ${visits_removed === 1 ? "visit" : "visits"}` : "";
-      const keptNote = kept ? ` ${kept} ${kept === 1 ? "slot was" : "slots were"} kept because the installer already checked in.` : "";
-      toast.success(removed || visits_removed ? `Roster cleared: ${removed} ${removed === 1 ? "slot" : "slots"}${visitsNote} emptied.${keptNote}` : `Nothing to clear from ${formatDay(clearFrom)} on.${keptNote}`);
-    },
-    onError: (error) => toast.error(getApiErrorMessage(error, "The roster was not cleared. Check your connection and try again.")),
-  });
-  const remove = useMutation({
-    mutationFn: rosterAPI.remove,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["roster"] }),
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not remove the installer. Check your connection and try again.")),
-  });
-  const createVisit = useMutation({
-    mutationFn: rosterAPI.createSupervisor,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["supervisor-roster"] }),
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not schedule the supervisor. Check your connection and try again.")),
-  });
-  const removeVisit = useMutation({
-    mutationFn: rosterAPI.deleteSupervisor,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["supervisor-roster"] }),
-    onError: (error) => toast.error(getApiErrorMessage(error, "Could not remove the supervisor. Check your connection and try again.")),
-  });
-  const jobSupervisor = (jobId: number) => visits?.jobs.find((job) => job.id === jobId)?.admin_assigned;
-  const poolSupervisors = (visits?.supervisors || []).filter((supervisor) => !activeSupervisorId || String(supervisor.id) === activeSupervisorId);
-  const findVisit = (jobId: number, day: string, slot: number) => {
-    const visit = visits?.entries.find((entry) => entry.job_id === jobId && entry.work_date === day && entry.slot_number === slot);
-    return visit && { id: visit.id, name: visits?.supervisors.find((supervisor) => supervisor.id === visit.supervisor_id)?.name || `Supervisor #${visit.supervisor_id}` };
-  };
-
-  const rosterJobs = (data?.jobs || []).filter((job) =>
-    (!jobFilter || job.id === jobFilter) && (activeJobStatuses.has(job.status) || data?.entries.some((entry) => entry.job_id === job.id))
-  );
-  const findEntry = (jobId: number, day: string, slot: number) =>
-    data?.entries.find((entry) => entry.job_id === jobId && entry.work_date === day && entry.slot_number === slot);
-  const isUnavailable = (job: RosterJob, day: string) =>
-    !activeJobStatuses.has(job.status) || day < today || Boolean(job.start_date && day < job.start_date) || Boolean(job.delivery_date && day > job.delivery_date);
-  const assign = (ipId: number, jobId: number, day: string, slotNumber: number, entryId?: number) => {
-    if (!data || create.isPending || replace.isPending) return;
-    const ipName = data.ips.find((ipUser) => ipUser.id === ipId)?.name || "This installer";
-    const targetJob = data.jobs.find((job) => job.id === jobId);
-    const jobName = targetJob?.name || "the job";
-    if (targetJob && !ipsFor(targetJob).some((ipUser) => ipUser.id === ipId)) {
-      toast.error(`${ipName} is not mapped to ${personName(targetJob.supervisor_name) || "this job's supervisor"}. Map them in Who works where first.`);
-      return;
+  const go = (date: string) => {
+    if (date) {
+      setStart(date);
+      setSelected(date);
+      setUndo(undefined);
     }
-    const where = `${jobName}, ${formatDay(day)}, slot ${slotNumber}`;
-    const currentEntry = entryId ? data.entries.find((entry) => entry.id === entryId) : undefined;
-    if (currentEntry?.ip_user_id === ipId) return;
-    // The API checks for a clash with another job in this day and slot (it can see jobs
-    // outside this view too) and the dialog offers to move the installer here.
-    const run = (move: boolean) => {
-      const onError = (error: Error) => {
-        const clash = rosterConflictOf(error);
-        if (clash && !move) setPendingMove({ ...clash, target: jobName, retry: () => run(true) });
-        else toast.error(clash?.message || getApiErrorMessage(error, "Could not assign the installer. Check your connection and try again."));
-      };
-      const moved = (text: string) => toast.success(move ? `${text}. They were taken off their other job for this slot.` : text);
-      if (entryId) {
-        replace.mutate({ entryId, ipUserId: ipId, move }, { onError, onSuccess: () => moved(`${ipName} now covers ${where}${currentEntry ? ` instead of ${currentEntry.ip.name}` : ""}`) });
-      } else {
-        create.mutate({ job_id: jobId, ip_user_id: ipId, work_date: day, slot_number: slotNumber as 1 | 2, move_from_conflict: move }, { onError, onSuccess: () => moved(`${ipName} assigned to ${where}`) });
-      }
-    };
-    run(false);
   };
-  const removeEntry = (entry: RosterEntry) =>
-    remove.mutate(entry.id, { onSuccess: () => toast.success(`${entry.ip.name} removed from ${data?.jobs.find((job) => job.id === entry.job_id)?.name || "the job"}, ${formatDay(entry.work_date)}, slot ${entry.slot_number}`) });
-  const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    setDragged(null);
-    if (!over || !data || createVisit.isPending) return;
-    const item = active.data.current as DragItem | undefined;
-    const jobId = over.data.current?.jobId as number | undefined;
-    const day = over.data.current?.day as string | undefined;
-    const slotNumber = over.data.current?.slotNumber as 1 | 2 | undefined;
-    const entryId = over.data.current?.entryId as number | undefined;
-    if (!item || !jobId || !day || !slotNumber) return;
-    if (item.kind === "supervisor") {
-      // ponytail: backend also enforces this; checked here only for a clearer message.
-      if (jobSupervisor(jobId) !== item.id) {
-        toast.error(`${item.name} is not the supervisor of this job`);
-        return;
-      }
-      createVisit.mutate({ supervisor_id: item.id, job_id: jobId, work_date: day, slot_number: slotNumber }, { onSuccess: () => toast.success(`${item.name} scheduled to visit on ${formatDay(day)}, slot ${slotNumber}`) });
-      return;
+  const close = () => {
+    if (!save.isPending) {
+      setProblem("");
+      setReview(undefined);
+      setEdit(undefined);
     }
-    assign(item.id, jobId, day, slotNumber, entryId);
   };
-
-  // A job has a gap on a workable day when no installer or supervisor covers any slot.
-  const hasGap = (job: RosterJob, day: string) =>
-    !isUnavailable(job, day) && !(data?.slots || []).some((slot) => findEntry(job.id, day, slot.slot_number) || findVisit(job.id, day, slot.slot_number));
-  const gapJobs = rosterJobs.filter((job) => hasGap(job, selectedDay));
-  const isRostered = (job: RosterJob, day: string) =>
-    (data?.slots || []).some((slot) => findEntry(job.id, day, slot.slot_number) || findVisit(job.id, day, slot.slot_number));
-  const weekJobs = rosteredOnly ? rosterJobs.filter((job) => days.some((day) => isRostered(job, day))) : rosterJobs;
-  const phoneJobs = gapsOnly
-    ? gapJobs
-    : rosteredOnly
-      ? rosterJobs.filter((job) => isRostered(job, selectedDay))
-      : [...gapJobs, ...rosterJobs.filter((job) => !hasGap(job, selectedDay))];
-  const nothingRostered = rosteredOnly && !gapsOnly && !isLoading && !isError && rosterJobs.length > 0 && !(isMobile ? phoneJobs : weekJobs).length;
-  const slotHours = user?.is_superadmin && data?.slots.length ? (
-        <details className="rounded-xl border bg-card p-4">
-          <summary className="cursor-pointer text-sm font-medium"><Clock3 className="mr-2 inline size-4" />Change slot hours (all jobs)</summary>
-          <div className="mt-4 flex flex-col gap-6 sm:flex-row sm:flex-wrap">{data.slots.map((slot) => <SlotEditor key={slot.slot_number} slot={slot} />)}</div>
-        </details>
-  ) : null;
-
-  const renderSlot = (job: RosterJob, day: string, slot: RosterSlot, phone: boolean) => (
-    <RosterSlot
-      key={slot.slot_number}
-      job={job}
-      day={day}
-      slot={slot}
-      entry={findEntry(job.id, day, slot.slot_number)}
-      visit={findVisit(job.id, day, slot.slot_number)}
-      disabled={isUnavailable(job, day)}
-      removing={remove.isPending || removeVisit.isPending}
-      ips={ipsFor(job)}
-      emptyHint={hintFor(job)}
-      phone={phone}
-      onAssign={assign}
-      onRemove={removeEntry}
-      onRemoveVisit={(id) => removeVisit.mutate(id, { onSuccess: () => toast.success("Supervisor visit removed") })}
-    />
-  );
-  const showFilter = user?.is_superadmin || user?.is_dev || user?.is_city_ops;
-  return (
-    <div className="space-y-4">
-      <PageHeader
-        title="Weekly roster"
-        description={isMobile ? undefined : "Choose which installer works each job, day by day. Installers come from the supervisor's mapping."}
-        actions={isMobile ? undefined : (
-          <>
-            <Button variant="outline" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Preparing…" : "Download spreadsheet"}</Button>
-            <Button variant="outline" onClick={() => setConfirmClear(true)} disabled={!canClear || clear.isPending}><Eraser className="size-4" />{clear.isPending ? "Clearing…" : "Clear roster"}</Button>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
-              <Button variant="outline" onClick={() => setWeekStart(todayIst())}>Today</Button>
-              {/* Jump straight to any day, past or future; the week starts on the chosen day. */}
-              <Input type="date" aria-label="Go to date" value={weekStart} onChange={(event) => event.target.value && setWeekStart(event.target.value)} className="w-40" />
-              <Button variant="outline" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
-            </div>
-          </>
-        )}
-      />
-
-      <SheetSyncCard refreshKeys={["roster", "supervisor-roster"]} />
-
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        {isMobile ? null : <span className="text-muted-foreground">{formatDay(weekStart)} – {formatDay(weekEnd)}</span>}
-        {showFilter ? (
-          <Select value={activeSupervisorId || "all"} onValueChange={(value) => { setSupervisorId(value === "all" ? "" : value); setSearchParams((params) => { params.delete("job"); params.set("admin_id", value); return params; }); }}>
-            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Supervisor"><SelectValue placeholder="Choose a supervisor" /></SelectTrigger>
-            <SelectContent><SelectItem value="all">All supervisors</SelectItem>{data?.admins.map((admin) => <SelectItem key={admin.id} value={String(admin.id)}>{personName(admin.name || admin.email)}</SelectItem>)}</SelectContent>
-          </Select>
-        ) : null}
-        <Button variant={rosteredOnly ? "default" : "outline"} size="sm" aria-pressed={rosteredOnly} onClick={() => { setRosteredOnly(!rosteredOnly); setGapsOnly(false); }}>
-          {rosteredOnly ? "Only rostered" : "All jobs"}
-        </Button>
-        {jobFilter && <><span className="font-mono tabular-nums">Job #{jobFilter}</span><Button variant="outline" size="sm" onClick={() => setSearchParams((params) => { params.delete("job"); return params; })}>Show all jobs</Button></>}
+  const q = search.trim().toLowerCase();
+  const find = (...values: (string | null | undefined)[]) => values.some((v) => v?.toLowerCase().includes(q));
+  if (isLoading) return <p role="status">Loading the schedule…</p>;
+  if (!data?.visits || isError)
+    return (
+      <div role="alert" className="space-y-3">
+        <p>Could not load the schedule.</p>
+        <Button onClick={() => refetch()}>Try again</Button>
       </div>
-      {isError && <div role="alert" className="flex items-center gap-3 rounded-lg border p-4"><p>The roster could not be loaded. Check your connection, then try again.</p><Button variant="outline" onClick={() => refetch()}>Try again</Button></div>}
-
-      {isMobile ? null : slotHours}
-
-      <DndContext
-        collisionDetection={closestCenter}
-        onDragStart={({ active }) => setDragged((active.data.current as DragItem) || null)}
-        onDragCancel={() => setDragged(null)}
-        onDragEnd={handleDragEnd}
+    );
+  const jobs = data.jobs.filter((j) => !jobFilter || j.id === jobFilter);
+  const visits = data.visits
+    .filter((v) => !jobFilter || v.job_id === jobFilter)
+    .sort((a, b) => a.slot_start.localeCompare(b.slot_start));
+  const forSite = (job: RosterJob, day: string) =>
+    visits.filter((v) => v.job_id === job.id && v.work_date === day);
+  const rows = jobs.filter((j) => visibleDays.some((day) => eligible(j, day, today) || forSite(j, day).length));
+  const pending = rows.filter((j) => {
+    const planned = visits.filter((v) => v.job_id === j.id && visibleDays.includes(v.work_date));
+    return !planned.length || planned.some((v) => !crew(v).length);
+  });
+  const shown = rows
+    .filter(
+      (j) =>
+        (filter === "all" || (filter === "pending") === pending.includes(j)) &&
+        (!q ||
+          find(j.name, j.customer_city, j.supervisor_name, jobTypeLabel(j.type)) ||
+          visits.some((v) => v.job_id === j.id && crew(v).some((p) => find(p.name, p.phone_number)))),
+    )
+    .sort((a, b) => Number(pending.includes(b)) - Number(pending.includes(a)));
+  const personRows = (id: number, d: string) =>
+    visits.filter((v) => v.work_date === d && v.installers.some((p) => p.id === id));
+  const people = [
+    ...new Map([...data.ips, ...visits.flatMap((v) => v.installers)].map((p) => [p.id, p])).values(),
+  ];
+  const free = people.filter((p) => !visibleDays.some((d) => personRows(p.id, d).length));
+  const available = people.filter(
+    (p) =>
+      (!q ||
+        find(p.name, p.phone_number) ||
+        visits.some((v) => v.installers.some((i) => i.id === p.id) && find(nameFor(data, v.job_id)))) &&
+      (filter === "all" || (filter === "pending") === free.includes(p)),
+  );
+  const removable = visits.filter((v) => !v.locked && v.work_date >= today && visibleDays.includes(v.work_date));
+  const site = (j: RosterJob) => (
+    <div className="space-y-1">
+      <Link to={"/dashboard/jobs/" + j.id} className="font-semibold text-primary hover:underline">
+        {j.name}
+      </Link>
+      <p className="text-xs text-muted-foreground">
+        {j.customer_city} {jobTypeLabel(j.type)}
+      </p>
+      <p className="text-xs text-muted-foreground">{j.supervisor_name || "No primary supervisor"}</p>
+    </div>
+  );
+  const visitCard = (v: Visit, installerId?: number) => {
+    const j = jobs.find((item) => item.id === v.job_id)!;
+    const locked = v.locked || v.work_date < today;
+    return (
+      <button
+        type="button"
+        key={v.key}
+        onClick={() => setEdit({ job: j, day: v.work_date, visit: v })}
+        disabled={locked}
+        className={
+          "block w-full space-y-1 rounded-lg border-l-4 p-2 text-left text-xs enabled:hover:ring-1 enabled:hover:ring-primary " +
+          (crew(v).length ? "border-primary/50 bg-muted/70" : "border-warning bg-warning/10")
+        }
       >
-        {isMobile ? null : <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-2">
-          <span className="flex items-center gap-1 text-sm font-medium"><Users className="size-4" />Installers</span>
-          {!isMobile && data?.ips.map((ipUser) => <DraggablePerson key={`ip-${ipUser.id}`} item={{ kind: "ip", id: ipUser.id, name: ipUser.name, sub: ipUser.phone_number }} />)}
-          {!isMobile && poolSupervisors.map((supervisor) => <DraggablePerson key={`supervisor-${supervisor.id}`} item={{ kind: "supervisor", id: supervisor.id, name: personName(supervisor.name), sub: "Supervisor" }} />)}
-          {!isLoading && !isError && !data?.ips.length ? (
-            <span className="text-sm text-muted-foreground">{installerHint} <Link to="/dashboard/mappings" className="font-medium text-primary underline-offset-4 hover:underline">Open Who works where</Link></span>
-          ) : null}
-          {data?.ips.length ? <span className="text-xs text-muted-foreground md:ml-auto">Click + on a day to choose, or drag a name onto it.</span> : null}
-        </div>}
-        {visitsError ? <div role="alert" className="flex items-center gap-3 text-sm text-muted-foreground"><p>Supervisor visits could not be loaded. Installers are still shown.</p><Button variant="outline" size="sm" onClick={() => refetchVisits()}>Try again</Button></div> : null}
-
-        {isMobile ? (
-          <section aria-label="Roster for one day" className="space-y-3">
-            {/* The day is what a phone user changes most, so it stays in reach while scrolling. */}
-            <div className="sticky top-14 z-[5] -mx-4 space-y-2 border-b bg-background px-4 pb-3 pt-2">
-              <div className="flex items-center gap-2">
-                <Button variant="ghost" size="icon" aria-label="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))}><ChevronLeft /></Button>
-                <Input type="date" aria-label="Go to date" value={selectedDay} onChange={(event) => { if (event.target.value) { setWeekStart(event.target.value); setPhoneDay(event.target.value); } }} className="flex-1" />
-                {days.includes(today) ? null : <Button variant="outline" size="sm" onClick={() => { setWeekStart(today); setPhoneDay(today); }}>Today</Button>}
-                <Button variant="ghost" size="icon" aria-label="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))}><ChevronRight /></Button>
-              </div>
-              <div className="grid grid-cols-7 gap-1">
-                {days.map((day) => {
-                  const gap = !isLoading && rosterJobs.some((job) => hasGap(job, day));
-                  return (
-                    <Button
-                      key={day}
-                      variant={day === selectedDay ? "default" : "ghost"}
-                      aria-pressed={day === selectedDay}
-                      aria-label={`${formatDay(day)}${gap ? ", some jobs need an installer" : ""}`}
-                      className="h-auto flex-col gap-0.5 px-0 py-1.5"
-                      onClick={() => setPhoneDay(day)}
-                    >
-                      <span className={`text-xs ${day === today && day !== selectedDay ? "text-primary" : ""}`}>{fromIso(day).toLocaleDateString("en-IN", { weekday: "short" })}</span>
-                      <span className="text-base font-semibold tabular-nums">{fromIso(day).getDate()}</span>
-                      <span aria-hidden="true" className={`size-1.5 rounded-full ${gap ? (day === selectedDay ? "bg-primary-foreground" : "bg-warning") : "bg-transparent"}`} />
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h2 className="text-lg font-semibold">{formatDay(selectedDay)}{selectedDay === today ? " (today)" : ""}</h2>
-                {!isLoading && !isError && rosterJobs.length ? (
-                  <p className={`text-sm ${gapJobs.length ? "text-warning" : "text-muted-foreground"}`}>
-                    {gapJobs.length ? `${gapJobs.length} of ${rosterJobs.length} jobs need an installer` : "Every job has someone"}
-                  </p>
-                ) : null}
-              </div>
-              {gapJobs.length || gapsOnly ? (
-                <Button variant={gapsOnly ? "default" : "outline"} size="sm" aria-pressed={gapsOnly} onClick={() => { setGapsOnly(!gapsOnly); setRosteredOnly(false); }}>
-                  {gapsOnly ? "Show all jobs" : "Only jobs needing someone"}
-                </Button>
-              ) : null}
-            </div>
-            {!isLoading && !isError && !data?.ips.length ? (
-              <p className="text-sm text-muted-foreground">{installerHint} <Link to="/dashboard/mappings" className="font-medium text-primary underline-offset-4 hover:underline">Open Who works where</Link></p>
-            ) : null}
-
-            {phoneJobs.map((job) => {
-              const status = jobStatusMeta(job.status);
-              return (
-                <Card key={job.id} className="gap-2 px-4 py-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 min-w-0 break-words font-medium text-primary underline-offset-4 hover:underline">{job.name}</Link>
-                    <StatusBadge status={status.tone} className="shrink-0 text-xs">{status.label}</StatusBadge>
-                  </div>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {[job.customer_city, job.type, job.supervisor_name ? personName(job.supervisor_name) : "No supervisor yet"].filter(Boolean).join(" · ")}
-                  </p>
-                  <div className="divide-y">
-                    {(data?.slots || []).map((slot) => <div key={slot.slot_number} className="py-1.5">{renderSlot(job, selectedDay, slot, true)}</div>)}
-                  </div>
-                </Card>
-              );
-            })}
-            {nothingRostered ? <div className="space-y-3 p-6 text-center text-sm text-muted-foreground"><p>Nobody is rostered on {formatDay(selectedDay)}.</p><Button variant="outline" size="sm" onClick={() => setRosteredOnly(false)}>Show all jobs to add someone</Button></div> : null}
-            {gapsOnly && !gapJobs.length && rosterJobs.length ? <p className="p-6 text-center text-sm text-muted-foreground">Every job has someone on this day.</p> : null}
-            {!isLoading && !isError && !rosterJobs.length ? <p className="p-6 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</p> : null}
-            {isLoading ? <p className="p-6 text-center text-sm text-muted-foreground">Loading the roster…</p> : null}
-
-            <div className="space-y-3 pt-4">
-              {slotHours}
-              <Button variant="outline" className="w-full" onClick={() => exportRoster.mutate()} disabled={!data || isError || exportRoster.isPending}><Download className="size-4" />{exportRoster.isPending ? "Preparing…" : "Download spreadsheet"}</Button>
-              <Button variant="outline" className="w-full" onClick={() => setConfirmClear(true)} disabled={!canClear || clear.isPending}><Eraser className="size-4" />{clear.isPending ? "Clearing…" : "Clear this week's roster"}</Button>
-            </div>
-          </section>
+        <span className="flex flex-wrap items-center gap-1 font-semibold tabular-nums">
+          {locked && <Lock className="size-3" />}
+          {hours(v)}
+        </span>
+        {byPerson && <span className="block font-medium">{j.name}</span>}
+        {v.installers
+          .filter((p) => !installerId || p.id === installerId)
+          .map((p) => {
+            const status = data.entries.find((e) => e.id === p.entry_id)?.status;
+            return (
+              <span key={p.id} className="flex flex-wrap items-center justify-between gap-1">
+                {!byPerson && <span className="text-sm">{p.name}</span>}
+                {status && (
+                  <StatusBadge status={ROSTER_STATUS_TONE[status]}>{ROSTER_STATUS_LABEL[status]}</StatusBadge>
+                )}
+              </span>
+            );
+          })}
+        {v.supervisors.map((p) => (
+          <span key={p.id} className="block text-sm">
+            {p.name} · <span>Supervisor</span>
+          </span>
+        ))}
+        {v.vendors.map((p) => (
+          <span key={p.phone_number} className="block text-sm">
+            {p.name} · <span>Vendor</span>
+          </span>
+        ))}
+        {!crew(v).length && <span className="block text-warning">Add people</span>}
+      </button>
+    );
+  };
+  const cell = (j: RosterJob, d: string) => {
+    const items = forSite(j, d);
+    const add = eligible(j, d, today);
+    return (
+      <div
+        className="space-y-2"
+        onDragOver={(e) => {
+          if (add) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const id = Number(e.dataTransfer.getData("application/x-installer"));
+          if (add && data.ips.some((p) => p.id === id && p.admin_ids?.includes(j.admin_assigned ?? -1)))
+            setEdit({ job: j, day: d, installer: id });
+          else toast.error("Choose an installer linked to this supervisor.");
+        }}
+      >
+        {items.map((v) => visitCard(v))}
+        {add ? (
+          <button
+            type="button"
+            className="flex min-h-11 w-full items-center justify-center gap-1 rounded-lg border border-dashed text-sm font-medium text-primary hover:bg-muted"
+            onClick={() => setEdit({ job: j, day: d })}
+          >
+            <Plus className="size-4" />
+            Add visit
+          </button>
         ) : (
-        <Card className="min-w-0 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[60rem] table-fixed border-collapse text-sm">
-              <caption className="sr-only">Jobs by day. Each day shows the installer for each slot; choose + to add one.</caption>
-              <thead>
-                <tr className="border-b bg-muted/40">
-                  <th className="sticky left-0 z-10 w-52 bg-muted px-3 py-2 text-left font-medium text-muted-foreground">Job</th>
-                  {days.map((day) => <th key={day} className={`border-l px-2 py-2 text-left text-xs font-medium ${day === today ? "text-primary" : "text-muted-foreground"}`}>{formatDay(day)}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {weekJobs.map((job) => {
-                  const status = jobStatusMeta(job.status);
-                  return (
-                    <tr key={job.id} className="border-b align-top last:border-0">
-                      <td className="sticky left-0 z-10 bg-card px-3 py-2">
-                        <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-1 font-medium text-primary underline-offset-4 hover:underline">{job.name}</Link>
-                        <p className="truncate text-xs text-muted-foreground">{[job.customer_city, job.type].filter(Boolean).join(" · ") || "No details yet"}</p>
-                        <p className="truncate text-xs text-muted-foreground">{job.supervisor_name ? personName(job.supervisor_name) : "No supervisor yet"}</p>
-                        <StatusBadge status={status.tone} className="mt-1 text-xs">{status.label}</StatusBadge>
-                      </td>
-                      {days.map((day) => (
-                        <td key={day} className={`border-l p-1 ${day === today ? "bg-primary/[0.025]" : ""}`}>
-                          <div className="space-y-1">
-                            {(data?.slots || []).map((slot) => renderSlot(job, day, slot, false))}
-                          </div>
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {nothingRostered ? <div className="space-y-3 p-10 text-center text-sm text-muted-foreground"><p>Nobody is rostered in this week.</p><Button variant="outline" size="sm" onClick={() => setRosteredOnly(false)}>Show all jobs to add someone</Button></div> : null}
-            {!isLoading && !isError && !rosterJobs.length ? <div className="p-10 text-center text-sm text-muted-foreground">{jobFilter ? "This job has no schedule in the selected week. Change the week or show all jobs." : "No active jobs for this supervisor this week. Try another week or supervisor."}</div> : null}
-            {isLoading ? <div className="p-10 text-center text-sm text-muted-foreground">Loading the roster…</div> : null}
-          </div>
-        </Card>
+          !items.length && <span className="text-sm text-muted-foreground">—</span>
         )}
-        <DragOverlay dropAnimation={null}>
-          {dragged ? (
-            <div className="flex items-center gap-1 rounded-full border border-primary/50 bg-background px-2 py-1 text-xs font-medium shadow-xl">
-              <GripVertical className="size-3 text-primary" />{dragged.name}
+      </div>
+    );
+  };
+  const scheduleRows = byPerson
+    ? available.map((p) => ({
+        id: p.id,
+        title: (
+          <>
+            <p className="font-semibold">{p.name}</p>
+            <p className="text-xs text-muted-foreground">{p.phone_number}</p>
+          </>
+        ),
+        cells: (d: string) =>
+          personRows(p.id, d).length ? (
+            personRows(p.id, d).map((v) => visitCard(v, p.id))
+          ) : (
+            <span className="text-sm text-muted-foreground">No visits</span>
+          ),
+      }))
+    : shown.map((j) => ({ id: j.id, title: site(j), cells: (d: string) => cell(j, d) }));
+  const tabs = byPerson
+    ? [
+        ["All installers", people.length],
+        ["No visits", free.length],
+        ["Scheduled", people.length - free.length],
+      ]
+    : [
+        ["All sites", rows.length],
+        ["Needs planning", pending.length],
+        ["Scheduled", rows.length - pending.length],
+      ];
+  return (
+    <div className="min-w-0 space-y-2 sm:space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-3xl">Work schedule</h1>
+          <p className="text-sm text-muted-foreground">
+            {formatDay(start)} – {formatDay(days[6])} · IST
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {undo && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setReview({ title: "Undo last change", changes: undo })}
+            >
+              <Undo2 />
+              Undo
+            </Button>
+          )}
+          <Button variant="outline" size="sm" aria-expanded={extras} onClick={() => setExtras(!extras)}>
+            More options
+          </Button>
+        </div>
+      </header>
+      {extras && (
+        <section className="space-y-3 rounded-xl border bg-card p-4">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={download.isPending} onClick={() => download.mutate()}>
+              Download spreadsheet
+            </Button>
+            {single && (
+              <Button
+                variant="outline"
+                disabled={copy.isPending || selected < today}
+                onClick={() => copy.mutate(1)}
+              >
+                Copy yesterday
+              </Button>
+            )}
+            <Button variant="outline" disabled={copy.isPending || start < today} onClick={() => copy.mutate(7)}>
+              Copy previous week
+            </Button>
+            {!jobFilter && !q && filter === "all" && !byPerson && (
+              <Button
+                variant="outline"
+                className="text-destructive"
+                disabled={!removable.length}
+                onClick={() =>
+                  setReview({
+                    title: "Clear scheduled visits",
+                    changes: { remove: removable.map((v) => v.key), add: [] },
+                  })
+                }
+              >
+                {single ? "Clear this day" : "Clear this week"} ({removable.length})
+              </Button>
+            )}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Copy and export use the selected supervisor and site, regardless of search. Custom visits are managed
+            here, outside Google Sheets.
+          </p>
+          <SheetSyncCard refreshKeys={["roster", "jobs"]} />
+        </section>
+      )}
+      <div className="sticky top-14 z-[5] space-y-2 border-b bg-background pb-3 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="icon" aria-label="Previous week" onClick={() => go(addDays(start, -7))}>
+            <ChevronLeft />
+          </Button>
+          <Input
+            className="h-11 w-36 flex-1 sm:max-w-44"
+            aria-label="Go to date"
+            type="date"
+            value={single ? selected : start}
+            onChange={(e) => go(e.target.value)}
+          />
+          <Button variant="outline" size="sm" onClick={() => go(today)}>
+            Today
+          </Button>
+          <Button variant="outline" size="icon" aria-label="Next week" onClick={() => go(addDays(start, 7))}>
+            <ChevronRight />
+          </Button>
+          {!mobile && (
+            <div className="ml-auto flex gap-1">
+              {["Day", "Week"].map((label, i) => (
+                <Button
+                  key={label}
+                  variant={daily === (i === 0) ? "default" : "outline"}
+                  aria-pressed={daily === (i === 0)}
+                  onClick={() => setDaily(!i)}
+                >
+                  {label}
+                </Button>
+              ))}
             </div>
-          ) : null}
-        </DragOverlay>
-      </DndContext>
-
-      <AlertDialog open={confirmClear} onOpenChange={setConfirmClear}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Clear the roster from {formatDay(clearFrom)} to {formatDay(weekEnd)}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Every installer and supervisor visit on these days is removed for {clearScope}. The days stay empty until you assign someone. Slots where an installer already checked in are kept, and jobs keep their usual installer for other weeks.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep the roster</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => clear.mutate()}>Clear roster</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog open={Boolean(pendingMove)} onOpenChange={(open) => { if (!open) setPendingMove(null); }}>
-        <AlertDialogContent>
-          {pendingMove ? (
+          )}
+        </div>
+        {single && (
+          <div className="grid grid-cols-7 gap-1">
+            {days.map((d) => (
+              <button
+                key={d}
+                type="button"
+                aria-pressed={d === selected}
+                onClick={() => setSelected(d)}
+                className="rounded-md py-1 text-xs aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+              >
+                {fromIso(d).toLocaleDateString(locale(), { weekday: "short" })}
+                <strong className="block text-base">{fromIso(d).getDate()}</strong>
+                <span
+                  className={
+                    "mx-auto block size-1.5 rounded-full " +
+                    (visits.some((v) => v.work_date === d) ? "bg-current" : "")
+                  }
+                />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="View schedule"
+          className={selectStyle}
+          value={byPerson ? "person" : "site"}
+          onChange={(e) => {
+            setByPerson(e.target.value === "person");
+            setFilter("all");
+          }}
+        >
+          <option value="site">By site</option>
+          <option value="person">By installer</option>
+        </select>
+        {manager && (
+          <select
+            className={selectStyle + " flex-1 sm:max-w-56"}
+            aria-label="Supervisor"
+            value={supervisor}
+            onChange={(e) => {
+              const next = new URLSearchParams(params);
+              next.delete("job");
+              if (e.target.value) next.set("admin_id", e.target.value);
+              else next.delete("admin_id");
+              setParams(next);
+              setUndo(undefined);
+              setFilter("all");
+              setSearch("");
+            }}
+          >
+            <option value="">All supervisors</option>
+            {data.admins.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <div className="relative w-full sm:w-auto sm:flex-1">
+          <Search className="absolute left-3 top-3 size-5 text-muted-foreground" />
+          <Input
+            type="search"
+            className="h-11 pl-10"
+            aria-label="Search schedule"
+            placeholder="Site, person or phone"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        {jobFilter && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              next.delete("job");
+              setParams(next);
+            }}
+          >
+            Show all jobs
+          </Button>
+        )}
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {tabs.map(([label, count], i) => {
+          const value = ["all", "pending", "scheduled"][i];
+          return (
+            <button
+              key={value}
+              type="button"
+              className="flex flex-col items-start justify-between rounded-xl border bg-card px-3 py-2 text-left text-xs aria-pressed:border-primary aria-pressed:bg-primary/5 sm:flex-row sm:items-center sm:p-4 sm:text-base"
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+            >
+              <span>{label}</span>
+              <strong className={"text-xl tabular-nums " + (i === 1 ? "text-warning" : "")}>{count}</strong>
+            </button>
+          );
+        })}
+      </div>
+      {!single && !byPerson && !!data.ips.length && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium">Drag an installer to a day</summary>
+          <div className="mt-2 flex max-h-32 flex-wrap gap-2 overflow-auto">
+            {data.ips.map((p) => (
+              <span
+                key={p.id}
+                draggable
+                onDragStart={(e) => e.dataTransfer.setData("application/x-installer", String(p.id))}
+                className="flex cursor-grab items-center gap-1 rounded-md border bg-card p-2"
+              >
+                <GripVertical className="size-4" />
+                {p.name}
+              </span>
+            ))}
+          </div>
+        </details>
+      )}
+      {!scheduleRows.length ? (
+        <p role="status" className="rounded-xl border p-8 text-center text-muted-foreground">
+          No matches. Try another date or filter.
+        </p>
+      ) : single ? (
+        <section className="space-y-3">
+          <h2 className="font-semibold">
+            {formatDay(selected)} {selected === today && <span>· Today</span>}
+          </h2>
+          {scheduleRows.map((row) => (
+            <article key={row.id} className="space-y-3 rounded-xl border bg-card p-4">
+              <div>{row.title}</div>
+              {row.cells(selected)}
+            </article>
+          ))}
+        </section>
+      ) : (
+        <div className="max-h-[65dvh] overflow-auto rounded-xl border">
+          <table className="w-full min-w-[64rem] table-fixed border-separate border-spacing-0 text-sm">
+            <caption className="sr-only">Weekly work schedule</caption>
+            <thead className="sticky top-0 z-[3] bg-muted">
+              <tr>
+                <th className="sticky left-0 w-44 bg-muted p-3 text-left">{byPerson ? "Installer" : "Site"}</th>
+                {days.map((d) => (
+                  <th
+                    key={d}
+                    className={"border-l p-2 " + (d === today ? "bg-primary text-primary-foreground" : "")}
+                  >
+                    {formatDay(d)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {scheduleRows.map((row) => (
+                <tr key={row.id}>
+                  <th
+                    scope="row"
+                    className="sticky left-0 z-[2] border-t bg-card p-3 text-left align-top font-normal"
+                  >
+                    {row.title}
+                  </th>
+                  {days.map((d) => (
+                    <td
+                      key={d}
+                      className={
+                        "space-y-2 border-l border-t p-2 align-top " + (d === today ? "bg-primary/5" : "bg-card")
+                      }
+                    >
+                      {row.cells(d)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Dialog
+        open={!!edit}
+        onOpenChange={(open) => {
+          if (!open && !review) close();
+        }}
+      >
+        <DialogContent
+          className="flex max-h-[92dvh] flex-col overflow-hidden sm:max-w-xl"
+          onPointerDownOutside={(e) => e.preventDefault()}
+        >
+          {edit && <Editor data={data} edit={edit} review={setReview} close={close} />}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={!!review}
+        onOpenChange={(open) => {
+          if (!open && !save.isPending) {
+            setReview(undefined);
+            setProblem("");
+          }
+        }}
+      >
+        <DialogContent showCloseButton={!save.isPending} className="flex max-h-[90dvh] flex-col overflow-hidden">
+          {review && (
             <>
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  {pendingMove.conflict.can_move ? `${pendingMove.conflict.ip_name} is already on ${pendingMove.conflict.job_name}` : `${pendingMove.conflict.ip_name} can't be moved`}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  {pendingMove.conflict.can_move
-                    ? `They're booked there on ${formatDay(pendingMove.conflict.work_date)}, slot ${pendingMove.conflict.slot_number}. Move them to ${pendingMove.target}? ${pendingMove.conflict.job_name} will have nobody in that slot until you assign someone.`
-                    : pendingMove.message}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                {pendingMove.conflict.can_move ? (
-                  <>
-                    <AlertDialogCancel>Keep on {pendingMove.conflict.job_name}</AlertDialogCancel>
-                    <AlertDialogAction onClick={() => { pendingMove.retry(); setPendingMove(null); }}>Move to {pendingMove.target}</AlertDialogAction>
-                  </>
-                ) : <AlertDialogCancel>OK</AlertDialogCancel>}
-              </AlertDialogFooter>
+              <DialogHeader>
+                <DialogTitle>{review.title}</DialogTitle>
+                <DialogDescription>
+                  Only the visits listed below will change. Other bookings stay in place.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="min-h-0 space-y-3 overflow-auto text-sm">
+                {review.changes.remove.length > 0 && (
+                  <section>
+                    <h3 className="font-semibold text-destructive">Remove ({review.changes.remove.length})</h3>
+                    {review.changes.remove.map((k) => {
+                      const v = data.visits.find((item) => item.key === k);
+                      return (
+                        <div key={k} className="border-b py-2">
+                          {v ? (
+                            <>
+                              <p className="font-medium">
+                                {nameFor(data, v.job_id)} · {formatDay(v.work_date)}
+                              </p>
+                              <p>
+                                {hours(v)} ·{" "}
+                                {crew(v)
+                                  .map((p) => p.name)
+                                  .join(", ")}
+                              </p>
+                            </>
+                          ) : (
+                            <p>Visit outside this view</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+                {review.changes.add.length > 0 && (
+                  <section>
+                    <h3 className="font-semibold">Schedule ({review.changes.add.length})</h3>
+                    {review.changes.add.map((v, i) => {
+                      const names = [
+                        ...v.ip_ids.map((id) => data.ips.find((p) => p.id === id)?.name || "#" + id),
+                        ...v.supervisor_ids.map(
+                          (id) =>
+                            data.supervisors.find((p) => p.id === id)?.name ||
+                            data.visits.flatMap((row) => row.supervisors).find((p) => p.id === id)?.name ||
+                            "#" + id,
+                        ),
+                        ...v.vendors.map((p) => p.name),
+                      ];
+                      return (
+                        <div key={i} className="border-b py-2">
+                          <p className="font-medium">
+                            {nameFor(data, v.job_id)} · {formatDay(v.work_date)}
+                          </p>
+                          {review.title === "Copy visits" && review.changes.add.length > 1 && (
+                            <Button
+                              className="float-right"
+                              variant="ghost"
+                              aria-label="Skip this visit"
+                              onClick={() => {
+                                setProblem("");
+                                setReview({
+                                  ...review,
+                                  changes: { remove: [], add: review.changes.add.filter((item) => item !== v) },
+                                });
+                              }}
+                            >
+                              <X />
+                            </Button>
+                          )}
+                          <p>
+                            {hours(v)} · {names.join(", ") || "Unassigned"}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </section>
+                )}
+              </div>
+              {preview.isFetching && <p role="status">Checking availability…</p>}
+              {(problem || preview.error) && (
+                <p role="alert" className="text-sm text-destructive">
+                  {problem || getApiErrorMessage(preview.error, "Check the times and people, then try again.")}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 [&_button]:h-11">
+                <Button
+                  variant="outline"
+                  disabled={save.isPending}
+                  onClick={() => {
+                    setReview(undefined);
+                    setProblem("");
+                  }}
+                >
+                  Back
+                </Button>
+                <Button
+                  variant={review.changes.add.length ? "default" : "destructive"}
+                  disabled={save.isPending || preview.isFetching || !preview.isSuccess}
+                  onClick={() => save.mutate(review.changes)}
+                >
+                  {save.isPending ? "Saving..." : review.changes.add.length ? "Save schedule" : "Confirm removal"}
+                </Button>
+              </div>
             </>
-          ) : null}
-        </AlertDialogContent>
-      </AlertDialog>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

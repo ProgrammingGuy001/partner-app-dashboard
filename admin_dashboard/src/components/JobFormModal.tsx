@@ -11,7 +11,6 @@ import {
   adminAPI,
   authAPI,
   jobAPI,
-  rosterAPI,
 } from "@/api/services";
 import {
   useCreateJob,
@@ -50,7 +49,6 @@ import {
   Search,
   Loader2,
   CheckCircle2,
-  AlertTriangle,
   Check,
 } from "lucide-react";
 import type { ResolvedAddress } from "@/components/LocationPicker";
@@ -148,14 +146,7 @@ const jobSchema = z
       }
     }
     // Ahead of the date guard below, which returns early.
-    const slotless = SLOTLESS_TYPES.has((values.type || "").trim().toLowerCase());
-    if (!slotless && !values.slot_start && !values.slot_end) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Enter the visit time (from and to) for this kind of job",
-        path: ["slot_start"],
-      });
-    } else if (Boolean(values.slot_start) !== Boolean(values.slot_end)) {
+    if (Boolean(values.slot_start) !== Boolean(values.slot_end)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Enter both a start and an end time",
@@ -253,12 +244,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     queryFn: () => adminAPI.getAdminUsers(),
     staleTime: 1000 * 60 * 5,
   });
-  const rosterDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
-  const { data: roster } = useQuery({
-    queryKey: ["roster", "slot-settings"],
-    queryFn: () => rosterAPI.get({ date_from: rosterDate, date_to: rosterDate }),
-    staleTime: 1000 * 60 * 5,
-  });
   // Superadmins never run a site, so they aren't offerable as the assignee.
   const supervisors = useMemo(
     () => (admins ?? []).filter((a) => !a.is_superadmin && !a.is_city_ops && !a.is_dev),
@@ -317,8 +302,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     : [];
   const jobType = watch("type");
   const startDate = watch("start_date");
-  const slotStart = watch("slot_start");
-  const slotEnd = watch("slot_end");
   const latitude = watch("latitude");
   const longitude = watch("longitude");
   const geofenceRadius = watch("geofence_radius");
@@ -329,22 +312,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     () => jobRates.find((r) => r.id.toString() === jobRateId),
     [jobRates, jobRateId],
   );
-  const isOutsideGlobalSlot = Boolean(
-    normalizedJobType !== "installation" &&
-      slotStart &&
-      slotEnd &&
-      slotEnd > slotStart &&
-      roster?.slots?.length &&
-      !roster.slots.some(
-        (slot) =>
-          slotStart >= slot.start_time.slice(0, 5) &&
-          slotEnd <= slot.end_time.slice(0, 5),
-      ),
-  );
-  const globalSlotSummary = roster?.slots
-    ?.map((slot) => `${slot.start_time.slice(0, 5)}-${slot.end_time.slice(0, 5)}`)
-    .join(", ");
-
   // A picked card is the source of truth for type and rate; mirror it into the
   // inputs so what's submitted matches what the server will stamp on.
   useEffect(() => {
@@ -599,7 +566,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
 
   const onSubmit = async (data: JobFormValues) => {
     setSubmitError("");
-    if (!data.assignee) {
+    if (isSuperadmin && !data.assignee) {
       setStepIndex(2);
       setSubmitError(`Choose ${isSuperadmin ? "a supervisor" : "an installer"} before saving`);
       return;
@@ -628,7 +595,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
           ? (data.ip_assignee?.startsWith("ip:")
               ? parseInt(data.ip_assignee.slice(3), 10)
               : null)
-          : (data.assignee.startsWith("ip:")
+          : (data.assignee?.startsWith("ip:")
               ? parseInt(data.assignee.slice(3), 10)
               : undefined),
         external_ip: isSuperadmin && data.ip_assignee === "external"
@@ -637,7 +604,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               phone_number: data.external_ip_phone!.trim(),
             }
           : undefined,
-        admin_assigned: isSuperadmin && data.assignee.startsWith("admin:")
+        admin_assigned: isSuperadmin && data.assignee?.startsWith("admin:")
           ? parseInt(data.assignee.slice(6), 10)
           : undefined,
         start_date: data.start_date,
@@ -658,19 +625,14 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       if (data.drawing_document_link)
         payload.drawing_document_link = data.drawing_document_link;
 
-      if (job?.id) {
-        await updateJobMutation.mutateAsync({ id: job.id, data: payload });
-      } else {
-        await createJobMutation.mutateAsync(payload as Omit<Job, "id">);
-      }
-      // The server rebuilds the installer's roster from installer + start date + visit time.
-      if (payload.assigned_ip_id) {
-        toast.success("Job saved. The roster was updated.", {
-          action: { label: "See in roster", onClick: () => navigate("/dashboard/roster") },
+      const saved = job?.id
+        ? await updateJobMutation.mutateAsync({ id: job.id, data: payload })
+        : await createJobMutation.mutateAsync(payload as Omit<Job, "id">);
+      if (saved?.id && saved.status !== "pending_approval") {
+        toast.success("Job saved.", {
+          action: { label: "Plan visits", onClick: () => navigate(`/dashboard/roster?job=${saved.id}&date_from=${data.start_date}`) },
         });
-      } else {
-        toast.success("Job saved.");
-      }
+      } else toast.success("Job saved.");
       onSuccess();
     } catch (err: unknown) {
       setSubmitError(
@@ -849,12 +811,12 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>
               {normalizedJobType && !SLOTLESS_TYPES.has(normalizedJobType) && (
                 <div className="space-y-2 md:col-span-2">
-                  <Label className={REQUIRED_LABEL} htmlFor="slot_start">
-                    Visit time
+                  <Label htmlFor="slot_start">
+                    Suggested visit time (optional)
                   </Label>
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <Input
-                      id="slot_start" aria-required="true"
+                      id="slot_start"
                       type="time"
                       aria-label="Visit starts"
                       aria-invalid={!!errors.slot_start}
@@ -862,7 +824,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     />
                     <span className="text-sm text-muted-foreground">to</span>
                     <Input
-                      id="slot_end" aria-required="true"
+                      id="slot_end"
                       type="time"
                       aria-label="Visit ends"
                       aria-invalid={!!errors.slot_end}
@@ -870,26 +832,12 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     />
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Planned visit time. Check-in can happen any time on the day.
+                    Set the actual visit times and team in the work schedule.
                   </p>
                   {(errors.slot_start || errors.slot_end) && (
                     <p className="text-xs text-destructive">
                       {errors.slot_start?.message || errors.slot_end?.message}
                     </p>
-                  )}
-                  {isOutsideGlobalSlot && (
-                    <div
-                      role="status"
-                      className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning"
-                    >
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                      <p>
-                        This service time is outside the global roster shifts
-                        {globalSlotSummary ? ` (${globalSlotSummary})` : ""}. Attendance
-                        will use this job time; the roster will place it in the nearest
-                        global slot.
-                      </p>
-                    </div>
                   )}
                 </div>
               )}
@@ -1286,10 +1234,11 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>}
             <section className="space-y-4">
               <h3 className="text-base font-semibold">Who will do it?</h3>
+              <p className="text-sm text-muted-foreground">Add multiple installers, supervisors and vendors per visit in the work schedule.</p>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="assignee" className={REQUIRED_LABEL}>
-                  {isSuperadmin ? "Supervisor" : "Installer"}
+                <Label htmlFor="assignee" className={isSuperadmin ? REQUIRED_LABEL : undefined}>
+                  {isSuperadmin ? "Primary supervisor" : "Default installer (optional)"}
                 </Label>
                 <Select
                   value={assignee}
@@ -1298,7 +1247,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     if (isSuperadmin) setValue("ip_assignee", "");
                   }}
                 >
-                  <SelectTrigger id="assignee" aria-required="true">
+                  <SelectTrigger id="assignee" aria-required={isSuperadmin}>
                     <SelectValue placeholder={`Choose ${isSuperadmin ? "a supervisor" : "an installer"}`} />
                   </SelectTrigger>
                   <SelectContent>

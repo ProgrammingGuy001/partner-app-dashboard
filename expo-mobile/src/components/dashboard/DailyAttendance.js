@@ -100,7 +100,7 @@ const collapseRosterVisits = (entries) => {
   const byJob = new Map();
   entries.forEach((entry) => {
     const current = byJob.get(entry.job_id);
-    if (!current || entry.slot_number < current.slot_number) byJob.set(entry.job_id, entry);
+    if (!current || (entry.slot_start ?? entry.slot_number) < (current.slot_start ?? current.slot_number)) byJob.set(entry.job_id, entry);
   });
   return [...byJob.values()].map((entry) => {
     const slots = entries.filter((item) => item.job_id === entry.job_id);
@@ -120,7 +120,7 @@ const pickVisit = (visits, entryId = '', jobId = '') =>
     ? visits.find((visit) => (entryId ? visit.entry_ids.includes(String(entryId)) : String(visit.job_id) === String(jobId)))
     : [...visits].sort((a, b) => {
       const rank = (status) => (PRIORITY.includes(status) ? PRIORITY.indexOf(status) : PRIORITY.length);
-      return rank(a.status) - rank(b.status) || a.slot_number - b.slot_number;
+      return rank(a.status) - rank(b.status) || String(a.slot_start ?? a.slot_number).localeCompare(String(b.slot_start ?? b.slot_number));
     })[0];
 const visitAttendanceType = (visit) => (['checked_in', 'report_due'].includes(visit?.status) ? 'check_out' : 'check_in');
 // The server starts or resumes the job on check in, so the roster status alone decides.
@@ -530,7 +530,7 @@ const DailyAttendance = ({ openWith = null }) => {
           <Button key={entry.id} variant="outline" onPress={() => choose(String(entry.id))} className="h-auto min-h-12 w-full flex-col items-start gap-1 py-3">
             <Text className="font-semibold text-foreground">{entry.job.name}</Text>
             <View className="flex-row flex-wrap items-center gap-2">
-              <Text className="text-sm font-normal text-muted-foreground">{entry.span_slots > 1 ? 'Full day' : `Time ${entry.slot_number}`} {entry.slot_start}–{entry.span_end}</Text>
+              <Text className="text-sm font-normal text-muted-foreground">{entry.span_slots > 1 ? 'First to last visit' : 'Visit'} {entry.slot_start}–{entry.span_end}</Text>
               <StatusBadge label={ROSTER_STATUS_LABEL[entry.status] || entry.status} />
             </View>
           </Button>

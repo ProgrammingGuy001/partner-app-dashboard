@@ -22,6 +22,8 @@ from app.model.user import User
 from app.utils.attendance_policy import now_ist, check_in_window, job_paused_for_check_in
 from app.utils.ip_assignment import is_admin_allowed_for_ip
 from app.utils.roster_day import roster_entry_window
+from app.services.roster_visits import VisitChanges, apply_changes, schedule, lock_roster, check_availability
+from app.model.roster import RosterVisit
 
 admin_router = APIRouter(prefix="/admin/roster", tags=["Admin Roster"])
 ip_router = APIRouter(prefix="/dashboard/roster", tags=["Dashboard Roster"])
@@ -104,6 +106,7 @@ def _job_payload(job: Job) -> dict:
         if job.slot_end
         else None,
         "admin_assigned": job.admin_assigned,
+        "paused_on": job.paused_on,
         "assigned_ip_id": job.assigned_ip_id,
         "assigned_ip_name": (
             " ".join(
@@ -146,6 +149,15 @@ def _validated_roster_ip(db: Session, job: Job, ip_user_id: int) -> ip:
             detail="The IP is not mapped to this job's supervisor",
         )
     return ip_user
+
+
+def _legacy_availability(db, day, start, end, group, person, exclude=None):
+    visits = schedule(db, day, day)
+    candidate = dict(key="", work_date=day, slot_start=start.strftime("%H:%M"),
+                     slot_end=end.strftime("%H:%M"), installers=[], supervisors=[], vendors=[])
+    candidate[group].append(dict(id=person.id, phone_number=person.phone_number))
+    check_availability([candidate, *(v for v in visits.values()
+                         if not any(p["entry_id"] == exclude for p in v["installers"]))])
 
 
 def _resolve_ip_conflict(
@@ -260,7 +272,7 @@ def _serialize_entries(db: Session, entries: list[JobRosterEntry]) -> list[dict]
             entry
         )
     for span in spans.values():
-        span.sort(key=lambda item: item.slot_number)
+        span.sort(key=lambda item: (item.slot_start, item.id))
     return [
         {
             "id": entry.id,
@@ -268,6 +280,7 @@ def _serialize_entries(db: Session, entries: list[JobRosterEntry]) -> list[dict]
             "ip_user_id": entry.ip_user_id,
             "work_date": entry.work_date,
             "slot_number": entry.slot_number,
+            "visit_id": entry.visit_id,
             "slot_start": entry.slot_start.isoformat(timespec="minutes"),
             "slot_end": entry.slot_end.isoformat(timespec="minutes"),
             "is_job_default": entry.is_job_default,
@@ -340,6 +353,8 @@ def get_admin_roster(
     jobs_query = jobs_query.filter(
         or_(
             Job.status != "completed",
+            Job.id.in_(select(RosterVisit.job_id).where(RosterVisit.work_date.between(start, end))),
+            Job.id.in_(select(SupervisorRosterEntry.job_id).where(SupervisorRosterEntry.work_date.between(start, end))),
             Job.id.in_(
                 select(JobRosterEntry.job_id).where(
                     JobRosterEntry.work_date.between(start, end)
@@ -370,12 +385,13 @@ def get_admin_roster(
             JobRosterEntry.job_id.in_([job.id for job in jobs] or [-1]),
             JobRosterEntry.work_date.between(start, end),
         )
-        .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_number)
+        .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
     )
     # A job already booked in this window stays on the grid even when its dates no longer
     # overlap it, otherwise the booking is invisible but still holds the IP's slot.
-    scheduled_job_ids = {entry.job_id for entry in entries}
+    visits = schedule(db, start, end, [job.id for job in jobs])
+    scheduled_job_ids = {v["job_id"] for v in visits.values()}
     roster_jobs = [
         job
         for job in jobs
@@ -405,12 +421,27 @@ def get_admin_roster(
             )
         ],
         "jobs": [_job_payload(job) for job in roster_jobs],
+        "visits": list(visits.values()),
+        "supervisors": [{"id": u.id, "name": u.name or u.email, "phone_number": u.phone_number} for u in supervisors],
         "ips": [
             {**_ip_payload(ip_user), "admin_ids": sorted(set(admin_ids))}
             for ip_user, admin_ids in mapped_ips.values()
         ],
         "entries": _serialize_entries(db, entries),
     }
+
+
+@admin_router.post("/visits")
+def save_visits(payload: VisitChanges, preview: bool = False,
+                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    try:
+        return apply_changes(db, current_user, payload, _job_query(db, current_user), now_ist().date(), preview)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "A booking changed or has attendance. Refresh and try again.") from exc
+    except HTTPException:
+        db.rollback()
+        raise
 
 
 @admin_router.get("/export")
@@ -429,7 +460,8 @@ def export_admin_roster(
         for entry in data["entries"]
         if job_id is None or entry["job_id"] == job_id
     ]
-    scheduled = {entry["job_id"] for entry in entries}
+    visits = [v for v in data["visits"] if job_id is None or v["job_id"] == job_id]
+    scheduled = {v["job_id"] for v in visits}
     jobs = [
         job
         for job in data["jobs"]
@@ -443,10 +475,11 @@ def export_admin_roster(
         data["date_from"] + timedelta(days=offset)
         for offset in range((data["date_to"] - data["date_from"]).days + 1)
     ]
-    by_slot = {
-        (entry["job_id"], entry["work_date"], entry["slot_number"]): entry
-        for entry in entries
-    }
+    by_day = {}
+    for visit in sorted(visits, key=lambda v: v["slot_start"]):
+        group = by_day.setdefault((visit["job_id"], visit["work_date"]), [])
+        names = [p["name"] for kind in ("installers", "supervisors", "vendors") for p in visit[kind]]
+        group.append(f"{visit['slot_start']}–{visit['slot_end']} · {', '.join(names) or 'Unassigned'}")
     book = Workbook()
     sheet = book.active
     sheet.title = "Roster"
@@ -461,11 +494,7 @@ def export_admin_roster(
             "Delivery date",
             "Default partner",
         ]
-        + [
-            f"{day:%d %b %Y} · Slot {slot['slot_number']}\n{slot['start_time']}–{slot['end_time']}"
-            for day in days
-            for slot in data["slots"]
-        ]
+        + [f"{day:%d %b %Y}" for day in days]
     )
     for job in jobs:
         row = [
@@ -482,20 +511,7 @@ def export_admin_roster(
             )
         ]
         for day in days:
-            for slot in data["slots"]:
-                entry = by_slot.get((job["id"], day, slot["slot_number"]))
-                if entry:
-                    row.append(
-                        f"{entry['ip']['name']}\n{entry['slot_start']}–{entry['slot_end']} · {entry['status'].replace('_', ' ')}"
-                    )
-                else:
-                    unavailable = (
-                        job["status"] not in {"created", "paused", "in_progress"}
-                        or day < now_ist().date()
-                        or (job["start_date"] and day < job["start_date"])
-                        or (job["delivery_date"] and day > job["delivery_date"])
-                    )
-                    row.append("Unavailable" if unavailable else "Unassigned")
+            row.append("\n".join(by_day.get((job["id"], day), [])) or "—")
         sheet.append(row)
     details = book.create_sheet("Assignments")
     details.append(
@@ -531,6 +547,13 @@ def export_admin_roster(
                 "Job default" if entry["is_job_default"] else "Dated assignment",
             ]
         )
+    names = {j["id"]: j["name"] for j in jobs}
+    for visit in visits:
+        for kind, label in (("supervisors", "Supervisor"), ("vendors", "External vendor")):
+            for person in visit[kind]:
+                details.append([None, visit["work_date"], None, visit["slot_start"], visit["slot_end"],
+                                visit["job_id"], names[visit["job_id"]], person.get("id"), person["name"],
+                                person["phone_number"], "scheduled", label])
     partners = book.create_sheet("Partner pool")
     partners.append(["Partner ID", "Name", "Phone", "City"])
     for partner in data["ips"]:
@@ -570,6 +593,7 @@ def create_roster_entry(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    lock_roster(db)
     job = _job_query(db, current_user).filter(Job.id == payload.job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found in your admin scope")
@@ -603,6 +627,7 @@ def create_roster_entry(
     )
 
     slot_start, slot_end = roster_entry_window(job, slot)
+    _legacy_availability(db, payload.work_date, slot_start, slot_end, "installers", ip_user)
     entry = JobRosterEntry(
         **payload.model_dump(exclude={"move_from_conflict"}),
         slot_start=slot_start,
@@ -644,6 +669,7 @@ def replace_roster_entry_ip(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    lock_roster(db)
     """Swap one stored day/slot without changing the job's default IP."""
     entry = (
         db.query(JobRosterEntry)
@@ -660,6 +686,8 @@ def replace_roster_entry_ip(
         raise HTTPException(
             status_code=404, detail="Roster entry not found in your admin scope"
         )
+    if entry.visit_id:
+        raise HTTPException(409, "Edit this custom visit in the work schedule.")
     if entry.ip_user_id == payload.ip_user_id:
         return _serialize_entries(db, [entry])[0]
     if entry.job.status not in {"created", "in_progress", "paused"}:
@@ -687,6 +715,7 @@ def replace_roster_entry_ip(
         exclude_entry_id=entry.id, move=payload.move_from_conflict,
     )
 
+    _legacy_availability(db, entry.work_date, entry.slot_start, entry.slot_end, "installers", ip_user, entry.id)
     entry.ip_user_id = payload.ip_user_id
     entry.is_job_default = False
     entry.notified_at = None
@@ -719,6 +748,7 @@ def delete_roster_entry(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    lock_roster(db)
     entry = (
         db.query(JobRosterEntry)
         .options(joinedload(JobRosterEntry.job))
@@ -731,6 +761,8 @@ def delete_roster_entry(
         raise HTTPException(
             status_code=404, detail="Roster entry not found in your admin scope"
         )
+    if entry.visit_id:
+        raise HTTPException(409, "Remove this visit from the work schedule.")
     if entry.work_date < now_ist().date():
         raise HTTPException(
             status_code=409, detail="Past roster entries cannot be removed"
@@ -755,11 +787,8 @@ def clear_roster(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Empty every installer slot and supervisor visit in the range, from today onward.
-
-    Jobs keep their default installer; the cleared slots are remembered so the
-    nightly refill leaves them empty. Slots with attendance are kept.
-    """
+    """Clear legacy slots without changing the default installer."""
+    lock_roster(db)
     start, end = _date_range(payload.date_from, payload.date_to)
     start = max(start, now_ist().date())
     if end < start:
@@ -784,6 +813,8 @@ def clear_roster(
         )
         .all()
     )
+    if db.query(RosterVisit.id).filter(RosterVisit.job_id.in_(job_ids), RosterVisit.work_date.between(start, end)).first():
+        raise HTTPException(409, "Use the work schedule to review and clear custom visits.")
     attended = {
         row.roster_entry_id
         for row in db.query(DailyAttendance.roster_entry_id)
@@ -815,6 +846,7 @@ def update_roster_slot(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    lock_roster(db)
     if not current_user.is_superadmin:
         raise HTTPException(
             status_code=403, detail="Only a superadmin can change global roster hours"
@@ -833,6 +865,11 @@ def update_roster_slot(
         raise HTTPException(
             status_code=409, detail="The two roster slots cannot overlap"
         )
+    if db.query(SupervisorRosterEntry.id).filter(
+        SupervisorRosterEntry.slot_number == slot_number,
+        SupervisorRosterEntry.work_date >= now_ist().date(),
+    ).first() and (slot.start_time, slot.end_time) != (payload.start_time, payload.end_time):
+        raise HTTPException(409, "Move upcoming supervisor visits before changing these hours.")
     slot.start_time = payload.start_time
     slot.end_time = payload.end_time
     slot.updated_by_admin_id = current_user.id
@@ -860,7 +897,7 @@ def get_my_roster(
             JobRosterEntry.ip_user_id == current_user.id,
             JobRosterEntry.work_date.between(start, end),
         )
-        .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_number)
+        .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
     )
     return {
@@ -905,6 +942,7 @@ def get_supervisor_roster(date_from: date | None = None, date_to: date | None = 
 
 @admin_router.post("/supervisors", status_code=201)
 def create_supervisor_visit(payload: SupervisorVisitCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    lock_roster(db)
     require_supervisor(db, current_user, payload.supervisor_id)
     supervisor = db.get(User, payload.supervisor_id)
     if not supervisor or is_manager(supervisor) or not supervisor.is_active or not supervisor.is_approved:
@@ -918,6 +956,8 @@ def create_supervisor_visit(payload: SupervisorVisitCreate, current_user: User =
         raise HTTPException(status_code=422, detail="Select a future or current date within the job dates")
     if not db.get(RosterSlotSetting, payload.slot_number):
         raise HTTPException(status_code=409, detail="Roster slot settings are incomplete")
+    slot = db.get(RosterSlotSetting, payload.slot_number)
+    _legacy_availability(db, payload.work_date, slot.start_time, slot.end_time, "supervisors", supervisor)
     entry = SupervisorRosterEntry(**payload.model_dump(), created_by_admin_id=current_user.id)
     db.add(entry)
     try:
@@ -930,10 +970,13 @@ def create_supervisor_visit(payload: SupervisorVisitCreate, current_user: User =
 
 @admin_router.delete("/supervisors/{entry_id}", status_code=204)
 def delete_supervisor_visit(entry_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    lock_roster(db)
     entry = db.get(SupervisorRosterEntry, entry_id)
     if not entry:
         raise HTTPException(status_code=404, detail="Supervisor visit not found")
     require_supervisor(db, current_user, entry.supervisor_id)
+    if entry.visit_id:
+        raise HTTPException(409, "Edit this custom visit in the work schedule.")
     if entry.work_date < now_ist().date():
         raise HTTPException(status_code=409, detail="Past visits cannot be removed")
     db.delete(entry)
