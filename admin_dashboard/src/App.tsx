@@ -66,7 +66,8 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
 
   const status = axios.isAxiosError(error) ? error.response?.status : undefined;
   if (status === 401 || status === 403) {
-    return <Navigate to="/login" replace />;
+    // A user we had already loaded lost the session; a first visit goes to plain sign-in.
+    return <Navigate to={user ? '/login?session=ended' : '/login'} replace />;
   }
 
   if (error || !user) {

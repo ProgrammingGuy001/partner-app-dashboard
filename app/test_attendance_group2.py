@@ -36,7 +36,7 @@ TODAY = date(2026, 8, 19)
 NOW = datetime(2026, 8, 19, 9)
 
 
-def _seed(status="created", job_type="measurement", roster=True, verified=True):
+def _seed(status="in_progress", job_type="measurement", roster=True, verified=True):
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     db = Session(engine)
@@ -165,16 +165,22 @@ def test_report_can_be_added_to_an_auto_check_out_and_it_stays_auto():
 
 # ---- F11 ------------------------------------------------------------------------------------
 
-def test_check_in_on_a_paused_job_is_refused_and_a_created_job_stays_created():
+def test_check_in_on_a_paused_or_unstarted_job_is_refused():
     db, _boss, _sup, worker, job, entry = _seed("paused")
     with pytest.raises(HTTPException) as err:
         _submit(db, worker, entry, "check_in")
     assert err.value.status_code == 409
     assert err.value.detail == "This job is paused. Ask your supervisor to resume it before you check in."
     assert db.query(DailyAttendance).count() == 0
+    # D2: a job nobody has started today is blocked too, whether it is new or old.
     job.status = "created"
     db.commit()
-    assert _submit(db, worker, entry, "check_in")["job_status"] == "created"
+    with pytest.raises(HTTPException) as err:
+        _submit(db, worker, entry, "check_in")
+    assert err.value.status_code == 409 and "not started this job today" in err.value.detail
+    job.status, job.started_on = "in_progress", TODAY
+    db.commit()
+    assert _submit(db, worker, entry, "check_in")["job_status"] == "in_progress"
 
 
 # ---- F17 ------------------------------------------------------------------------------------
@@ -220,6 +226,8 @@ def test_mark_for_refuses_a_paused_job():
 def test_a_second_supervisor_mark_the_same_day_is_refused():
     db, boss, sup, _worker, job, _entry = _seed()
     today = attendance_business_date()  # marked_at is stamped by the DB clock, so use the real day
+    job.started_on = today
+    db.commit()
     _mark(db, boss, today=today, job_id=job.id, admin_id=sup.id)
     with pytest.raises(HTTPException) as err:
         _mark(db, boss, today=today, job_id=job.id, admin_id=sup.id)
@@ -269,9 +277,9 @@ def test_stale_job_blocks_check_ins_even_before_midnight_task_runs():
         assert _entry_status(entry, [], [entry]) == "blocked"
     with pytest.raises(HTTPException) as err:
         _submit(db, worker, entry, "check_in")
-    assert err.value.status_code == 409 and "paused" in err.value.detail
-    assert "paused" in _refused(db, boss, job_id=job.id, ip_user_id=worker.id)
-    assert "paused" in _refused(db, boss, job_id=job.id, admin_id=sup.id)
+    assert err.value.status_code == 409 and "not started this job today" in err.value.detail
+    assert "not been started today" in _refused(db, boss, job_id=job.id, ip_user_id=worker.id)
+    assert "not been started today" in _refused(db, boss, job_id=job.id, admin_id=sup.id)
     job.started_on = TODAY
     db.commit()
     assert _submit(db, worker, entry, "check_in")["job_status"] == "in_progress"

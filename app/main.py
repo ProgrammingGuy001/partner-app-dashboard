@@ -55,6 +55,7 @@ builtins.print = _env_aware_print
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup/shutdown events"""
+    settings.check_environment_matches_database()
     # Schema comes from Alembic only. create_all is gone: it could add missing
     # tables but never reconcile a column, which is how prod ended up without
     # jobs_checklist_item_status while the code assumed it existed.
@@ -112,6 +113,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-CSRF-Token"],
+    # Lets the dashboard read whether a generated document was attached to the job.
+    expose_headers=["X-Document-Attached"],
     max_age=600,
 )
 

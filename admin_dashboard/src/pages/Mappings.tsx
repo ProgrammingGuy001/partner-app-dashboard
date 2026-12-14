@@ -3,13 +3,23 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ChevronDown, Users } from "lucide-react";
 import { toast } from "sonner";
 
-import { adminAPI, authAPI, checklistAPI, devAPI, jobRateAPI } from "@/api/services";
+import { adminAPI, authAPI, checklistAPI, devAPI, jobAPI, jobRateAPI } from "@/api/services";
 import CityOpsMapping from "@/components/CityOpsMapping";
 import { PageHeader } from "@/components/PageHeader";
 import { Link } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -29,9 +39,9 @@ import { getApiErrorMessage } from "@/lib/apiError";
 import { normalizeJobType } from "@/lib/jobDocuments";
 
 const DEFAULT_JOB_TYPES = [
-  ["site_validation", "Site Validation"],
-  ["measurement", "Site Measurement"],
-  ["site_readiness", "Site Readiness"],
+  ["site_validation", "Site validation"],
+  ["measurement", "Site measurement"],
+  ["site_readiness", "Site readiness"],
   ["grn", "Materials received"],
   ["installation", "Installation"],
 ] as const;
@@ -41,6 +51,10 @@ export default function Mappings() {
   const [supervisorId, setSupervisorId] = useState("");
   const [ipDraft, setIpDraft] = useState<{ supervisorId: string; ipIds: number[] } | null>(null);
   const [checklistDrafts, setChecklistDrafts] = useState<Record<string, number[]>>({});
+  // Unsaved installer ticks are not lost silently when another supervisor is picked.
+  const [switchTo, setSwitchTo] = useState<string | null>(null);
+  // Asked before a checklist choice is saved: how many jobs it will change.
+  const [confirmSave, setConfirmSave] = useState<{ key: string; label: string; ids: number[]; count: number | null; failed: boolean } | null>(null);
 
   const { data: user } = useQuery({
     queryKey: ["auth", "user"],
@@ -128,7 +142,7 @@ export default function Mappings() {
       });
       await queryClient.invalidateQueries({ queryKey: ["job-type-checklist-mappings"] });
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      toast.success(`Saved. ${mapping.updated_jobs} existing job${mapping.updated_jobs === 1 ? "" : "s"} now use these checklists, and new jobs of this type will too.`);
+      toast.success(`Saved. ${mapping.updated_jobs} job${mapping.updated_jobs === 1 ? "" : "s"} that had not started now use these checklists, and new jobs of this type will too.`);
     },
     onError: (error) => toast.error(getApiErrorMessage(error, "Could not save. Check your connection and try again.")),
   });
@@ -143,6 +157,18 @@ export default function Mappings() {
         ? current.filter((id) => id !== checklistId)
         : [...current, checklistId],
     }));
+  };
+  // Only jobs waiting for approval or not started change; the count comes from the jobs themselves.
+  const askSave = (key: string, label: string, ids: number[]) => {
+    setConfirmSave({ key, label, ids, count: null, failed: false });
+    void Promise.all([
+      jobAPI.getAll({ type: key, status: "created", limit: 1000 }),
+      jobAPI.getPendingApprovalJobs(),
+    ]).then(([created, pending]) => {
+      const list = (r: unknown) => (Array.isArray(r) ? r : []);
+      const count = list(created).length + pending.filter((job) => normalizeJobType(job.type) === key).length;
+      setConfirmSave((current) => (current?.key === key ? { ...current, count } : current));
+    }).catch(() => setConfirmSave((current) => (current?.key === key ? { ...current, failed: true } : current)));
   };
   const missingCount = jobTypes.filter(({ key }) => !savedChecklistIds[key]?.length).length;
 
@@ -164,31 +190,35 @@ export default function Mappings() {
 
       {user?.is_dev && <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-lg"><Users className="size-5" />City Ops and supervisors</CardTitle>
-          <CardDescription>Press "Choose supervisors" next to a City Ops person, tick the supervisors they look after, then save.</CardDescription>
+          <CardTitle className="flex items-center gap-2 text-lg"><Users className="size-5" />City ops and supervisors</CardTitle>
+          <CardDescription>Press "Choose supervisors" next to a City ops person, tick the supervisors they look after, then save.</CardDescription>
         </CardHeader>
         <CardContent>
-          {accountsLoading ? <p role="status" className="text-sm text-muted-foreground">Loading City Ops accounts…</p>
+          {accountsLoading ? <p role="status" className="text-sm text-muted-foreground">Loading City ops accounts…</p>
             : accountsError ? <div role="alert" className="flex items-center gap-3 text-sm">Could not load the accounts. Check your connection and try again.<Button variant="outline" onClick={() => refetchAccounts()}>Try again</Button></div>
             : accounts.some(account => account.is_city_ops) ? <div className="divide-y">
               {accounts.filter(account => account.is_city_ops).map(account => <div key={account.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div className="min-w-0"><p className="font-medium">{account.name || account.email}</p><p className="text-sm text-muted-foreground">{account.email}</p></div>
                 <CityOpsMapping user={account} users={accounts} />
               </div>)}
-            </div> : <p className="text-sm text-muted-foreground">No City Ops accounts yet. <Link className="font-medium text-primary underline underline-offset-4" to="/dashboard/dev">Give someone the City Ops role in Dev</Link>, then come back here.</p>}
+            </div> : <p className="text-sm text-muted-foreground">No City ops accounts yet. <Link className="font-medium text-primary underline underline-offset-4" to="/dashboard/dev">Give someone the City ops role in Dev</Link>, then come back here.</p>}
         </CardContent>
       </Card>}
 
       <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg"><Users className="size-5" />{isManager ? "Installers for each supervisor" : "Your installers"}</CardTitle>
-            <CardDescription>{isManager ? "Pick a supervisor, tick the installers they can give jobs to, then press Save." : "These verified installers can be given your jobs and appear in your roster."}</CardDescription>
+            <CardDescription>{isManager ? "Pick a supervisor, tick the installers they can give jobs to, then press Save." : "These verified installers can be given your jobs and appear in your work plan."}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
             <div className="space-y-2">
               <Label>{isManager ? "Supervisor" : "Supervisor"}</Label>
               {isManager ? (
-                <Select value={activeSupervisorId} onValueChange={(value) => { setSupervisorId(value); setIpDraft(null); }}>
+                <Select value={activeSupervisorId} onValueChange={(value) => {
+                  if (value === activeSupervisorId) return;
+                  if (ipDraft) setSwitchTo(value);
+                  else setSupervisorId(value);
+                }}>
                   <SelectTrigger><SelectValue placeholder="Choose a supervisor" /></SelectTrigger>
                   <SelectContent>
                     {supervisors.map((admin) => (
@@ -236,7 +266,7 @@ export default function Mappings() {
         <CardHeader className="gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <CardTitle className="text-lg">Checklists for each job type</CardTitle>
-            <CardDescription className="mt-1">{user?.is_superadmin ? "Choose the checklists once for each type of job. Jobs that already exist are updated too." : "These are the checklists each type of job uses. Only a superadmin can change them."}</CardDescription>
+            <CardDescription className="mt-1">{user?.is_superadmin ? "Choose the checklists once for each type of job. Only jobs that are waiting for approval or not started change. Jobs that are already working keep their checklists." : "These are the checklists each type of job uses. Only a superadmin can change them."}</CardDescription>
           </div>
           <Badge variant={missingCount ? "destructive" : "secondary"} className="w-fit">
             {missingCount ? `${missingCount} job type${missingCount === 1 ? "" : "s"} still need checklists` : "All job types have checklists"}
@@ -294,7 +324,7 @@ export default function Mappings() {
                         ) : (
                           <Button
                             size="sm"
-                            onClick={() => saveChecklistMapping.mutate({ jobType: key, checklistIds: selected })}
+                            onClick={() => askSave(key, label, selected)}
                             disabled={!selected.length || saveChecklistMapping.isPending}
                           >
                             {saveChecklistMapping.isPending && saveChecklistMapping.variables?.jobType === key ? "Saving…" : "Save"}
@@ -309,6 +339,40 @@ export default function Mappings() {
           </div>
         </CardContent>
       </Card>
+
+      <AlertDialog open={switchTo !== null} onOpenChange={(open) => { if (!open) setSwitchTo(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave without saving?</AlertDialogTitle>
+            <AlertDialogDescription>You ticked installers for {supervisorLabel} and did not press Save. Switching supervisor throws those changes away.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Stay here</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (switchTo) setSupervisorId(switchTo); setIpDraft(null); setSwitchTo(null); }}>Switch and discard</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmSave !== null} onOpenChange={(open) => { if (!open) setConfirmSave(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Save checklists for {confirmSave?.label}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmSave?.failed
+                ? "We could not count the jobs that will change. Only jobs waiting for approval or not started change."
+                : confirmSave?.count == null
+                  ? "Counting the jobs that will change…"
+                  : confirmSave.count === 0
+                    ? "No existing job changes. New jobs of this type will use these checklists."
+                    : `${confirmSave.count} job${confirmSave.count === 1 ? "" : "s"} that ${confirmSave.count === 1 ? "is" : "are"} waiting for approval or not started will change. Jobs already working keep their checklists.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Not now</AlertDialogCancel>
+            <AlertDialogAction onClick={() => confirmSave && saveChecklistMapping.mutate({ jobType: confirmSave.key, checklistIds: confirmSave.ids })}>Save</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

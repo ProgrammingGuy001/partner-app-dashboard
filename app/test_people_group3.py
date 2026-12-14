@@ -151,5 +151,5 @@ def test_installer_logout_keeps_other_devices_signed_in(db):
     db.add(worker)
     db.commit()
     a, b = _issue(db, str(worker.id), "installer"), _issue(db, str(worker.id), "installer")
-    ip_logout(_request(a, settings.IP_REFRESH_COOKIE_NAME), Response(), worker, db)
+    ip_logout(_request(a, settings.IP_REFRESH_COOKIE_NAME), Response(), db)
     assert consume_refresh_token(db, b) and not consume_refresh_token(db, a)

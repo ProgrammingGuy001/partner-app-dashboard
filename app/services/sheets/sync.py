@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.crud.job import create_job, delete_job, update_job
 from app.model.admin_sheet import AdminSheet
 from app.model.ip import ip
-from app.model.job import Job
+from app.model.job import Job, JobRate
 from app.model.roster import JobRosterEntry, RosterSlotSetting
 from app.model.user import User
 from app.routes.roster import (
@@ -154,12 +154,25 @@ def _message(exc: Exception) -> str:
     return str(exc)
 
 
+def _rate_card_for(db: Session, job_type: str | None, city: str | None):
+    """The rate card for this type: the one for the job's city, or the only one there is."""
+    if not job_type:
+        return None
+    cards = db.query(JobRate).filter(func.lower(JobRate.job_type_name) == job_type.strip().lower()).all()
+    local = [card for card in cards if city and card.location.strip().lower() == city.strip().lower()]
+    return (local or cards)[0] if len(local or cards) == 1 else None
+
+
 def _job_handler(db: Session, user: User):
     manager = is_manager(user)
 
     def handle(row: dict, action: str):
         if action == "create":
             fields = {k: v for k, v in _job_fields(db, row).items() if v is not None}
+            # The sheet has no rate column: a new job takes the rate card of its type.
+            card = _rate_card_for(db, fields.get("type"), fields.get("city"))
+            if card is not None:
+                fields["job_rate_id"] = card.id
             return _job_row(create_job(db, JobCreate(**fields), user_id=user.id, is_superadmin=manager))
         job = _job_query(db, user).filter(Job.id == _int(row, "Job ID")).first()
         if job is None:
@@ -177,6 +190,11 @@ def _job_handler(db: Session, user: User):
                 k: v for k, v in _job_fields(db, row).items()
                 if (v is not None or k in ("assigned_ip_id", "slot_start", "slot_end")) and v != getattr(job, k)
             }
+            if "type" in fields:
+                card = _rate_card_for(db, fields["type"], fields.get("city") or job.city)
+                if card is not None:
+                    fields["job_rate_id"] = card.id
+                    del fields["type"]
             if fields.get("admin_assigned") is not None:
                 require_supervisor(db, user, fields["admin_assigned"])
             job = update_job(db, job.id, JobUpdate(**fields), admin_id=user.id, is_superadmin=manager)

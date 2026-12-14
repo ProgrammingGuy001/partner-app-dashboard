@@ -35,8 +35,8 @@ class JobBase(BaseModel):
     state: Optional[str] = None
     pincode: Optional[int] = None
     type: Optional[str] = None
-    rate: Optional[Decimal] = Field(default=None, max_digits=10, decimal_places=2)
-    size: Optional[int] = None
+    rate: Optional[Decimal] = Field(default=None, max_digits=10, decimal_places=2, ge=0)
+    size: Optional[int] = Field(default=None, ge=0)
     assigned_ip_id: Optional[int] = None
     external_ip: Optional[ExternalIPCreate] = None
     # The supervisor who owns the site. Some jobs are done by a supervisor with no IP,
@@ -50,7 +50,7 @@ class JobBase(BaseModel):
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     geofence_radius: Optional[int] = Field(default=None, ge=10, le=5000)
     incentive: Optional[Decimal] = Field(
-        default=Decimal("0.00"), max_digits=10, decimal_places=2
+        default=Decimal("0.00"), max_digits=10, decimal_places=2, ge=0
     )
     sales_order: Optional[str] = None
     drawing_document_link: Optional[str] = None
@@ -118,8 +118,8 @@ class JobUpdate(BaseModel):
     state: Optional[str] = None
     pincode: Optional[int] = None
     type: Optional[str] = None
-    rate: Optional[condecimal(max_digits=10, decimal_places=2)] = None
-    size: Optional[int] = None
+    rate: Optional[condecimal(max_digits=10, decimal_places=2, ge=0)] = None
+    size: Optional[int] = Field(default=None, ge=0)
     assigned_ip_id: Optional[int] = None
     external_ip: Optional[ExternalIPCreate] = None
     admin_assigned: Optional[int] = None
@@ -132,7 +132,7 @@ class JobUpdate(BaseModel):
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     geofence_radius: Optional[int] = Field(default=None, ge=10, le=5000)
-    incentive: Optional[condecimal(max_digits=10, decimal_places=2)] = None
+    incentive: Optional[condecimal(max_digits=10, decimal_places=2, ge=0)] = None
     sales_order: Optional[str] = None
     drawing_document_link: Optional[str] = None
     slot_start: Optional[time] = None
@@ -200,7 +200,7 @@ class CustomerOptionResponse(BaseModel):
 
 class JobRateBase(BaseModel):
     job_type_name: str
-    base_rate: condecimal(max_digits=10, decimal_places=2)
+    base_rate: condecimal(max_digits=10, decimal_places=2, ge=0)
     location: str = ""
     description: Optional[str] = None
 
@@ -245,6 +245,8 @@ class JobResponse(BaseModel):
     longitude: Optional[float] = None
     geofence_radius: Optional[int] = None
     status: str = "created"
+    # Why a manager sent a rejected job back; null for every other job.
+    rejection_reason: Optional[str] = None
     incentive: Optional[Decimal] = Field(default=Decimal("0.00"))
     handover_document_link: Optional[str] = None
     ncr_document_link: Optional[str] = None

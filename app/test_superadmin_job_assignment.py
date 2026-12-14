@@ -78,6 +78,7 @@ def _job_with_external_ip(supervisor_id: int) -> JobCreate:
         type="grn",
         delivery_date="2026-10-01",
         admin_assigned=supervisor_id,
+        rate=100,
         external_ip={"name": "Ravi Kumar", "phone_number": "+91 98765 43210"},
     )
 

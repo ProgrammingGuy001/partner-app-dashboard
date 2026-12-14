@@ -5,7 +5,7 @@ out-of-fence check-in, so this is where an out-of-fence day actually gets seen.
 """
 
 import io
-from datetime import date, datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -15,11 +15,13 @@ from sqlalchemy.orm import Session
 from app.model.admin_attendance import AdminAttendance
 from app.model.attendance import DailyAttendance
 from app.model.ip import ip
+from app.model.job_active_day import JobActiveDay
 from app.model.job import Customer, Job
 from app.model.roster import JobRosterEntry, SupervisorRosterEntry
 from app.model.sunday_work_request import SundayWorkRequest
 from app.model.user import User
-from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, to_ist_date
+from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, ist_midnight, to_ist_date
+from app.utils.spreadsheet import escape_workbook
 
 DEPLOYMENT_HEADERS = [
     "Date",
@@ -60,10 +62,6 @@ def _fence_label(within: bool | None) -> str:
     return "Inside" if within else "Outside"
 
 
-def _end_of_day(value: date) -> datetime:
-    return datetime.combine(value, dtime(23, 59, 59))
-
-
 def _write_sheet(sheet, headers: list[str], rows: list[list]) -> None:
     sheet.append(headers)
     for cell in sheet[1]:
@@ -83,20 +81,23 @@ def build_deployment_workbook(rows: list[list]) -> bytes:
     sheet = workbook.active
     sheet.title = "Deployment"
     _write_sheet(sheet, DEPLOYMENT_HEADERS, rows)
+    escape_workbook(workbook)
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
 
 
-def _status(planned: bool, checked_in: bool, elsewhere: bool, day: date, today: date) -> str:
-    if planned and checked_in:
-        return "Present"
-    if not planned:
-        return "Checked in without roster"
+def _status(planned: bool, checked_in: bool, elsewhere: bool, day: date, today: date, started: bool = True) -> str:
+    """started: a supervisor started the job that day (always true for a day with no job)."""
+    suffix = "" if started else " (job not started that day)"
+    if checked_in:
+        return ("Present" if planned else "Checked in without schedule") + suffix
     if elsewhere:
         return "At another site"
     if day > today:
         return "Scheduled"
+    if not started:
+        return "Job not started"
     return "Not checked in yet" if day == today else "Absent"
 
 
@@ -183,10 +184,10 @@ def deployment_rows(
         visits = db.query(SupervisorRosterEntry).filter(
             SupervisorRosterEntry.work_date.between(date_from, date_to)
         )
-        # Pad by a day, then keep exact IST days: the DB session timezone is not ours.
+        # Exact IST days as UTC instants: the DB session timezone is not ours.
         marks = db.query(AdminAttendance).filter(
-            AdminAttendance.marked_at >= datetime.combine(date_from - timedelta(days=1), dtime.min),
-            AdminAttendance.marked_at <= _end_of_day(date_to + timedelta(days=1)),
+            AdminAttendance.marked_at >= ist_midnight(date_from),
+            AdminAttendance.marked_at < ist_midnight(date_to + timedelta(days=1)),
         )
         admins = db.query(User)
         if supervisor_scope is not None:
@@ -216,9 +217,21 @@ def deployment_rows(
         if "in" in seen:
             checked_in_at.setdefault((role, person, day), []).append(site_of(role, seen_job_id)[0])
 
+    started_days = set()
+    job_ids_in_play = {key[3] for key in [*plan, *actual] if key[3]}
+    if job_ids_in_play:
+        started_days = {
+            (row.job_id, row.work_date)
+            for row in db.query(JobActiveDay.job_id, JobActiveDay.work_date).filter(
+                JobActiveDay.job_id.in_(job_ids_in_play),
+                JobActiveDay.work_date.between(date_from, date_to),
+            )
+        }
+
     rows = []
-    # ponytail: rostered sites only; unrostered check-ins still show in "Also checked in at".
-    for key in plan:
+    # Every planned day, then every check-in nobody planned (direct assignment, marked-for).
+    unplanned = [key for key, seen in actual.items() if key not in plan and "in" in seen]
+    for key in [*plan, *unplanned]:
         role, person, day, site_job_id = key
         if (role, person) not in people or (job_id is not None and site_job_id != job_id):
             continue
@@ -238,7 +251,14 @@ def deployment_rows(
         checked_out = ""
         if check_out is not None:
             checked_out = "Did not check out" if check_out.checkout_source == "auto" else _hhmm(check_out.recorded_at)
-        status = _status(key in plan, check_in is not None, bool(elsewhere), day, today)
+        status = _status(
+            key in plan,
+            check_in is not None,
+            bool(elsewhere),
+            day,
+            today,
+            started=role != "ip" or not site_job_id or (site_job_id, day) in started_days,
+        )
         if (role, person, day) in sunday:
             status = f"{status} ({sunday[(role, person, day)]})"
         rows.append([

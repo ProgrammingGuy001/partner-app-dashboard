@@ -135,10 +135,13 @@ def hub_callback(request: Request, db: Session = Depends(get_db)):
 @limiter.limit("5/minute")
 def login(request: Request, response: Response, login_data: LoginRequest, db: Session = Depends(get_db)):
     user = get_user_by_email(db, login_data.email)
+    if user and user.sso_sub:
+        # Google decides who may sign in. A password must not outlive their access there.
+        raise HTTPException(status_code=403, detail="Sign in with Google for this account.")
     if not user or not verify_hashed_password(login_data.password, user.hashed_password):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="That email or password is not right.")
     if not user.isApproved or not user.isActive:
-        raise HTTPException(status_code=401, detail="User not approved or inactive")
+        raise HTTPException(status_code=401, detail="This account is not active yet. Ask a manager to approve it.")
     access_token, refresh_token = _issue_session(response, db, user.email)
 
     return {
@@ -256,20 +259,20 @@ def reset_password(
     if not (current_user.is_superadmin or current_user.is_dev):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only superadmins can reset passwords",
+            detail="Only a manager can reset passwords.",
         )
 
     if len(reset_data.new_password) < 8:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 8 characters",
+            detail="The password must be at least 8 characters.",
         )
 
     target = get_user_by_email(db, reset_data.email)
     if not target:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Admin not found",
+            detail="We could not find that account.",
         )
 
     # Same rule as team._require_can_manage for global actors: only a dev may touch a dev.

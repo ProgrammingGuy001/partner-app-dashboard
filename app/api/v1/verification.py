@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status, UploadFile, File
@@ -12,9 +13,13 @@ from app.schemas.job import JobResponse
 from app.crud.job import get_jobs_for_ip
 from app.services.bank_service import BankService
 from app.services.pan_service import PANService
-from app.services.s3_service import async_upload_file_to_s3
+from botocore.exceptions import BotoCoreError, ClientError
+
+from app.services.s3_service import async_upload_file_to_s3, delete_stored_files
 from app.services.upload_service import read_validated_upload
 from app.utils.rate_limiter import limiter
+
+logger = logging.getLogger(__name__)
 
 ID_DOCUMENT_STATUS = "id_document_pending_review"
 
@@ -159,6 +164,7 @@ async def upload_id_document(
             doc_link=doc_url,
         )
     )
+    current_user.id_rejection_reason = None
     # is_id_verified remains False until an admin manually verifies.
     db.commit()
     db.refresh(current_user)
@@ -175,7 +181,24 @@ def delete_verification_data(
     db: Session = Depends(get_db),
 ):
     """Delete all KYC data for the user (right to erasure / Play Store data deletion requirement)."""
+    documents = db.query(MediaDocument).filter(
+        MediaDocument.owner_type == "ip_user",
+        MediaDocument.owner_id == current_user.id,
+    )
+    stored = [doc.doc_link for doc in documents]
+    if current_user.financial and current_user.financial.highest_qualification_document_url:
+        stored.append(current_user.financial.highest_qualification_document_url)
+    # Files first: if S3 refuses, nothing is forgotten and the user can try again.
+    try:
+        delete_stored_files(stored)
+    except (BotoCoreError, ClientError) as exc:
+        logger.exception("Could not erase stored KYC files")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="We could not delete your files. Try again in a moment.",
+        ) from exc
     if current_user.financial:
+        current_user.financial.highest_qualification_document_url = None
         current_user.financial.pan_number = None
         current_user.financial.pan_name = None
         current_user.financial.is_pan_verified = False
@@ -191,6 +214,7 @@ def delete_verification_data(
         MediaDocument.owner_id == current_user.id,
     ).delete(synchronize_session=False)
     current_user.is_id_verified = False
+    current_user.id_rejection_reason = None
     db.commit()
     return {"message": "Verification data deleted successfully"}
 

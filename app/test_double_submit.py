@@ -152,10 +152,15 @@ def test_requisite_same_key_one_requisite_one_odoo_call(db):
     assert db.query(SODetail).count() == 1
 
 
-def test_requisite_without_key_still_creates_each_time(db):
+def test_requisite_without_key_identical_resend_returns_the_first(db):
     from app.services.odoo_service import OdooService
     with patch.object(OdooService, "get_sales_order_details", return_value={}), \
-         patch.object(OdooService, "create_repair_order_for_requisite", return_value={"id": 7, "name": "R"}):
-        RequisiteService.submit_site_requisite(db, _requisite(None))
-        RequisiteService.submit_site_requisite(db, _requisite(None))
-    assert db.query(SODetail).count() == 2
+         patch.object(OdooService, "create_repair_order_for_requisite",
+                      return_value={"id": 7, "name": "R"}) as create:
+        a = RequisiteService.submit_site_requisite(db, _requisite(None), user_id=None, admin_id=5)
+        b = RequisiteService.submit_site_requisite(db, _requisite(None), user_id=None, admin_id=5)
+        other = SiteRequisiteSubmit(sales_order="SO1", cabinet_position="A", sr_poc="p",
+                                    items=[{"product_name": "different", "quantity": 1}])
+        c = RequisiteService.submit_site_requisite(db, other, user_id=None, admin_id=5)
+    assert a.id == b.id != c.id
+    assert db.query(SODetail).count() == 2 and create.call_count == 2

@@ -1,24 +1,24 @@
 import React, { lazy, Suspense, useEffect, useState, useMemo } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SheetSyncCard } from '@/components/SheetSyncCard';
 import { authAPI, type Job, type IPUser } from '@/api/services';
 import {
   useDeleteJob,
   useJobs,
+  useOwnJobsByStatus,
   usePendingApprovalJobs,
   useRejectJobCreation,
 } from '@/hooks/useJobs';
 import { useIPUsers } from '@/hooks/useIPUsers';
-import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, History, User, MoreVertical, Pencil, XCircle, FileSpreadsheet } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Plus, Search, RefreshCw, History, User, MoreVertical, Pencil, XCircle, FileSpreadsheet } from 'lucide-react';
 // Modals load on first open, so the jobs list does not ship the form (and its map) up front.
 const JobFormModal = lazy(() => import('@/components/JobFormModal'));
-const JobActionsModal = lazy(() => import('@/components/JobActionsModal'));
 const ApproveJobDialog = lazy(() => import('@/components/ApproveJobDialog'));
 const CloseJobDialog = lazy(() => import('@/components/CloseJobDialog'));
 import { StatusBadge } from '@/components/StatusBadge';
 import { PageHeader } from '@/components/PageHeader';
-import { jobStatusLabel } from '@/lib/jobStatus';
+import { formatDate, installerLabel, jobStatusLabel, jobTypeLabel } from '@/lib/jobStatus';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -133,17 +133,26 @@ const JobsPagination: React.FC<{
 
 const Jobs: React.FC = () => {
   const [searchParams] = useSearchParams();
+  const [searchInput, setSearchInput] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [showCreateModal, setShowCreateModal] = useState(searchParams.get('new') === '1');
   const [editingJob, setEditingJob] = useState<Job | null>(null);
-  const [actionJob, setActionJob] = useState<Job | null>(null);
   const [closingJob, setClosingJob] = useState<Job | null>(null);
   const [approvingJob, setApprovingJob] = useState<Job | null>(null);
   // One confirmation for everything that cannot be undone.
   const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; safe?: boolean; needsReason?: boolean; run: (reason: string) => Promise<unknown> | void } | null>(null);
   const [reason, setReason] = useState('');
   const [page, setPage] = useState(1);
+
+  // Wait for a pause in typing before asking the server.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearchTerm(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   const filters = useMemo(() => ({
     status: statusFilter === 'all' ? undefined : statusFilter,
@@ -160,11 +169,18 @@ const Jobs: React.FC = () => {
     staleTime: 1000 * 60 * 5,
   });
   const isSuperadmin = Boolean(currentUser?.is_superadmin || currentUser?.is_dev || currentUser?.is_city_ops);
+  const canSyncSheet = Boolean(currentUser?.is_superadmin || currentUser?.is_dev);
+  // A supervisor's own jobs that a manager has not approved yet, or has rejected.
+  const isSupervisor = Boolean(currentUser) && !isSuperadmin;
+  const waitingOwnQuery = useOwnJobsByStatus('pending_approval', isSupervisor);
+  const rejectedOwnQuery = useOwnJobsByStatus('creation_rejected', isSupervisor);
   const pendingJobsQuery = usePendingApprovalJobs(isSuperadmin);
   const { data: pendingJobs = [], isLoading: pendingLoading, refetch: refetchPendingJobs } = pendingJobsQuery;
   const approvalsFailed = [
-    { label: 'Jobs waiting for approval', query: pendingJobsQuery },
-  ].filter(({ query }) => query.isError && isSuperadmin);
+    { label: 'Jobs waiting for approval', query: pendingJobsQuery, show: isSuperadmin },
+    { label: 'Your jobs waiting for approval', query: waitingOwnQuery, show: isSupervisor },
+    { label: 'Your rejected jobs', query: rejectedOwnQuery, show: isSupervisor },
+  ].filter(({ query, show }) => show && query.isError);
 
   const deleteJobMutation = useDeleteJob();
   const rejectJobMutation = useRejectJobCreation();
@@ -209,14 +225,15 @@ const Jobs: React.FC = () => {
     section.focus({ preventScroll: true });
   }, [hash, approvalsReady]);
 
+  const queryClient = useQueryClient();
   const handleSuccess = () => {
     refetchJobs();
     if (isSuperadmin) {
       refetchPendingJobs();
     }
+    void queryClient.invalidateQueries({ queryKey: ['jobs', 'own'] });
     setShowCreateModal(false);
     setEditingJob(null);
-    setActionJob(null);
   };
 
   const isLoading = jobsLoading || workersLoading;
@@ -235,7 +252,6 @@ const Jobs: React.FC = () => {
 
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-6 lg:gap-7">
-      <SheetSyncCard refreshKeys={['jobs']} />
       <PageHeader
         title="Jobs"
         description="Find a job, or create a new one"
@@ -266,6 +282,14 @@ const Jobs: React.FC = () => {
       )}
 
       <div id="job-approvals" tabIndex={-1} aria-label="Approvals" className="flex scroll-mt-4 flex-col gap-6 outline-none">
+        {isSupervisor && (
+          <OwnJobsSection
+            waiting={waitingOwnQuery.data ?? []}
+            rejected={rejectedOwnQuery.data ?? []}
+            loading={waitingOwnQuery.isLoading || rejectedOwnQuery.isLoading}
+            onEdit={(job) => setEditingJob(job)}
+          />
+        )}
         {isSuperadmin && (pendingLoading || pendingJobs.length > 0) && (
           <PendingApprovalSection
             jobs={pendingJobs}
@@ -284,7 +308,7 @@ const Jobs: React.FC = () => {
       <Card>
         <CardHeader>
           <CardTitle>All jobs</CardTitle>
-          <CardDescription>Open a job to start it, check its checklists and read visit reports.</CardDescription>
+          <CardDescription>Open a job to start it, check its checklists and read its daily reports.</CardDescription>
         </CardHeader>
         <CardContent>
           <div className="mb-5 flex flex-col gap-3 lg:mb-6">
@@ -294,8 +318,8 @@ const Jobs: React.FC = () => {
                 type="search"
                 placeholder="Search by customer name, job number or city"
                 className="pl-8"
-                value={searchTerm}
-                onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
                 aria-label="Search jobs"
               />
             </div>
@@ -324,7 +348,6 @@ const Jobs: React.FC = () => {
                   <JobMobileCard
                     key={job.id}
                     job={job}
-                    getWorkerName={getWorkerName}
                     onEdit={() => setEditingJob(job)}
                     onClose={() => setClosingJob(job)}
                     onDelete={() => askDelete(job)}
@@ -354,7 +377,6 @@ const Jobs: React.FC = () => {
                     <JobRow
                       key={job.id}
                       job={job}
-                      getWorkerName={getWorkerName}
                       onEdit={() => setEditingJob(job)}
                       onClose={() => setClosingJob(job)}
                       onDelete={() => askDelete(job)}
@@ -375,6 +397,18 @@ const Jobs: React.FC = () => {
           )}
         </CardContent>
       </Card>
+
+      {canSyncSheet && (
+        <details className="group rounded-xl border bg-card">
+          <summary className="flex min-h-12 cursor-pointer items-center justify-between px-5 text-sm font-medium">
+            More
+            <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="px-5 pb-5">
+            <SheetSyncCard refreshKeys={['jobs']} />
+          </div>
+        </details>
+      )}
 
       <AlertDialog open={confirm !== null} onOpenChange={(open) => { if (!open) { setConfirm(null); setReason(''); } }}>
         <AlertDialogContent>
@@ -424,19 +458,15 @@ const Jobs: React.FC = () => {
         <CloseJobDialog job={closingJob} onClose={() => setClosingJob(null)} onSuccess={() => { setClosingJob(null); handleSuccess(); }} />
       )}
 
-      {actionJob && (
-        <JobActionsModal
-          job={actionJob}
-          onClose={() => setActionJob(null)}
-          onSuccess={handleSuccess}
-        />
-      )}
       </Suspense>
     </div>
   );
 };
 
 // Sub-components
+const MISSING = 'font-medium text-destructive';
+
+// What a manager checks before approving: the price, the dates and who will do it. Missing ones are marked.
 const PendingApprovalSection: React.FC<{
   jobs: Job[];
   workers: IPUser[];
@@ -447,7 +477,7 @@ const PendingApprovalSection: React.FC<{
   onReject: (job: Job) => void;
   isMutating: boolean;
 }> = ({ jobs, workers, isLoading, getWorkerName, onEdit, onApprove, onReject, isMutating }) => (
-  <details className="group rounded-xl border bg-card text-card-foreground">
+  <details className="group rounded-xl border bg-card text-card-foreground" open>
     <summary className="flex cursor-pointer items-center gap-2 px-4 py-3 font-semibold sm:px-6">
       <CheckCircle2 className="size-4 shrink-0 text-info" />
       <span>New jobs waiting for your approval</span>
@@ -455,7 +485,7 @@ const PendingApprovalSection: React.FC<{
       <ChevronDown className="ml-auto size-5 shrink-0 transition-transform group-open:rotate-180" />
     </summary>
     <CardContent className="pb-4 sm:pb-6">
-      <CardDescription className="mb-3">Work cannot start on these until you approve them.</CardDescription>
+      <CardDescription className="mb-3">Approve a job and its supervisor starts it on the first working day.</CardDescription>
       {isLoading ? (
         <TableSkeleton />
       ) : (
@@ -463,6 +493,14 @@ const PendingApprovalSection: React.FC<{
           {jobs.map((job) => {
             const workerName = getWorkerName(job.assigned_ip_id);
             const worker = workers.find(w => w.id === job.assigned_ip_id);
+            const noRate = job.rate == null && !job.job_rate_id;
+            const noInstaller = !job.assigned_ip_id && !job.assigned_ip;
+            const field = (label: string, value: string | null, missing: boolean) => (
+              <div>
+                <p className="text-muted-foreground">{label}</p>
+                <p className={`mt-0.5 ${missing ? MISSING : 'font-medium'}`}>{missing ? 'Missing' : value}</p>
+              </div>
+            );
             return (
               <Card key={job.id} className="gap-0 py-0 shadow-none sm:gap-0 sm:py-0"><CardContent className="p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -478,47 +516,35 @@ const PendingApprovalSection: React.FC<{
                 </div>
 
                 <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-                  <div>
-                    <p className="text-muted-foreground">Type</p>
-                    <p className="mt-0.5 font-medium capitalize">{job.type?.replaceAll('_', ' ') || '-'}</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground">Rate</p>
-                    <p className="mt-0.5 font-mono font-medium tabular-nums">{formatRate(job.rate)}</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground">Start</p>
-                    <p className="mt-0.5 font-medium">{job.start_date || '-'}</p>
-                  </div>
-                  <div>
-                    <p className="text-muted-foreground">Delivery</p>
-                    <p className="mt-0.5 font-medium">{job.delivery_date || '-'}</p>
-                  </div>
+                  {field('Type', jobTypeLabel(job.type), false)}
+                  {field('Rate', formatRate(job.rate), noRate)}
+                  {field('Start', formatDate(job.start_date), !job.start_date)}
+                  {field('Delivery', formatDate(job.delivery_date), !job.delivery_date)}
                 </div>
 
                 <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  {job.assigned_ip_id ? (
+                  {!noInstaller ? (
                     <div className="flex min-w-0 items-center gap-2">
                       <Avatar className="h-8 w-8 shrink-0">
                         <AvatarFallback className="bg-muted text-xs text-muted-foreground">
-                          {workerName?.split(' ').map(n => n[0]).join('') || '?'}
+                          {(workerName ?? installerLabel(job)).split(' ').map(n => n[0]).join('') || '?'}
                         </AvatarFallback>
                       </Avatar>
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-medium">{workerName}</p>
+                        <p className="truncate text-xs font-medium">{workerName ?? installerLabel(job)}</p>
                         <p className="text-xs text-muted-foreground">{worker?.is_assigned ? 'Busy' : 'Free'}</p>
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <div className={`flex items-center gap-2 text-xs ${MISSING}`}>
                       <User className="h-4 w-4" />
-                      No installer yet
+                      Installer missing
                     </div>
                   )}
 
                   <div className="grid grid-cols-3 gap-2 sm:flex">
                     {/* CRM-created jobs land here with no supervisor, rate or size; this
-                        is where a superadmin fills them in before approving. */}
+                        is where a manager fills them in before approving. */}
                     <Button
                       size="sm"
                       variant="outline"
@@ -531,7 +557,8 @@ const PendingApprovalSection: React.FC<{
                     <Button
                       size="sm"
                       onClick={() => job.id && onApprove(job.id)}
-                      disabled={isMutating || !job.id}
+                      disabled={isMutating || !job.id || noRate}
+                      aria-describedby={noRate ? `no-rate-${job.id}` : undefined}
                     >
                       <CheckCircle2 className="mr-2 h-4 w-4" />
                       Approve
@@ -547,6 +574,12 @@ const PendingApprovalSection: React.FC<{
                     </Button>
                   </div>
                 </div>
+                {noRate && (
+                  <p id={`no-rate-${job.id}`} className="mt-3 text-xs text-destructive">
+                    Add a rate before approving this job.{' '}
+                    <button type="button" className="font-medium underline" onClick={() => onEdit(job)}>Edit</button>
+                  </p>
+                )}
               </CardContent></Card>
             );
           })}
@@ -555,6 +588,60 @@ const PendingApprovalSection: React.FC<{
     </CardContent>
   </details>
 );
+
+// The supervisor's own jobs that a manager has not approved, or has sent back.
+const OwnJobsSection: React.FC<{
+  waiting: Job[]; rejected: Job[]; loading: boolean; onEdit: (job: Job) => void;
+}> = ({ waiting, rejected, loading, onEdit }) => {
+  if (loading) return <TableSkeleton />;
+  if (!waiting.length && !rejected.length) return null;
+  return (
+    <Card id="my-jobs">
+      <CardHeader>
+        <CardTitle>Your jobs a manager has not approved</CardTitle>
+        <CardDescription>A manager has to approve a job before work can start.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {waiting.length > 0 && (
+          <section aria-label="Waiting for approval" className="space-y-2">
+            <h3 className="text-sm font-semibold">Waiting for approval ({waiting.length})</h3>
+            <ul className="divide-y rounded-lg border">
+              {waiting.map((job) => (
+                <li key={job.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{job.name || job.customer_name || `Job #${job.id}`}</p>
+                    <p className="text-xs text-muted-foreground">{[job.city, jobTypeLabel(job.type), formatDate(job.start_date)].filter(Boolean).join(' · ')}</p>
+                  </div>
+                  <StatusBadge status="warning">Waiting for approval</StatusBadge>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {rejected.length > 0 && (
+          <section aria-label="Rejected" className="space-y-2">
+            <h3 className="text-sm font-semibold">Rejected ({rejected.length})</h3>
+            <ul className="divide-y rounded-lg border">
+              {rejected.map((job) => (
+                <li key={job.id} className="space-y-2 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 truncate text-sm font-medium">{job.name || job.customer_name || `Job #${job.id}`}</p>
+                    <StatusBadge status="danger">Rejected</StatusBadge>
+                  </div>
+                  <p className="flex items-start gap-2 text-sm">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
+                    <span>{job.rejection_reason ? `Reason: ${job.rejection_reason}` : 'The manager gave no reason.'}</span>
+                  </p>
+                  <Button size="sm" variant="outline" onClick={() => onEdit(job)}><Pencil className="mr-2 size-4" />Edit and send again</Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </CardContent>
+    </Card>
+  );
+};
 
 const TableSkeleton: React.FC = () => (
   <div className="p-4 space-y-4">
@@ -577,7 +664,7 @@ const JobActionsMenu: React.FC<{ job: Job; onEdit: () => void; onClose: () => vo
       </Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="w-48" onClick={(e) => e.stopPropagation()}>
-      {job.status === 'in_progress' && <DropdownMenuItem onClick={onClose}><CheckCircle2 className="mr-2 size-4" />Mark as done</DropdownMenuItem>}
+      {['in_progress', 'paused'].includes(job.status) && <DropdownMenuItem onClick={onClose}><CheckCircle2 className="mr-2 size-4" />Mark as done</DropdownMenuItem>}
       {!job.assigned_ip_id && !['completed', 'creation_rejected'].includes(job.status ?? '') && (
         <DropdownMenuItem asChild><Link to={`/dashboard/jobs/${job.id}?choose=installer`}><User className="mr-2 size-4" />Choose installer</Link></DropdownMenuItem>
       )}
@@ -588,21 +675,28 @@ const JobActionsMenu: React.FC<{ job: Job; onEdit: () => void; onClose: () => vo
       <DropdownMenuItem asChild>
         <Link to={`/dashboard/jobs/${job.id}/history`}><History className="mr-2 size-4" />See history</Link>
       </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={onDelete} className="text-destructive focus:text-destructive">Delete job</DropdownMenuItem>
+      {/* The server refuses a job that has started; those are closed with Mark as done. */}
+      {['pending_approval', 'created', 'creation_rejected'].includes(job.status) && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={onDelete} className="text-destructive focus:text-destructive">Delete job</DropdownMenuItem>
+        </>
+      )}
     </DropdownMenuContent>
   </DropdownMenu>
 );
 
-const InstallerCell: React.FC<{ job: Job; getWorkerName: (id?: number | null) => string | null }> = ({ job, getWorkerName }) => {
-  if (!job.assigned_ip_id) {
-    return <span className="flex items-center gap-2 text-xs text-muted-foreground"><User className="size-4" />No installer yet</span>;
+const InstallerCell: React.FC<{ job: Job }> = ({ job }) => {
+  const name = installerLabel(job);
+  // "Installer scheduled" and "No installer yet" are descriptions, not people.
+  const isPerson = Boolean(job.assigned_ip);
+  if (!isPerson) {
+    return <span className="flex items-center gap-2 text-xs text-muted-foreground"><User className="size-4" />{name}</span>;
   }
-  const name = getWorkerName(job.assigned_ip_id);
   return (
     <span className="flex min-w-0 items-center gap-2">
       <Avatar className="size-8 shrink-0">
-        <AvatarFallback className="bg-muted text-xs text-muted-foreground">{name?.split(' ').map(n => n[0]).join('') || '?'}</AvatarFallback>
+        <AvatarFallback className="bg-muted text-xs text-muted-foreground">{name.split(' ').map(n => n[0]).join('') || '?'}</AvatarFallback>
       </Avatar>
       <span className="truncate text-sm font-medium">{name}</span>
     </span>
@@ -616,22 +710,21 @@ const JobStatusCell: React.FC<{ job: Job }> = ({ job }) => {
 
 const JobMobileCard: React.FC<{
   job: Job;
-  getWorkerName: (id?: number | null) => string | null;
   onEdit: () => void;
   onClose: () => void;
   onDelete: () => void;
-}> = ({ job, getWorkerName, onEdit, onClose, onDelete }) => (
+}> = ({ job, onEdit, onClose, onDelete }) => (
   <article className="space-y-3 p-4">
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <Link to={`/dashboard/jobs/${job.id}`} className="line-clamp-2 break-words text-sm font-semibold hover:underline">{job.name || 'Untitled job'}</Link>
         <p className="mt-1 text-xs text-muted-foreground">{job.customer_name || 'No customer name'} · {job.city || 'No city'}</p>
-        <p className="text-xs text-muted-foreground">Starts {job.start_date || 'not set'}</p>
+        <p className="text-xs text-muted-foreground">Starts {job.start_date ? formatDate(job.start_date) : 'not set'}</p>
       </div>
       <JobActionsMenu job={job} onEdit={onEdit} onClose={onClose} onDelete={onDelete} />
     </div>
     <div className="flex items-center justify-between gap-3">
-      <InstallerCell job={job} getWorkerName={getWorkerName} />
+      <InstallerCell job={job} />
       <JobStatusCell job={job} />
     </div>
     <Button asChild className="w-full" variant="outline">
@@ -642,11 +735,10 @@ const JobMobileCard: React.FC<{
 
 const JobRow: React.FC<{
   job: Job;
-  getWorkerName: (id?: number | null) => string | null;
   onEdit: () => void;
   onClose: () => void;
   onDelete: () => void;
-}> = ({ job, getWorkerName, onEdit, onClose, onDelete }) => {
+}> = ({ job, onEdit, onClose, onDelete }) => {
   const navigate = useNavigate();
   const open = () => navigate(`/dashboard/jobs/${job.id}`);
   return (
@@ -661,8 +753,8 @@ const JobRow: React.FC<{
         <span className="block font-mono text-xs font-normal text-muted-foreground tabular-nums">#{job.id}</span>
       </TableCell>
       <TableCell>{job.city || '—'}</TableCell>
-      <TableCell>{job.start_date || '—'}</TableCell>
-      <TableCell><InstallerCell job={job} getWorkerName={getWorkerName} /></TableCell>
+      <TableCell>{formatDate(job.start_date)}</TableCell>
+      <TableCell><InstallerCell job={job} /></TableCell>
       <TableCell><JobStatusCell job={job} /></TableCell>
       <TableCell className="text-right">
         <div className="flex items-center justify-end gap-1">

@@ -43,7 +43,7 @@ def submit_site_requisite(
     try:
         logger.info(f"[BOM Submit] Admin User: {current_user.email}, SO: {data.sales_order}, Items: {len(data.items)}")
         require_sales_order(db, current_user, data.sales_order)
-        result = RequisiteService.submit_site_requisite(db, data)
+        result = RequisiteService.submit_site_requisite(db, data, admin_id=current_user.id)
         logger.info(f"[BOM Submit] Admin Success - SO ID: {result.id}")
         return result
     except HTTPException:

@@ -16,10 +16,11 @@ from fastapi import (
     Response,
 )
 from botocore.exceptions import BotoCoreError, ClientError
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from typing import Annotated, List, Optional
-from datetime import datetime
+from datetime import date, datetime
 from pydantic import BaseModel, Field
 from app.database import get_db
 from app.config import settings
@@ -47,7 +48,10 @@ from app.crud.job import (
     reopen_job,
     require_open,
     get_all_jobs,
+    attach_rejection_reasons,
     create_job,
+    job_summary_counts,
+    start_jobs_today,
     update_job,
     delete_job,
     start_job,
@@ -62,6 +66,7 @@ from app.crud.job import (
 )
 from app.crud.checklist import update_job_checklist_item_status
 from app.core.security import get_current_user
+from app.utils.attendance_policy import ist_midnight
 from app.utils.job_documents import (
     INSTALLATION_CLOSURE_DOCUMENTS,
     SITE_REPORT_SLOTS,
@@ -102,12 +107,14 @@ def _attach_generated_completion_document(
             content_type=document.content_type,
         )
     except (BotoCoreError, ClientError):
+        # Still hand over the file, but say it was not attached to the job.
         return Response(
             content=document.content,
             media_type=document.content_type,
             headers={
                 "Content-Disposition": f'attachment; filename="{document.filename}"',
                 "Content-Encoding": "identity",
+                "X-Document-Attached": "false",
             },
         )
     existing = (
@@ -136,7 +143,10 @@ def _attach_generated_completion_document(
         )
     setattr(job, f"{document_type}_document_link", file_url)
     db.commit()
-    return {"url": file_url, "filename": document.filename}
+    return JSONResponse(
+        {"url": file_url, "filename": document.filename},
+        headers={"X-Document-Attached": "true"},
+    )
 
 
 @router.get("/search-leads", response_model=List[dict])
@@ -205,7 +215,7 @@ def resolve_map_url(
     except _requests.RequestException:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Could not reach Google Maps to open that link",
+            detail="We could not open that map link. Try again.",
         )
 
 
@@ -285,7 +295,31 @@ def read_jobs(
         search=search,
         user_id=user_id,
     )
+    attach_rejection_reasons(db, jobs)
     return _show_rostered_crew(db, jobs)
+
+
+@router.get("/summary-counts")
+def read_job_summary_counts(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """True counts by stage for the jobs this user can see (not limited to one page)."""
+    return job_summary_counts(db, current_user)
+
+
+class StartTodayBody(BaseModel):
+    job_ids: Optional[List[Annotated[int, Field(gt=0)]]] = None
+
+
+@router.post("/start-today")
+def start_jobs_for_today(
+    body: StartTodayBody = StartTodayBody(),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Start today's work on many jobs at once. job_ids null means every job waiting for it."""
+    return start_jobs_today(db, current_user, body.job_ids)
 
 
 @router.get("/customers", response_model=List[CustomerOptionResponse])
@@ -299,7 +333,8 @@ def get_customers(
 ):
     """Get customers for job creation dropdown."""
     query = db.query(models.Customer)
-    if getattr(current_user, "is_city_ops", False):
+    if not is_global(current_user):
+        # Only customers of jobs this person can see: never another team's.
         query = query.filter(models.Customer.id.in_(db.query(models.Job.customer_id).filter(models.Job.admin_assigned.in_(supervisor_ids(db, current_user)))))
     if search:
         q = f"%{search.strip()}%"
@@ -327,7 +362,7 @@ def list_pending_approval_jobs(
     """List all jobs pending superadmin approval."""
     if not is_manager(current_user):
         raise HTTPException(
-            status_code=403, detail="Only superadmins can view pending approval jobs"
+            status_code=403, detail="Only a manager can see jobs waiting for approval."
         )
     from sqlalchemy import select as sa_select
     from app.model.job import Job
@@ -342,7 +377,9 @@ def list_pending_approval_jobs(
         .offset(offset)
         .limit(limit)
     )
-    return db.scalars(stmt).unique().all()
+    jobs = db.scalars(stmt).unique().all()
+    attach_rejection_reasons(db, jobs)
+    return jobs
 
 
 class ApproveCreationBody(BaseModel):
@@ -359,7 +396,7 @@ def approve_job_creation_route(
     """Superadmin approves a pending job, making it active."""
     if not is_manager(current_user):
         raise HTTPException(
-            status_code=403, detail="Only superadmins can approve job creation"
+            status_code=403, detail="Only a manager can approve a new job."
         )
     get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
     supervisor_id = payload.admin_assigned if payload else None
@@ -377,10 +414,11 @@ def download_monthly_projects(
     current_user: models.User = Depends(get_current_user),
 ):
     """Generate a monthly workbook manually or from visible completed jobs."""
-    month_start = datetime.strptime(request.month_year, "%Y-%m")
-    month_end = datetime(
-        month_start.year + (month_start.month == 12), month_start.month % 12 + 1, 1
-    )
+    first_day = datetime.strptime(request.month_year, "%Y-%m").date()
+    next_month = date(first_day.year + (first_day.month == 12), first_day.month % 12 + 1, 1)
+    # Status logs are naive UTC; the month runs on IST days.
+    month_start = ist_midnight(first_day, naive_utc=True)
+    month_end = ist_midnight(next_month, naive_utc=True)
     jobs = get_all_jobs(
         db,
         limit=1000,
@@ -395,7 +433,7 @@ def download_monthly_projects(
     if unavailable:
         raise HTTPException(
             status_code=422,
-            detail=f"Only visible completed jobs can be included. Invalid job IDs: {unavailable}",
+            detail="Some of those jobs are not finished or not on your list. Pick finished jobs only.",
         )
     completed_in_month = (
         {
@@ -416,7 +454,7 @@ def download_monthly_projects(
     if wrong_month:
         raise HTTPException(
             status_code=422,
-            detail=f"These jobs were not completed in {request.month_year}: {wrong_month}",
+            detail="Some of those jobs were not finished in the month you picked.",
         )
     document = generate_monthly_document(request, jobs_by_id)
     return Response(
@@ -436,7 +474,7 @@ def download_manual_ncr(
 ):
     """Generate a standalone NCR from manually entered values."""
     if request.data_source != "manual":
-        raise HTTPException(status_code=422, detail="Select a job to use app data")
+        raise HTTPException(status_code=422, detail="Pick a job to use its details, or fill in the form yourself.")
     document = generate_ncr_document(None, request)
     return Response(
         content=document.content,
@@ -458,10 +496,12 @@ def reject_job_creation_route(
     """Superadmin rejects a pending job with an optional reason."""
     if not is_manager(current_user):
         raise HTTPException(
-            status_code=403, detail="Only superadmins can reject job creation"
+            status_code=403, detail="Only a manager can reject a new job."
         )
     get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
-    return reject_job_creation(db, job_id, reason, admin_id=current_user.id)
+    job = reject_job_creation(db, job_id, reason, admin_id=current_user.id)
+    attach_rejection_reasons(db, [job])
+    return job
 
 
 @router.get("/{job_id}", response_model=JobResponse)
@@ -475,6 +515,7 @@ def read_job(
     _show_rostered_crew(db, [job])
     job.supervisor_rostered = job.supervisor_rostered or has_supervisor_roster(db, job_id)
     job.man_days = count_man_days(db, job_id)
+    attach_rejection_reasons(db, [job])
     return job
 
 
@@ -502,7 +543,7 @@ def generate_and_attach_project_report(
         request.data_source == "app" and request.projects[0].job_id != job_id
     ):
         raise HTTPException(
-            status_code=422, detail="Project Report must contain only the selected job"
+            status_code=422, detail="A project report covers one job only."
         )
     job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
     document = generate_monthly_document(request, {job.id: job})
@@ -523,13 +564,15 @@ def update_existing_job(
     if job_update.admin_assigned is not None:
         require_supervisor(db, current_user, job_update.admin_assigned)
     is_superadmin = is_manager(current_user)
-    return update_job(
+    job = update_job(
         db,
         job_id,
         job_update,
         admin_id=current_user.id,
         is_superadmin=is_superadmin,
     )
+    attach_rejection_reasons(db, [job])
+    return job
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_200_OK)
@@ -602,7 +645,7 @@ def resume_job_for_today(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    """Undo today's pause and restore the job's usual roster rows for today."""
+    """Undo today's pause. Today's visits that were removed are not brought back."""
     job = get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
     return resume_job_today(db, job, current_user.id)
 
@@ -688,10 +731,10 @@ async def upload_job_file(
     """Upload a general file or a typed completion document owned by a job."""
     if bool(job_id) != bool(document_type):
         raise HTTPException(
-            status_code=400, detail="job_id and document_type must be supplied together"
+            status_code=400, detail="Choose the job and the kind of document together."
         )
     if document_type and document_type not in COMPLETION_DOCUMENT_SLOTS:
-        raise HTTPException(status_code=422, detail="Invalid completion document type")
+        raise HTTPException(status_code=422, detail="That is not a document this job can take.")
     job = (
         get_job_by_id(db, job_id, user_id=_scoped_admin_id(current_user))
         if job_id

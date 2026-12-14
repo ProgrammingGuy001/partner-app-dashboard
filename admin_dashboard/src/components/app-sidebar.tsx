@@ -50,7 +50,7 @@ const navGroups = [
     items: [
       { title: "Installers", url: "/dashboard/workers", icon: Users },
       { title: "Who works where", url: "/dashboard/mappings", icon: Link2 },
-      { title: "Work schedule", url: "/dashboard/roster", icon: CalendarRange },
+      { title: "Work plan", url: "/dashboard/roster", icon: CalendarRange },
     ],
   },
   {
@@ -73,7 +73,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   });
 
   const user = {
-    name: userData?.name || (userData?.is_dev ? "Dev" : userData?.is_city_ops ? "City Ops" : userData?.is_superadmin ? "Superadmin" : "Supervisor"),
+    name: userData?.name || (userData?.is_dev ? "Dev" : userData?.is_city_ops ? "City ops" : userData?.is_superadmin ? "Superadmin" : "Supervisor"),
     email: userData?.email || "user@example.com",
     avatar: "/avatars/shadcn.jpg",
     is_superadmin: userData?.is_superadmin || false,

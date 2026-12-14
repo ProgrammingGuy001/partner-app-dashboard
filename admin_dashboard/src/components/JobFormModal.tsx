@@ -19,8 +19,7 @@ import {
   useUpdateJob,
 } from "@/hooks/useJobs";
 import { useApprovedIPUsers } from "@/hooks/useIPUsers";
-import { jobTypeLabel } from "@/lib/jobStatus";
-import { chosenLang } from "@/lib/i18n";
+import { formatDate, jobTypeLabel } from "@/lib/jobStatus";
 import { useCustomers } from "@/hooks/useCustomers";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -50,11 +49,22 @@ import {
   Loader2,
   CheckCircle2,
   Check,
+  MapPin,
 } from "lucide-react";
 import type { ResolvedAddress } from "@/components/LocationPicker";
 import { AddressSuggestions } from "@/components/AddressSuggestions";
 import { usePlaceSearch } from "@/hooks/usePlaceSearch";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 // The map is most of this form's weight; load it beside the form instead of before it.
 const LocationPicker = lazy(() => import("@/components/LocationPicker"));
@@ -65,6 +75,8 @@ const DRAWING_TYPES = new Set(["site_validation", "installation"]);
 // Mirrors app/schemas/job.py SLOT_EXCLUDED_JOB_TYPES: every other type must name a slot.
 const SLOTLESS_TYPES = new Set(["installation", "grn"]);
 const REQUIRED_LABEL = "after:text-primary after:content-['*']";
+// What the rate multiplies: payouts are rate x size for installation, one flat rate per job otherwise.
+const rateUnit = (type?: string | null) => ((type || "").trim().toLowerCase() === "installation" ? "per sq ft" : "per job");
 const KNOWN_TYPES = new Set(["site_validation", "measurement", "site_readiness", "grn", "installation"]);
 
 const jobSchema = z
@@ -172,7 +184,7 @@ type JobFormValues = z.infer<typeof jobSchema>;
 export type JobFormStep = "site" | "work" | "people";
 const STEPS: { id: JobFormStep; label: string; fields: (keyof z.infer<typeof jobSchema>)[] }[] = [
   { id: "site", label: "Site", fields: ["customer_name", "customer_phone", "address_line_1", "address_line_2", "city", "state", "pincode"] },
-  { id: "work", label: "Work", fields: ["type", "start_date", "slot_start", "slot_end", "drawing_document_link", "sales_order", "rate", "incentive", "size"] },
+  { id: "work", label: "Work", fields: ["type", "start_date", "slot_start", "slot_end", "drawing_document_link", "sales_order", "rate", "job_rate_id", "incentive", "size"] },
   { id: "people", label: "People", fields: ["assignee", "ip_assignee", "external_ip_name", "external_ip_phone"] },
 ];
 
@@ -256,6 +268,8 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     setValue,
     getValues,
     trigger,
+    setError,
+    clearErrors,
     formState: { errors, isDirty },
     reset,
     watch,
@@ -289,6 +303,15 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       slot_end: "",
     },
   });
+
+  // Once a field has shown an error, check it again on every change so the error clears as it is fixed.
+  useEffect(() => {
+    const sub = watch((_, { name }) => {
+      if (name && errors[name]) void trigger(name);
+      if (name === "job_rate_id" || name === "rate") clearErrors("job_rate_id");
+    });
+    return () => sub.unsubscribe();
+  }, [watch, trigger, errors, clearErrors]);
 
   const assignee = watch("assignee");
   const ipAssignee = watch("ip_assignee");
@@ -329,7 +352,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     if (!DRAWING_TYPES.has(normalizedJobType)) {
       setValue("drawing_document_link", "", { shouldValidate: true });
     }
-    // Installation spans the day and GRN is not a site visit: neither is slotted.
+    // Installation spans the day and GRN is not a timed job: neither is slotted.
     if (SLOTLESS_TYPES.has(normalizedJobType)) {
       setValue("slot_start", "", { shouldValidate: true });
       setValue("slot_end", "", { shouldValidate: true });
@@ -564,8 +587,24 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     }
   };
 
+  // A new job needs a price: supervisors pick a rate card, managers a card or a typed rate.
+  const rateProblem = (values: { job_rate_id?: string; rate?: string }) => {
+    if (job || values.job_rate_id) return null;
+    if (!isSuperadmin) return "Choose a rate card for this job.";
+    return values.rate ? null : "Choose a rate card or enter a rate.";
+  };
+  const flagRate = (values: { job_rate_id?: string; rate?: string }) => {
+    const message = rateProblem(values);
+    if (message) setError("job_rate_id", { type: "required", message });
+    return message;
+  };
+
   const onSubmit = async (data: JobFormValues) => {
     setSubmitError("");
+    if (flagRate(data)) {
+      setStepIndex(1);
+      return;
+    }
     if (isSuperadmin && !data.assignee) {
       setStepIndex(2);
       setSubmitError(`Choose ${isSuperadmin ? "a supervisor" : "an installer"} before saving`);
@@ -628,11 +667,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
       const saved = job?.id
         ? await updateJobMutation.mutateAsync({ id: job.id, data: payload })
         : await createJobMutation.mutateAsync(payload as Omit<Job, "id">);
-      if (saved?.id && saved.status !== "pending_approval") {
-        toast.success("Job saved.", {
-          action: { label: "Plan visits", onClick: () => navigate(`/dashboard/roster?job=${saved.id}&date_from=${data.start_date}`) },
+      // The mutation hooks already toast for updates and for jobs sent for approval; a new
+      // approved job gets its one toast here, with the shortcut to plan its work.
+      if (!job && saved?.id && saved.status !== "pending_approval") {
+        toast.success("Job created", {
+          action: { label: "Plan work", onClick: () => navigate(`/dashboard/roster?job=${saved.id}&date_from=${data.start_date}`) },
         });
-      } else toast.success("Job saved.");
+      }
       onSuccess();
     } catch (err: unknown) {
       setSubmitError(
@@ -647,21 +688,29 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   };
 
   const onInvalid = (errs: typeof errors) => {
-    const bad = STEPS.findIndex((s) => s.fields.some((f) => errs[f]));
+    const bad = STEPS.findIndex((s) => s.fields.some((f) => errs[f]) || (s.id === "work" && errs.job_rate_id));
     if (bad >= 0) setStepIndex(bad);
   };
 
   // Check this step's fields before moving on; an existing job may jump anywhere.
   const goTo = async (index: number) => {
-    if (!job && index > stepIndex && !(await trigger(STEPS[stepIndex].fields))) return;
+    if (!job && index > stepIndex) {
+      const valid = await trigger(STEPS[stepIndex].fields);
+      if (STEPS[stepIndex].id === "work" && flagRate(getValues())) return;
+      if (!valid) return;
+    }
     setStepIndex(index);
   };
   const step = STEPS[stepIndex].id;
   const isLastStep = stepIndex === STEPS.length - 1;
 
   const isLoading = createJobMutation.isPending || updateJobMutation.isPending;
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [showMap, setShowMap] = useState(false);
   const requestClose = () => {
-    if (!isLoading && (!isDirty || window.confirm("Discard your changes to this job?"))) onClose();
+    if (isLoading) return;
+    if (isDirty) setConfirmDiscard(true);
+    else onClose();
   };
   const isExistingCustomerSelected = !!selectedCustomerId;
   const customerFieldsReadOnly = isExistingCustomerSelected && !(job && isSuperadmin);
@@ -812,13 +861,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               {normalizedJobType && !SLOTLESS_TYPES.has(normalizedJobType) && (
                 <div className="space-y-2 md:col-span-2">
                   <Label htmlFor="slot_start">
-                    Suggested visit time (optional)
+                    Suggested work hours (optional)
                   </Label>
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <Input
                       id="slot_start"
                       type="time"
-                      aria-label="Visit starts"
+                      aria-label="Work starts"
                       aria-invalid={!!errors.slot_start}
                       {...register("slot_start")}
                     />
@@ -826,13 +875,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     <Input
                       id="slot_end"
                       type="time"
-                      aria-label="Visit ends"
+                      aria-label="Work ends"
                       aria-invalid={!!errors.slot_end}
                       {...register("slot_end")}
                     />
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Set the actual visit times and team in the work schedule.
+                    Set the actual hours and crew for each day in the work plan.
                   </p>
                   {(errors.slot_start || errors.slot_end) && (
                     <p className="text-xs text-destructive">
@@ -1099,7 +1148,7 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  The customer gets a code on this number when the job starts and is marked as done.
+                  The customer gets WhatsApp messages about the work on this number. No code is needed.
                 </p>
               </div>
               <div className="space-y-2">
@@ -1203,8 +1252,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               </div>
               </div>
             </section>
-              {/* Mounted only while visible, so the map loads only on this step. */}
-              {step === "site" && <div className="space-y-2">
+              {/* The map (a large chunk) loads only when someone asks for it. */}
+              {step === "site" && !showMap && (
+                <Button type="button" variant="outline" className="w-fit" onClick={() => setShowMap(true)}>
+                  <MapPin className="size-4" />{latitude != null ? "Show the pin on the map" : "Pick on map"}
+                </Button>
+              )}
+              {step === "site" && showMap && <div className="space-y-2">
                 <Suspense fallback={<Skeleton className="h-72 w-full" />}>
                 <LocationPicker
                   value={{
@@ -1230,11 +1284,11 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             <div hidden={step !== "people"}>
               {!job && <div className="mb-4 rounded-lg bg-muted p-4 text-sm">
                 <p className="font-semibold">{watch("customer_name")} · {watch("city")}</p>
-                <p><span>{jobTypeLabel(jobType)}</span> · {startDate && new Date(startDate).toLocaleDateString(typeof window !== "undefined" && chosenLang() === "hi" ? "hi-IN" : "en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}</p>
+                <p><span>{jobTypeLabel(jobType)}</span> · {startDate && formatDate(startDate)}</p>
               </div>}
             <section className="space-y-4">
               <h3 className="text-base font-semibold">Who will do it?</h3>
-              <p className="text-sm text-muted-foreground">Add multiple installers, supervisors and vendors per visit in the work schedule.</p>
+              <p className="text-sm text-muted-foreground">Add more installers, supervisors and vendors for each work day in the work plan.</p>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="assignee" className={isSuperadmin ? REQUIRED_LABEL : undefined}>
@@ -1351,27 +1405,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
             </section>
             </div>
 
-            <details hidden={step !== "work"} className="rounded-lg border p-4" open={Boolean(job) || Boolean(errors.rate || errors.incentive || errors.size)}>
-              <summary className="cursor-pointer text-sm font-medium">More options (sales order, pricing)</summary>
-              <div className="mt-4 space-y-4">
-            {/* Saved on the job: GRN creation prefills its source document from it, and
-                jobs raised by the CRM webhook arrive without one. */}
-            <div className="space-y-2">
-              <Label htmlFor="sales_order" className="text-sm font-semibold">
-                Sales Order (SO) number
-              </Label>
-              <Input
-                id="sales_order"
-                placeholder="e.g. S00311"
-                {...register("sales_order")}
-              />
-            </div>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {/* Commercials are superadmin-only: the card writes both type and rate. */}
-              {isSuperadmin && (
+            <section hidden={step !== "work"} className="space-y-2">
+            <h3 className="text-base font-semibold">Price</h3>
+              {/* The card writes both type and rate. Supervisors must pick one; managers may type a rate instead. */}
+              {(
               <div className="space-y-2 md:col-span-2">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="job_rate_id">Rate card</Label>
+                  <Label htmlFor="job_rate_id" className={job ? undefined : REQUIRED_LABEL}>Rate card</Label>
                   {isRateAdmin && (
                     <Button
                       type="button"
@@ -1384,27 +1424,32 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   )}
                 </div>
                 <Select
-                  value={jobRateId || "__none__"}
+                  value={jobRateId || (isSuperadmin ? "__none__" : "")}
                   onValueChange={(value) =>
                     setValue("job_rate_id", value === "__none__" ? "" : value, { shouldDirty: true })
                   }
                 >
                   <SelectTrigger id="job_rate_id">
-                    <SelectValue placeholder="Pick a rate card, or enter type and rate manually" />
+                    <SelectValue placeholder={isSuperadmin ? "Pick a rate card, or enter the rate yourself" : "Choose a rate card"} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">
-                      Enter type and rate manually
-                    </SelectItem>
+                    {isSuperadmin && (
+                      <SelectItem value="__none__">
+                        Enter the rate myself
+                      </SelectItem>
+                    )}
                     {jobRates.map((card) => (
                       <SelectItem key={card.id} value={card.id.toString()}>
                         {card.job_type_name}
                         {card.location ? ` — ${card.location}` : ""} (₹
-                        {card.base_rate})
+                        {card.base_rate} {rateUnit(card.job_type_name)})
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {errors.job_rate_id && (
+                  <p role="alert" className="text-xs text-destructive">{errors.job_rate_id.message}</p>
+                )}
                 {selectedRateCard?.description && (
                   <p className="text-xs text-muted-foreground">
                     {selectedRateCard.description}
@@ -1481,9 +1526,27 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                 )}
               </div>
               )}
+            </section>
+
+            <details hidden={step !== "work"} className="rounded-lg border p-4" open={Boolean(job) || Boolean(errors.rate || errors.incentive || errors.size)}>
+              <summary className="cursor-pointer text-sm font-medium">More options (sales order, rate, size)</summary>
+              <div className="mt-4 space-y-4">
+            {/* Saved on the job: GRN creation prefills its source document from it, and
+                jobs raised by the CRM webhook arrive without one. */}
+            <div className="space-y-2">
+              <Label htmlFor="sales_order" className="text-sm font-semibold">
+                Sales order (SO) number
+              </Label>
+              <Input
+                id="sales_order"
+                placeholder="e.g. S00311"
+                {...register("sales_order")}
+              />
+            </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {isSuperadmin && (
                 <div className="space-y-2">
-                  <Label htmlFor="rate">Rate</Label>
+                  <Label htmlFor="rate">{`Rate (₹ ${rateUnit(selectedRateCard?.job_type_name ?? jobType)})`}</Label>
                   <Input
                     id="rate"
                     type="number"
@@ -1528,10 +1591,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
               {isSuperadmin && (
                 <div className="space-y-2">
                   <Label htmlFor="size">
-                    Size{" "}
                     {normalizedJobType === "installation"
-                      ? ""
-                      : "(Auto-set to 1 for non-installation jobs)"}
+                      ? "Size (sq ft)"
+                      : "Size (set to 1 for jobs that are not installation)"}
                   </Label>
                   <Input
                     id="size"
@@ -1595,6 +1657,18 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
           )}
         </DialogFooter>
       </DialogContent>
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard your changes?</AlertDialogTitle>
+            <AlertDialogDescription>What you typed for this job will be lost.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction onClick={onClose}>Discard</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   );
 };

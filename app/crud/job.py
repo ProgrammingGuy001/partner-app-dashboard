@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.crud.ip import assign_ip, unassign_ip
@@ -29,7 +29,9 @@ from app.model.invoice_request import InvoiceRequest
 from app.model.job_active_day import JobActiveDay
 from app.model.job_status_log import JobStatusLog
 from app.model.media_document import MediaDocument
-from app.model.roster import JobRosterEntry, SupervisorRosterEntry, RosterVisit
+from app.model.admin_attendance import AdminAttendance
+from app.model.otp_session import OTPSession
+from app.model.roster import JobRosterEntry, RosterClearedSlot, SupervisorRosterEntry, RosterVisit
 from app.model.site_grn import SiteGRN
 from app.model.user import User
 from app.utils.geo import pin_job_from_pincode
@@ -55,11 +57,25 @@ JOB_LOAD_OPTIONS = (
 )
 
 
+STATUS_WORDS = {
+    "created": "not started",
+    "in_progress": "working",
+    "paused": "paused",
+    "completed": "done",
+    "pending_approval": "waiting for approval",
+    "creation_rejected": "not approved",
+}
+
+
+def _status_word(status: str | None) -> str:
+    return STATUS_WORDS.get(status or "", "unknown")
+
+
 def _resolve_rate_card(db: Session, job_rate_id: int) -> JobRate:
     """A picked rate card overrides whatever type/rate the client typed in."""
     rate_card = db.get(JobRate, job_rate_id)
     if not rate_card:
-        raise HTTPException(status_code=404, detail=f"Job rate {job_rate_id} not found")
+        raise HTTPException(status_code=404, detail="We could not find that rate card.")
     return rate_card
 
 
@@ -139,12 +155,17 @@ def _upsert_customer(
     return customer
 
 
-def _get_customer_by_id(db: Session, customer_id: int) -> Customer:
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
-    if not customer:
-        raise HTTPException(
-            status_code=404, detail=f"Customer with ID {customer_id} not found"
+def _get_customer_by_id(db: Session, customer_id: int, actor: User | None = None) -> Customer:
+    """A customer by id. Anyone but a global admin only reaches customers of jobs in their scope."""
+    query = db.query(Customer).filter(Customer.id == customer_id)
+    scope = supervisor_ids(db, actor) if actor is not None else None
+    if scope is not None:
+        query = query.filter(
+            Customer.id.in_(db.query(Job.customer_id).filter(Job.admin_assigned.in_(scope)))
         )
+    customer = query.first()
+    if not customer:
+        raise HTTPException(status_code=404, detail="We could not find that customer.")
     return customer
 
 
@@ -176,13 +197,13 @@ def get_job_by_id(db: Session, job_id: int, user_id: int = None):
         ).first()
         if not job:
             raise HTTPException(
-                status_code=404, detail=f"Job with ID {job_id} not found"
+                status_code=404, detail="We could not find that job."
             )
         actor = db.get(User, user_id) if user_id is not None else None
         allowed = supervisor_ids(db, actor) if actor else ([user_id] if user_id is not None else None)
         if allowed is not None and job.user_id not in allowed:
             raise HTTPException(
-                status_code=403, detail="Not authorized to access this job"
+                status_code=403, detail="This job is not on your list."
             )
         return job
     except HTTPException:
@@ -317,7 +338,7 @@ def get_ip_job_by_id(
         if not job:
             raise HTTPException(
                 status_code=404,
-                detail="Job not found or not assigned to you",
+                detail="We could not find this job on your list.",
             )
         if mutating:
             require_open(job)
@@ -338,7 +359,7 @@ def _validate_supervisor(db: Session, admin_id: int | None) -> None:
     supervisor = db.query(User).filter(User.id == admin_id).first()
     if not supervisor:
         raise HTTPException(
-            status_code=404, detail=f"Supervisor with ID {admin_id} not found"
+            status_code=404, detail="We could not find that supervisor."
         )
     if is_manager(supervisor):
         raise HTTPException(
@@ -347,7 +368,7 @@ def _validate_supervisor(db: Session, admin_id: int | None) -> None:
     if not supervisor.is_active or not supervisor.is_approved:
         raise HTTPException(
             status_code=400,
-            detail=f"Supervisor {admin_id} is not an active, approved admin",
+            detail="That supervisor is not active or not approved yet.",
         )
 
 
@@ -356,9 +377,9 @@ def _validate_ip_for_supervisor(
 ) -> ip:
     ip_user = db.get(ip, ip_id)
     if not ip_user:
-        raise HTTPException(status_code=404, detail=f"IP with ID {ip_id} not found")
+        raise HTTPException(status_code=404, detail="We could not find that installer.")
     if not ip_user.is_id_verified:
-        raise HTTPException(status_code=400, detail=f"IP {ip_id} is not verified")
+        raise HTTPException(status_code=400, detail="That installer's ID is not approved yet.")
     if supervisor_id is None or not is_admin_allowed_for_ip(db, ip_id, supervisor_id):
         raise HTTPException(
             status_code=403,
@@ -476,7 +497,7 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
 
         customer_id = job_data.pop("customer_id", None)
         if customer_id is not None:
-            customer = _get_customer_by_id(db, customer_id)
+            customer = _get_customer_by_id(db, customer_id, actor)
             # Ignore free-text customer payload when an explicit customer_id is supplied.
             job_data.pop("customer_name", None)
             job_data.pop("customer_phone", None)
@@ -502,7 +523,15 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
         job_rate_val = job_data.pop("rate", None)
         if not is_superadmin:
             # Supervisors get rates from a rate card only; the manager sees it at approval.
+            if job_rate_id is None:
+                raise HTTPException(
+                    status_code=422, detail="Choose a rate card for this job."
+                )
             job_rate_val = None
+        elif job_rate_id is None and job_rate_val is None:
+            raise HTTPException(
+                status_code=422, detail="Choose a rate card or type a rate."
+            )
         job_data.pop("status", None)
 
         if job_rate_id is not None:
@@ -602,6 +631,7 @@ def update_job(
     """Update job details, customer, and manual type/rate fields."""
     try:
         db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
+        require_open(db_job)
 
         update_data = job_update.model_dump(exclude_unset=True)
         if "status" in update_data:
@@ -693,7 +723,7 @@ def update_job(
             )
         }
         if customer_id_provided:
-            customer = _get_customer_by_id(db, customer_id) if customer_id is not None else None
+            customer = _get_customer_by_id(db, customer_id, db.get(User, admin_id) if admin_id else None) if customer_id is not None else None
             db_job.customer_id = customer.id if customer else None
             if is_superadmin and customer:
                 _upsert_customer(db, existing_customer=customer, **customer_updates)
@@ -708,7 +738,10 @@ def update_job(
 
         previous_job_type = db_job.job_type
         job_rate_id = update_data.pop("job_rate_id", None)
-        if job_rate_id is None and "rate" in update_data and not is_superadmin:
+        if job_rate_id is None and not is_superadmin and (
+            update_data.get("rate") is not None or update_data.get("type") is not None
+        ):
+            # A typed type or rate would bypass the rate card, so only managers may.
             raise HTTPException(
                 status_code=403,
                 detail="Only a manager can set a custom rate. Pick a rate card.",
@@ -769,6 +802,13 @@ def update_job(
                 setattr(db_job, target, update_data[source])
 
         pin_job_from_pincode(db_job, db_job.customer.pincode if db_job.customer else None)
+        if db_job.status == "creation_rejected" and not is_superadmin:
+            # A supervisor fixing a rejected job sends it back for approval.
+            db_job.status = "pending_approval"
+            db.add(JobStatusLog(
+                job_id=job_id, status="pending_approval", created_at=datetime.utcnow(),
+                notes="Sent again for approval", actor_type="admin", actor_id=admin_id,
+            ))
         db.commit()
         db.refresh(db_job)
         return db_job
@@ -788,10 +828,13 @@ def delete_job(
     try:
         db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
 
-        if db_job.status not in {"pending_approval", "created", "creation_rejected"} or any(
+        # Recorded work (attendance, GRN, invoice, ticked checklist items) is evidence:
+        # refuse with a reason instead of letting Postgres fail on the foreign key.
+        has_work = any(
             db.query(model.id).filter(model.job_id == job_id).first()
-            for model in (DailyAttendance, InvoiceRequest, SiteGRN)
-        ):
+            for model in (DailyAttendance, InvoiceRequest, SiteGRN, JobChecklistItemStatus)
+        )
+        if db_job.status not in {"pending_approval", "created", "creation_rejected"} or has_work:
             raise HTTPException(
                 status_code=409,
                 detail="This job has work recorded. Close it instead.",
@@ -820,6 +863,19 @@ def delete_job(
             synchronize_session=False
         )
         db.query(RosterVisit).filter_by(job_id=job_id).delete(synchronize_session=False)
+        # Rows without ON DELETE CASCADE that still point at the job.
+        db.query(RosterClearedSlot).filter_by(job_id=job_id).delete(synchronize_session=False)
+        db.query(JobActiveDay).filter_by(job_id=job_id).delete(synchronize_session=False)
+        db.query(MediaDocument).filter(
+            MediaDocument.owner_type == "job_completion", MediaDocument.owner_id == job_id
+        ).delete(synchronize_session=False)
+        # A supervisor's presence mark outlives the job; it just stops naming it.
+        db.query(AdminAttendance).filter_by(matched_job_id=job_id).update(
+            {"matched_job_id": None}, synchronize_session=False
+        )
+        db.query(OTPSession).filter_by(job_id=job_id).update(
+            {"job_id": None}, synchronize_session=False
+        )
         db.delete(db_job)
         db.commit()
         return {"message": "Job deleted successfully"}
@@ -863,12 +919,12 @@ def validate_job_start(
     if db_job.status == "pending_approval":
         raise HTTPException(
             status_code=400,
-            detail="Job is pending superadmin approval and cannot be started yet.",
+            detail="This job is waiting for approval and cannot be started yet.",
         )
     if db_job.status not in {"created", "paused", "in_progress"}:
         raise HTTPException(
             status_code=400,
-            detail=f"Job cannot be started. Current status: {db_job.status}",
+            detail=f"This job cannot be started because it is {_status_word(db_job.status)}.",
         )
 
     if not db_job.assigned_ip_id and not has_supervisor_roster(db, job_id) and not db.query(JobRosterEntry.id).filter_by(
@@ -876,7 +932,7 @@ def validate_job_start(
     ).first():
         raise HTTPException(
             status_code=400,
-            detail="Cannot start job: assign a mapped IP or roster a supervisor first.",
+            detail="Add an installer or schedule a supervisor visit before starting this job.",
         )
     # No GRN prerequisite on start: receiving the material is the grn job's own work,
     # so it is only checked at completion.
@@ -948,22 +1004,99 @@ def start_job(
 
 
 def count_man_days(db: Session, job_id: int) -> int:
-    """Distinct installer-days on days a supervisor started the job."""
+    """Distinct (day, installer) with a check-in on a day a supervisor started the job."""
     # Distinct pairs counted in Python: SQLite cannot count a distinct tuple.
     pairs = (
-        db.query(JobRosterEntry.work_date, JobRosterEntry.ip_user_id)
+        db.query(DailyAttendance.attendance_date, DailyAttendance.ip_user_id)
         .join(
             JobActiveDay,
             and_(
-                JobActiveDay.job_id == JobRosterEntry.job_id,
-                JobActiveDay.work_date == JobRosterEntry.work_date,
+                JobActiveDay.job_id == DailyAttendance.job_id,
+                JobActiveDay.work_date == DailyAttendance.attendance_date,
             ),
         )
-        .filter(JobRosterEntry.job_id == job_id)
+        .filter(
+            DailyAttendance.job_id == job_id,
+            DailyAttendance.attendance_type == "check_in",
+            DailyAttendance.ip_user_id.isnot(None),
+        )
         .distinct()
         .all()
     )
     return len(pairs)
+
+
+def start_jobs_today(db: Session, actor: User, job_ids: list[int] | None = None) -> dict:
+    """Start several jobs for today with one action. One failure never stops the rest.
+
+    job_ids=None means every job in the actor's scope that is waiting for today's start.
+    """
+    today = now_ist().date()
+    scope = supervisor_ids(db, actor)
+    query = db.query(Job).filter(Job.status.in_(("created", "in_progress", "paused")))
+    if scope is not None:
+        query = query.filter(Job.admin_assigned.in_(scope))
+    if job_ids is not None:
+        query = query.filter(Job.id.in_(job_ids))
+    jobs = [
+        job for job in query.order_by(Job.id).all()
+        if not (job.status == "in_progress" and job.started_on == today)
+    ]
+    started, skipped = [], []
+    for job in jobs:
+        entry = {"id": job.id, "name": job.name or f"Job #{job.id}"}
+        try:
+            start_job(db, job.id, admin_id=actor.id, is_superadmin=is_manager(actor))
+            started.append(entry)
+        except HTTPException as exc:
+            db.rollback()
+            skipped.append({**entry, "reason": str(exc.detail)})
+    if job_ids is not None:
+        # Asked for by id but not startable: say why instead of dropping them silently.
+        seen = {item["id"] for item in (*started, *skipped)}
+        for job in db.query(Job).filter(Job.id.in_(job_ids)).all():
+            if job.id in seen:
+                continue
+            name = job.name or f"Job #{job.id}"
+            if scope is not None and job.admin_assigned not in scope:
+                skipped.append({"id": job.id, "name": name, "reason": "This job is not on your list."})
+            elif job.status == "in_progress" and job.started_on == today:
+                skipped.append({"id": job.id, "name": name, "reason": "Already started today."})
+            else:
+                skipped.append({"id": job.id, "name": name, "reason": f"This job is {_status_word(job.status)}."})
+    return {"started": started, "skipped": skipped}
+
+
+def job_summary_counts(db: Session, actor: User) -> dict:
+    """True counts by stage for the jobs the actor can see (rejected jobs are left out)."""
+    query = db.query(Job.status, func.count(Job.id)).group_by(Job.status)
+    scope = supervisor_ids(db, actor)
+    if scope is not None:
+        query = query.filter(Job.admin_assigned.in_(scope))
+    by_status = dict(query.all())
+    counts = {
+        "not_started": by_status.get("created", 0),
+        "working": by_status.get("in_progress", 0),
+        "paused": by_status.get("paused", 0),
+        "done": by_status.get("completed", 0),
+        "waiting_approval": by_status.get("pending_approval", 0),
+    }
+    return {**counts, "total": sum(counts.values())}
+
+
+def attach_rejection_reasons(db: Session, jobs) -> None:
+    """Set job.rejection_reason (latest rejection note) on rejected jobs, None elsewhere."""
+    rejected = [job.id for job in jobs if job.status == "creation_rejected"]
+    reasons: dict[int, str] = {}
+    if rejected:
+        for job_id, notes in (
+            db.query(JobStatusLog.job_id, JobStatusLog.notes)
+            .filter(JobStatusLog.job_id.in_(rejected), JobStatusLog.status == "creation_rejected")
+            .order_by(JobStatusLog.created_at, JobStatusLog.id)
+        ):
+            reasons[job_id] = notes
+    for job in jobs:
+        job.rejection_reason = reasons.get(job.id)
 
 
 def pause_overnight_jobs(db: Session) -> int:
@@ -993,15 +1126,18 @@ def pause_job_today(db: Session, job: Job, admin_id: int | None) -> Job:
     _lock_job(db, job.id)
     today = now_ist().date()
     if job.status not in {"created", "in_progress", "paused"}:
-        raise HTTPException(status_code=409, detail="Only live sites can be paused for today")
+        raise HTTPException(status_code=409, detail="Only a job that is not started, working or paused can be paused for today.")
     today_rows = db.query(JobRosterEntry).filter(
         JobRosterEntry.job_id == job.id, JobRosterEntry.work_date == today
     )
-    row_ids = [row.id for row in today_rows]
-    if row_ids and db.query(DailyAttendance.id).filter(DailyAttendance.roster_entry_id.in_(row_ids)).first():
+    # Attendance counts whether or not it hangs off a schedule row (direct assignment).
+    if db.query(DailyAttendance.id).filter(
+        DailyAttendance.job_id == job.id,
+        DailyAttendance.attendance_date == today,
+    ).first():
         raise HTTPException(
             status_code=409,
-            detail="Someone already checked in here today, so today cannot be paused",
+            detail="Someone has already checked in here today, so today cannot be paused.",
         )
     today_rows.delete(synchronize_session=False)
     db.query(SupervisorRosterEntry).filter(
@@ -1047,7 +1183,7 @@ def pause_job(
         if db_job.status not in {"created", "in_progress"}:
             raise HTTPException(
                 status_code=400,
-                detail=f"Only jobs that are created or in progress can be paused. Current status: {db_job.status}",
+                detail=f"Only jobs that are not started or working can be paused. This job is {_status_word(db_job.status)}.",
             )
 
         if db_job.assigned_ip_id:
@@ -1104,10 +1240,13 @@ def validate_job_completion(
     """
     _lock_job(db, job_id)
     db_job = get_job_by_id(db, job_id, user_id=actor_scope_id(db, admin_id, is_superadmin))
-    if db_job.status != "in_progress":
+    if db_job.status not in {"in_progress", "paused"}:
         raise HTTPException(
             status_code=400,
-            detail="This job cannot be closed now. The installer has to check in and start work first." if db_job.status in ("created", "paused") else "This job is already closed.",
+            detail={
+                "created": "Start this job before closing it.",
+                "completed": "This job is already closed.",
+            }.get(db_job.status, f"This job cannot be closed because it is {_status_word(db_job.status)}."),
         )
 
     # What closes a job depends on its type: installation files handover, NCR and a
@@ -1302,7 +1441,11 @@ def approve_job_creation(
         if db_job.status != "pending_approval":
             raise HTTPException(
                 status_code=400,
-                detail=f"Job is not pending approval. Current status: {db_job.status}",
+                detail=f"This job is not waiting for approval. It is {_status_word(db_job.status)}.",
+            )
+        if db_job.rate is None:
+            raise HTTPException(
+                status_code=422, detail="Add a rate before approving this job."
             )
         owner = db.get(User, db_job.admin_assigned) if db_job.admin_assigned else None
         if supervisor_id is None and (owner is None or is_manager(owner)):
@@ -1351,7 +1494,7 @@ def reject_job_creation(
         if db_job.status != "pending_approval":
             raise HTTPException(
                 status_code=400,
-                detail=f"Job is not pending approval. Current status: {db_job.status}",
+                detail=f"This job is not waiting for approval. It is {_status_word(db_job.status)}.",
             )
         db_job.status = "creation_rejected"
         db.add(

@@ -15,7 +15,12 @@ export function jobStatusMeta(status?: string | null): { label: string; tone: St
   return JOB_STATUS[status] ?? { label: status.replaceAll('_', ' '), tone: 'neutral' };
 }
 
-const todayIST = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+export const todayIST = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+/** A live job the supervisor has not started today (never started, paused overnight, or past midnight). Installers cannot check in until it is. */
+export function notStartedToday(job: { status?: string | null; started_on?: string | null; paused_on?: string | null }): boolean {
+  return ['created', 'paused', 'in_progress'].includes(job.status ?? '') && job.started_on !== todayIST() && !isPausedToday(job);
+}
 
 export function needsDailyStart(job: { status?: string | null; started_on?: string | null; paused_on?: string | null }): boolean {
   return job.status === 'in_progress' && job.started_on !== todayIST() && !isPausedToday(job);
@@ -36,9 +41,11 @@ export function isJobLate(job: { status?: string | null; start_date?: string | n
   );
 }
 
-/** The one badge a job wears: its status, or "Late · not started" with a warning tone when it is behind. */
-export function jobStatusLabel(job: { status?: string | null; start_date?: string | null; delivery_date?: string | null; paused_on?: string | null }): { label: string; tone: Status } {
+/** The one badge a job wears: its status, "Not started today" when it needs its daily start, or "Late · not started" when it is behind. */
+export function jobStatusLabel(job: { status?: string | null; start_date?: string | null; delivery_date?: string | null; paused_on?: string | null; started_on?: string | null }): { label: string; tone: Status } {
   if (isPausedToday(job)) return { label: 'Paused today', tone: 'neutral' };
+  // A job that ran before and has not been started today reads the same whether midnight paused it or not.
+  if (['paused', 'in_progress'].includes(job.status ?? '') && 'started_on' in job && notStartedToday(job)) return { label: 'Not started today', tone: 'neutral' };
   const meta = jobStatusMeta(job.status ?? 'created');
   return isJobLate(job) ? { label: `Late · ${meta.label.toLowerCase()}`, tone: 'warning' } : meta;
 }
@@ -52,3 +59,21 @@ const JOB_TYPE_LABEL: Record<string, string> = {
 };
 export const jobTypeLabel = (type?: string | null) =>
   type ? JOB_TYPE_LABEL[type.trim().toLowerCase().replace(/\s+/g, '_')] ?? type.replaceAll('_', ' ') : '—';
+
+/** One date format everywhere: "10 Dec 2026". Accepts YYYY-MM-DD or an ISO timestamp. */
+export const formatDate = (value?: string | null): string => {
+  if (!value) return '—';
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00+05:30`) : new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+};
+
+/** Who is on a job, in words: the assigned installer, a scheduled one, the supervisor alone, or nobody yet. */
+export function installerLabel(job: {
+  assigned_ip?: { first_name?: string | null; last_name?: string | null; phone_number?: string | null } | null;
+  installer_rostered?: boolean; supervisor_rostered?: boolean;
+}): string {
+  const ip = job.assigned_ip;
+  const name = ip ? `${ip.first_name ?? ''} ${ip.last_name ?? ''}`.trim() || ip.phone_number || '' : '';
+  return name || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor only' : 'No installer yet');
+}

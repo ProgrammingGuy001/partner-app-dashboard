@@ -1,6 +1,6 @@
 # Partner app: flow specification
 
-**Status:** agreed with the product owner on 2026-12-10.
+**Status:** agreed with the product owner on 2026-12-10. Updated 2026-12-14 for daily start, the midnight pause and retired automatic schedules (A7–A14).
 
 This document describes how the system **must** behave. Where today's code differs, the rule is tagged with the approved fix, for example **(F4)**. Details of each fix are in `FIXES.md`. The decisions behind them are in `AMBIGUITIES.md` and `ASSUMPTIONS.md`.
 
@@ -19,9 +19,12 @@ This document describes how the system **must** behave. Where today's code diffe
 1.2. The API runs migrations at start-up. If they fail, the API must not start.
 
 1.3. Scheduled jobs run inside the API process:
+- **00:00 IST:** pause every running job overnight. A supervisor starts it again each working day (6.3, A7).
 - **00:05 IST:** close yesterday's open check-ins (see 7.8).
-- **00:15 IST and at start-up:** extend the rosters of open-ended jobs.
-- **Every 5 minutes, and on each roster change:** send customer WhatsApp visit notices.
+- **Every 5 minutes, and on each schedule change:** send customer WhatsApp visit notices. Paused jobs get none (8.6).
+- **Every 5 minutes:** sync each admin's Google Sheet, when Sheets is configured.
+
+Schedules are no longer filled automatically (A8).
 
 1.4. Rate limits are per client IP. The API must see the real client IP from nginx (config check **F33**).
 
@@ -32,7 +35,7 @@ This document describes how the system **must** behave. Where today's code diffe
 | Role | Who | Sees | Can additionally |
 |---|---|---|---|
 | Supervisor | Field supervisor | Own jobs, own installers | Create jobs (they wait for approval), roster, review checklists, close own jobs, mark own attendance |
-| City ops | Manages a group of supervisors | Jobs and installers of mapped supervisors | Approve or reject jobs, Sunday requests and POs (not their own PO or bill, **F39**); manage mapped supervisors on Team |
+| City ops | Manages a group of supervisors | Jobs and installers of mapped supervisors | Approve or reject jobs, Sunday requests and POs (not their own PO or bill, **F39**); manage mapped supervisors on Team; type a custom rate and incentive; approve and map installers in scope (A13) |
 | Superadmin | Operations head | Everything | Rate cards, checklist templates, slot hours, installer approval and mapping, mark attendance for someone, see full installer KYC (**F2**), reopen a closed job (**F12**), approve own PO |
 | Dev | Engineering | Everything | Dev page: accounts, sessions, audit log, attendance backfill, account removal |
 | Installer (IP) | Field installer, internal or external | Own jobs, today's roster, own attendance | Check in and out, checklist evidence, requisites |
@@ -117,9 +120,10 @@ This document describes how the system **must** behave. Where today's code diffe
 - The **Odoo CRM webhook** creates it as `pending_approval`, parked on a superadmin.
 
 ### 6.2 Rate
-- Supervisors must pick a **rate card**. They cannot type a rate, on create or on edit (**F5**).
-- Managers may type a custom rate.
-- Incentive is set by superadmins only.
+- Supervisors must pick a **rate card**. They cannot type a rate or a type without one, on create or on edit (**F5**).
+- Managers (city ops included) must pick a rate card or type a custom rate.
+- A job without a rate cannot be approved.
+- Incentive is set by managers (A13).
 
 ### 6.3 Status machine
 `created` and `paused` mean the job hasn't started or is on hold.
@@ -130,17 +134,21 @@ stateDiagram-v2
   [*] --> created
   pending_approval --> created: manager approves (picks a real supervisor if owned by a manager, F37)
   pending_approval --> creation_rejected: manager rejects with reason
-  created --> in_progress: start, or the installer's or a mark-for check-in
-  paused --> in_progress: start only (a check-in is refused, F11)
-  in_progress --> paused: pause (deletes future roster rows)
+  created --> in_progress: supervisor starts it (today)
+  paused --> in_progress: supervisor starts it (today)
+  in_progress --> paused: pause, or the 00:00 IST overnight pause
   in_progress --> completed: supervisor closes (6.4)
+  paused --> completed: supervisor closes (6.4, A10)
   completed --> in_progress: superadmin reopens, with reason (F12)
 ```
 
 - Status changes **only** through these actions. Editing a job cannot change its status (**F4**).
+- **Daily start (A7):** only a supervisor starts a job, and must start it again on each working day. A check-in never starts a job. Home offers "Start today's jobs" to start every eligible job in scope at once.
+- **Man-days (A9):** the number of distinct installers who checked in, per day the job was started.
 - Pause-today:
   - marks today as paused and removes today's roster rows;
   - keeps the status;
+  - blocks every check-in for today, with or without a schedule entry (A11);
   - is refused once anyone has checked in.
 
 ### 6.4 Closing a job
@@ -153,6 +161,8 @@ The required documents depend on the job type:
 | measurement, site_readiness, site_validation | Site report |
 | grn | **One created GRN; no documents** (**F32**) |
 | every other type (installation …) | Handover, NCR, project report |
+
+A job can be closed from `in_progress` or `paused` (A10).
 
 Other rules when closing:
 - Unapproved checklist items do not block closing. They are listed as warnings.
@@ -191,14 +201,13 @@ Otherwise the API returns 409 "This job has work recorded. Close it instead." (*
 4. Optional notes.
 
 ### 7.3 Visit selection
-- The installer checks in against today's roster entry for that job.
-- A job that holds both slots today is one visit, marked on the first slot.
-- Without a roster entry, the installer must be directly assigned to the job.
+- The installer checks in against today's schedule entry for that job.
+- A job that holds several entries today is one visit, marked on the first.
+- Without a schedule entry, the installer must be directly assigned to the job. The installer app lists those jobs too (A8).
 
 ### 7.4 Which jobs allow check-in
-- Check-in is allowed only on `created` and `in_progress` jobs.
-- `paused`, `pending_approval` and closed jobs refuse it with a reason (**F11**).
-- The first check-in starts a `created` job.
+- Check-in is allowed only on an `in_progress` job that a supervisor started today (A7, A12).
+- `created`, `paused`, `pending_approval`, paused-today and closed jobs refuse it. The installer app says why and offers a call to the supervisor.
 
 ### 7.5 Geofence
 The distance from the site is recorded and shown, and a warning appears when it is far. A check-in is **never** refused for distance (S5).
@@ -208,7 +217,7 @@ The distance from the site is recorded and shown, and a warning appears when it 
 - There is no "late" or "overdue report" status (**F31**).
 
 ### 7.7 Reports
-- A report is never required.
+- A report is never required. Days without one are shown as information only, never as overdue or as needing attention (A14).
 - A check-out without one can get a report later. This works on manual and automatic check-outs (**F10**, **F44**).
 
 ### 7.8 Midnight close
@@ -219,7 +228,7 @@ The distance from the site is recorded and shown, and a warning appears when it 
 ### 7.9 Supervisors
 - A supervisor marks **present** with a photo and GPS. There is no check-out.
 - Marking more than once a day is allowed.
-- The mark is matched to the nearest open job (S8).
+- The mark is matched to the nearest `created`, `in_progress` or `paused` job in the supervisor's own scope (S8).
 
 ### 7.10 Superadmin "Mark for someone"
 - Marks today, at the site pin, with a required reason and no photo. The mark is labelled as superadmin-marked.
@@ -251,15 +260,11 @@ The distance from the site is recorded and shown, and a warning appears when it 
 - the job is `created`, `in_progress` or `paused`;
 - the date is not in the past and falls within the job's dates.
 
-8.2. **Default rows:**
-- An installation job gets both slots each day.
-- Other types get the slot matching their hours.
-- Open-ended jobs are filled 42 days ahead, and the window is extended nightly.
+8.2. **No automatic rows (A8):** schedules are entered by supervisors. The form pre-fills the slot hours and the job's assigned installer. A directly assigned installer can work without a schedule entry (7.3).
 
-8.3. **Deleting a visit** (one roster entry):
-- The slot stays empty. The nightly refill does not put the default back (**F19**).
-- Clear works the same way.
-- A row with attendance can't be swapped, deleted or cleared.
+8.3. **Deleting a visit:**
+- The entry is removed; nothing refills it.
+- A row with attendance can't be swapped, deleted or cleared. This includes supervisor rows.
 
 8.4. **Moving an installer:** if they are already rostered elsewhere in that slot, the move must be confirmed.
 
@@ -268,6 +273,7 @@ The distance from the site is recorded and shown, and a warning appears when it 
 - The change applies to new rows only.
 
 8.6. **WhatsApp to the customer:**
+- No notice is sent while the job is paused or paused today.
 - New visit: a notice, then a reminder. Each is sent at most once and is claimed before sending, so a failed send is not retried.
 - Swapping the installer sends a fresh notice, because the notice names the installer and their phone (S22).
 

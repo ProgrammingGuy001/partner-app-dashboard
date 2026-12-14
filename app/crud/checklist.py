@@ -84,7 +84,7 @@ def get_ism_job_checklist(db: Session, job_id: int, checklist_id: int) -> JobChe
 def _ensure_job_checklist_item_link(db: Session, job_id: int, checklist_item_id: int) -> ChecklistItem:
     item = get_checklist_item(db, checklist_item_id)
     if not item:
-        raise HTTPException(status_code=404, detail=f"Checklist item {checklist_item_id} not found")
+        raise HTTPException(status_code=404, detail="We could not find that checklist item.")
 
     job_checklist = (
         db.query(JobChecklist)
@@ -127,7 +127,7 @@ def validate_checklist_ids(db: Session, checklist_ids: list[int] | None) -> list
     found = {row.id for row in db.query(Checklist.id).filter(Checklist.id.in_(unique_ids))}
     missing = [checklist_id for checklist_id in unique_ids if checklist_id not in found]
     if missing:
-        raise HTTPException(status_code=404, detail=f"Checklist IDs not found: {missing}")
+        raise HTTPException(status_code=404, detail="Some of those checklists no longer exist. Refresh and try again.")
     return unique_ids
 
 
@@ -310,7 +310,7 @@ def create_job_checklist_item_status(
     # Verify Job existence
     job = db.query(Job).filter(Job.id == status.job_id).first()
     if not job:
-        raise HTTPException(status_code=404, detail=f"Job {status.job_id} not found")
+        raise HTTPException(status_code=404, detail="We could not find that job.")
     _ensure_job_checklist_item_link(db, status.job_id, status.checklist_item_id)
 
     create_data = status.model_dump()
@@ -336,7 +336,7 @@ def update_job_checklist_item_status(
         # Create new if not exists (Upsert)
         job = db.query(Job).filter(Job.id == job_id).first()
         if not job:
-            raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
+            raise HTTPException(status_code=404, detail="We could not find that job.")
 
         create_data = status.model_dump(exclude_unset=True)
         if create_data.get('review_status') == 'approved' or create_data.get('is_approved') is True:

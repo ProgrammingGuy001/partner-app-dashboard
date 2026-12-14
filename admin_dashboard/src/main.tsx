@@ -8,6 +8,7 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LanguageGate } from './components/LanguageGate.tsx';
 import { AppStatus } from './components/AppStatus.tsx';
+import { setSessionEndedHandler } from './api/axios';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -21,6 +22,13 @@ const queryClient = new QueryClient({
     },
     mutations: { retry: false },
   },
+});
+
+// F27: a session that cannot be renewed clears cached data and returns to sign-in.
+setSessionEndedHandler(() => {
+  if (window.location.pathname.startsWith('/login')) return;
+  queryClient.clear();
+  window.location.replace('/login?session=ended');
 });
 
 // Refresh open job screens just after the midnight IST pause, without reloading forms.

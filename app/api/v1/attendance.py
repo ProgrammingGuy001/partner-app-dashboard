@@ -29,7 +29,8 @@ from app.model.media_document import MediaDocument
 from app.services.upload_service import read_validated_upload
 from app.utils.attendance_policy import (
     attendance_business_date,
-    job_paused_for_check_in,
+    CHECK_IN_BLOCK_MESSAGES,
+    check_in_block_reason,
     ensure_attendance_window_open,
     is_sunday,
 )
@@ -99,11 +100,14 @@ async def record_independent_attendance(
     roster_entry = None
     span_start = span_end = None
     if roster_entry_id is not None:
-        roster_entry = db.query(JobRosterEntry).filter(
+        entry_query = db.query(JobRosterEntry).filter(
             JobRosterEntry.id == roster_entry_id,
             JobRosterEntry.ip_user_id == current_user.id,
-            JobRosterEntry.work_date == business_date,
-        ).first()
+        )
+        if attendance_type == "check_in":
+            # A report for an earlier day (after midnight) still finds its own entry.
+            entry_query = entry_query.filter(JobRosterEntry.work_date == business_date)
+        roster_entry = entry_query.first()
         if not roster_entry:
             raise HTTPException(status_code=404, detail="We could not find your job for today. Ask your supervisor to check the roster.")
         if job_id is not None and job_id != roster_entry.job_id:
@@ -113,7 +117,7 @@ async def record_independent_attendance(
         # A job holding both slots today is one visit, not two. Attendance is marked
         # once, against the first half, and runs until the last slot ends.
         span = day_entries(
-            db, ip_user_id=current_user.id, job_id=job_id, work_date=business_date
+            db, ip_user_id=current_user.id, job_id=job_id, work_date=roster_entry.work_date
         )
         if roster_entry.id != span[0].id:
             raise HTTPException(
@@ -135,9 +139,10 @@ async def record_independent_attendance(
         slot_start=span_start if roster_entry else (job.slot_start if job else None),
     )
     # Only the supervisor starts a job; checking out works whatever state it is in.
-    if job and attendance_type == "check_in" and job_paused_for_check_in(job, business_date):
-        raise HTTPException(status_code=409, detail="This job is paused. Ask your supervisor to resume it before you check in.")
-    if job and attendance_type == "check_in" and job.status not in {"created", "in_progress"}:
+    block = check_in_block_reason(job, business_date) if job and attendance_type == "check_in" else None
+    if block in CHECK_IN_BLOCK_MESSAGES:
+        raise HTTPException(status_code=409, detail=CHECK_IN_BLOCK_MESSAGES[block])
+    if block == "closed":
         raise HTTPException(
             status_code=409,
             detail=(
@@ -214,6 +219,10 @@ async def record_independent_attendance(
                 and not check_out.report_document_url
             )
 
+        # "Add report" on a day whose check-out already has one: say so, never start a new day.
+        latest_out = check_outs.get(check_ins[0].attendance_date) if check_ins else None
+        if filing_report and latest_out is not None and latest_out.report_document_url:
+            raise HTTPException(status_code=409, detail="A report was already sent for this day.")
         checked_in = next((record for record in check_ins if open_for(record)), None)
         if not checked_in:
             raise HTTPException(status_code=409, detail="You have not checked in yet. Check in first, then check out.")
@@ -331,6 +340,8 @@ async def record_independent_attendance(
         record = reportless_check_out
         record.report_document_url = report_document_url
         record.report_data = parsed_report.model_dump() if parsed_report else None
+        # An automatic check-out has no photo; give it this one. A manual one keeps its own.
+        record.photo_url = record.photo_url or photo_url
         # checkout_source stays as it was: an auto check-out is still a day nobody checked out.
         try:
             db.commit()

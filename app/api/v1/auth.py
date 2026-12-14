@@ -39,6 +39,14 @@ from app.api.cookie_security import cookie_bearer
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
+def _check_send_limit(request: Request, phone_number: str) -> None:
+    """Same answer for every number: known or not, the 4th request is refused."""
+    try:
+        OTPService.check_send_allowed(request.client.host if request.client else "unknown", phone_number)
+    except OTPRateLimited as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+
+
 def _send_login_otp(db: Session, phone_number: str, first_name: str) -> dict:
     try:
         return OTPService.send_otp(db, phone_number, first_name)
@@ -89,6 +97,7 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
 
     # Uniform response whether or not the phone is registered — prevents
     # attackers probing which numbers have accounts (no SMS sent for unknown numbers).
+    _check_send_limit(request, phone_number)
     user = db.query(ip).filter(ip.phone_number == phone_number).first()
     if user:
         first_name = user.first_name.split()[0] if user.first_name else "User"
@@ -167,6 +176,7 @@ def resend_otp(request: Request, login_data: LoginRequest, db: Session = Depends
         phone_number = '91' + phone_number
 
     # Uniform response — see login().
+    _check_send_limit(request, phone_number)
     user = db.query(ip).filter(ip.phone_number == phone_number).first()
     if user:
         first_name = user.first_name.split()[0] if user.first_name else "User"
@@ -247,14 +257,9 @@ def read_users_me(current_user: Union[ip, User] = Depends(get_current_user)):
 
 
 @router.post("/logout")
-def logout(
-    request: Request,
-    response: Response,
-    current_user: Union[ip, User] = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-
-    # Clear cookie first
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    """End this device's session. Needs no live access token: an expired one must still
+    be able to log out, so the refresh token in the cookie is what gets revoked."""
     clear_cookie(response, key=settings.IP_AUTH_COOKIE_NAME)
     # Legacy cleanup for older cookie name.
     clear_cookie(response, key="access_token")
@@ -265,15 +270,5 @@ def logout(
     if token:
         revoke_refresh_token(db, token)
 
-    if isinstance(current_user, ip):
-        # Do NOT reset is_phone_verified — that flag records a permanent one-time
-        # verification of the phone number. Session termination is handled entirely
-        # by the deleted cookies and JWT expiry above.
-        message = f"User with phone number {current_user.phone_number} logged out successfully."
-    elif isinstance(current_user, User):
-        message = f"User with email {current_user.email} logged out successfully."
-    else:
-        # Fallback for any other user types that might be introduced
-        message = "User logged out successfully."
-
-    return {"message": message}
+    # Do NOT reset is_phone_verified: that flag records a permanent one-time check.
+    return {"message": "Logged out successfully."}

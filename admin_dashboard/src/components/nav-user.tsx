@@ -62,7 +62,7 @@ export function NavUser({
             >
               <Avatar className="size-8 rounded-full">
                 <AvatarFallback className="rounded-full bg-secondary text-xs font-semibold text-secondary-foreground">
-                  {user.is_superadmin ? 'SA' : 'AD'}
+                  {user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '?'}
                 </AvatarFallback>
               </Avatar>
               <div className="grid flex-1 text-left text-sm leading-tight ml-0.5">
@@ -87,7 +87,7 @@ export function NavUser({
               <div className="flex items-center gap-2 px-1 py-1.5 text-left text-sm">
                 <Avatar className="h-8 w-8 rounded-lg">
                   <AvatarFallback className="rounded-lg">
-                    {user.is_superadmin ? 'SA' : 'AD'}
+                    {user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '?'}
                   </AvatarFallback>
                 </Avatar>
                 <div className="grid flex-1 text-left text-sm leading-tight">

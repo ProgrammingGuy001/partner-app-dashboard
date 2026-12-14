@@ -27,8 +27,8 @@ export default function SundayRequests() {
     <div className="flex flex-col gap-5 sm:gap-6">
       <PageHeader
         title="Sunday requests"
-        description="Sunday is a day off. A rejected or waiting request marks that day in attendance and in the payroll spreadsheet."
-        actions={!global ? <Button onClick={() => setAskOpen(true)}>Ask to work on a Sunday</Button> : undefined}
+        description="Sunday work is always recorded. A request that is waiting or not approved is marked in attendance and in the payroll spreadsheet."
+        actions={!global ? <Button onClick={() => setAskOpen(true)}>Tell us about Sunday work</Button> : undefined}
       />
 
       {requests.isError ? (
@@ -43,7 +43,7 @@ export default function SundayRequests() {
       <Card>
         <CardHeader>
           <CardTitle className="text-lg">Waiting for a decision</CardTitle>
-          {global ? <CardDescription>The person has already checked in. Rejecting the request does not delete their attendance.</CardDescription> : null}
+          {global ? <CardDescription>The person has already checked in. Marking it as not approved does not delete their attendance.</CardDescription> : null}
         </CardHeader>
         <CardContent className="divide-y">
           {requests.isLoading ? <Skeleton className="h-12 w-full" /> : null}

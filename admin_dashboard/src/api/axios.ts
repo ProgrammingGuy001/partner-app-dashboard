@@ -21,6 +21,10 @@ const getCsrfToken = (): string | undefined => {
 const REQUEST_TIMEOUT = 30000;
 let refreshPromise: Promise<unknown> | null = null;
 
+// main.tsx registers what happens when the session cannot be renewed (clear cache, go to sign-in).
+let onSessionEnded: (() => void) | null = null;
+export const setSessionEndedHandler = (fn: () => void) => { onSessionEnded = fn; };
+
 const axiosInstance = axios.create({
   baseURL: API_BASE_URL,
   timeout: REQUEST_TIMEOUT,
@@ -85,8 +89,10 @@ axiosInstance.interceptors.response.use(
         // Retry the original request with the new cookie
         return axiosInstance(originalRequest);
       } catch (refreshError) {
-        // Refresh failed — reject so React Query / ProtectedRoute handles the redirect
-        // Preserve network/5xx failures so the screen can offer Retry instead of login.
+        // Only a 401/403 from the refresh itself means the session is over. Network
+        // and 5xx failures stay errors so the screen can offer "Try again".
+        const refreshStatus = axios.isAxiosError(refreshError) ? refreshError.response?.status : undefined;
+        if ((refreshStatus === 401 || refreshStatus === 403) && !originalRequest.url?.includes("/auth/me")) onSessionEnded?.();
         return Promise.reject(refreshError);
       }
     }

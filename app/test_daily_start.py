@@ -127,32 +127,43 @@ def _roster(db, job, worker, day, slot):
                           slot_end=time(14) if slot == 1 else time(18)))
 
 
-def test_man_days_count_distinct_installers():
-    # One job holds one installer per slot, so B joins on day 2 rather than sharing day 1.
+def _check_in(db, job, worker, day):
+    db.add(DailyAttendance(job_id=job.id, ip_user_id=worker.id, attendance_date=day, phone=worker.phone_number,
+                           attendance_type="check_in", latitude=1.0, longitude=2.0, manual_location="x"))
+    db.commit()
+
+
+def test_man_days_count_distinct_installer_days_with_a_check_in_on_a_started_day():
+    # D3: not roster-based. A directly assigned installer who checked in counts; a rostered
+    # no-show does not; a check-in on a day nobody started the job does not.
     db, sup, job, a, b = _world()
     day2 = DAY1.date() + timedelta(days=1)
-    for worker, day, slot in ((a, DAY1.date(), 1), (a, DAY1.date(), 2), (b, day2, 1)):
-        _roster(db, job, worker, day, slot)
-    _roster(db, job, a, day2 + timedelta(days=1), 1)  # rostered but never started
+    _roster(db, job, b, DAY1.date(), 1)  # scheduled, never came
     db.commit()
     _start(db, job, sup)
-    assert count_man_days(db, job.id) == 1  # A's two slots are one man-day
+    _check_in(db, job, a, DAY1.date())  # no roster entry at all
+    assert count_man_days(db, job.id) == 1
+    _check_in(db, job, b, day2)  # job not started on day 2 yet
+    assert count_man_days(db, job.id) == 1
     _start(db, job, sup, DAY1 + timedelta(days=1))
     assert count_man_days(db, job.id) == 2
 
 
-def test_man_days_zero_when_started_day_has_no_roster():
+def test_man_days_zero_when_started_day_has_no_check_in():
     db, sup, job, *_ = _world()
     _start(db, job, sup)
     assert count_man_days(db, job.id) == 0
 
 
 def test_check_in_does_not_start_job():
+    # D2: an unstarted job refuses check-in, and nothing about the refusal starts it.
     db, _boss, _sup, worker, job, entry = _seed("created")
-    assert _submit(db, worker, entry, "check_in")["job_status"] == "created"
+    with pytest.raises(HTTPException) as err:
+        _submit(db, worker, entry, "check_in")
+    assert err.value.status_code == 409
     db.refresh(job)
     assert job.status == "created"
-    assert db.query(DailyAttendance).filter_by(job_id=job.id, attendance_type="check_in").count() == 1
+    assert db.query(DailyAttendance).filter_by(job_id=job.id).count() == 0
 
 
 def test_installer_start_route_is_refused():
@@ -186,6 +197,7 @@ def test_midnight_pause_preserves_visits_and_man_days_until_supervisor_resumes()
     _roster(db, job, worker, DAY1.date(), 1)
     _roster(db, job, worker, midnight.date(), 1)
     _start(db, job, sup)
+    _check_in(db, job, worker, DAY1.date())
     with patch("app.crud.job.now_ist", return_value=midnight - timedelta(seconds=1)):
         assert pause_overnight_jobs(db) == 0
     with patch("app.crud.job.now_ist", return_value=midnight):
@@ -197,6 +209,7 @@ def test_midnight_pause_preserves_visits_and_man_days_until_supervisor_resumes()
         assert db.query(JobRosterEntry).count() == 2
         assert count_man_days(db, job.id) == 1
         _start(db, job, sup, midnight)
+        _check_in(db, job, worker, midnight.date())
         assert pause_overnight_jobs(db) == 0
         assert worker.is_assigned and job.status == "in_progress"
         assert count_man_days(db, job.id) == 2

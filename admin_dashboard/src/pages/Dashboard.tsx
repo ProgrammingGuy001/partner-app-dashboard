@@ -1,16 +1,15 @@
 import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { useJobs, usePendingApprovalJobs } from '@/hooks/useJobs';
-import { isPausedToday, jobStatusLabel, jobTypeLabel, needsDailyStart } from '@/lib/jobStatus';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useJobs, useJobSummaryCounts, useOwnJobsByStatus, usePendingApprovalJobs } from '@/hooks/useJobs';
+import { formatDate, installerLabel, isPausedToday, jobStatusLabel, jobTypeLabel, needsDailyStart, notStartedToday } from '@/lib/jobStatus';
 import { chosenLang, switchLanguage } from '@/lib/i18n';
 import { getApiErrorMessage } from '@/lib/apiError';
 import { toast } from 'sonner';
 import { useIPUsers } from '@/hooks/useIPUsers';
-import { useWeeklyReports } from '@/hooks/useAttendance';
-import { adminAPI, authAPI, jobAPI, type Job } from '@/api/services';
+import { adminAPI, authAPI, jobAPI, type Job, type StartTodayResult } from '@/api/services';
 import { useIPPerformance, usePayoutReport } from '@/hooks/useAnalytics';
-import { Activity, Briefcase, CalendarCheck, Package, CheckCircle2, ChevronDown, ChevronRight, IndianRupee, Plus, Search, Users } from 'lucide-react';
+import { Activity, Briefcase, CalendarCheck, Loader2, Package, Play, CheckCircle2, ChevronDown, ChevronRight, IndianRupee, Plus, Search, Users } from 'lucide-react';
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -55,10 +54,8 @@ const lateReason = (job: Job, today: string) => {
   return null;
 };
 
-const installerName = (job: Job) =>
-  job.assigned_ip
-    ? `${job.assigned_ip.first_name ?? ''} ${job.assigned_ip.last_name ?? ''}`.trim() || job.assigned_ip.phone_number || ''
-    : '';
+// Only a real person's name, for searching; the label for display comes from installerLabel.
+const installerName = (job: Job) => (job.assigned_ip ? installerLabel(job) : '');
 
 const Dashboard: React.FC = () => {
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -73,6 +70,11 @@ const Dashboard: React.FC = () => {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [checkedOn, setCheckedOn] = useState('');
   const [showAllLate, setShowAllLate] = useState(false);
+  const queryClient = useQueryClient();
+  const [startOpen, setStartOpen] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startResult, setStartResult] = useState<StartTodayResult | null>(null);
+  const [startError, setStartError] = useState('');
   const ipsQuery = useIPUsers();
   const { data: jobsData, isLoading: jobsLoading } = jobsQuery;
   const { data: ipsData, isLoading: ipsLoading } = ipsQuery;
@@ -93,7 +95,12 @@ const Dashboard: React.FC = () => {
     enabled: isSuperadmin,
     refetchInterval: 60 * 1000,
   });
-  const attendanceQuery = useWeeklyReports();
+  const countsQuery = useJobSummaryCounts();
+  const counts = countsQuery.data;
+  // A supervisor's own jobs that a manager has not approved or has rejected.
+  const isSupervisor = Boolean(currentUser) && !isSuperadmin;
+  const waitingOwnQuery = useOwnJobsByStatus('pending_approval', isSupervisor);
+  const rejectedOwnQuery = useOwnJobsByStatus('creation_rejected', isSupervisor);
   const reviewKey = `sitesChecked:${currentUser?.id}`;
   const reviewed = (checkedOn || (typeof window !== 'undefined' && localStorage.getItem(reviewKey))) === today;
   const { data: payout, isLoading: payoutLoading } = payoutQuery;
@@ -101,7 +108,11 @@ const Dashboard: React.FC = () => {
   const failedQueries = [
     { label: 'Jobs', query: jobsQuery },
     { label: 'Installers', query: ipsQuery },
-    { label: 'Missing visit reports', query: attendanceQuery },
+    { label: 'Job totals', query: countsQuery },
+    ...(isSupervisor ? [
+      { label: 'Your jobs waiting for approval', query: waitingOwnQuery },
+      { label: 'Your rejected jobs', query: rejectedOwnQuery },
+    ] : []),
     ...(isSuperadmin ? [
       { label: 'Jobs waiting for approval', query: pendingJobsQuery },
       { label: 'Purchase orders and bills waiting', query: waitingQuery },
@@ -125,6 +136,23 @@ const Dashboard: React.FC = () => {
     [liveJobs, today],
   );
   const query = siteSearch.trim().toLowerCase();
+  // D2: a job that has never started needs its start today just like one paused overnight.
+  const toStart = useMemo(() => jobs.filter(notStartedToday), [jobs]);
+  const runStartToday = async () => {
+    setStarting(true);
+    setStartError('');
+    try {
+      const result = await jobAPI.startToday(toStart.map((job) => job.id!));
+      setStartResult(result);
+      toast.success(result.started.length === 1 ? 'Started 1 job' : `Started ${result.started.length} jobs`);
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+    } catch (err) {
+      setStartError(getApiErrorMessage(err, 'The jobs were not started. Try again.'));
+    } finally {
+      setStarting(false);
+    }
+  };
+  const closeStart = () => { setStartOpen(false); setStartResult(null); setStartError(''); };
   const visibleJobs = liveJobs.filter((job) => !query ||
     [job.name, job.customer_name, job.customer_phone, job.city, installerName(job), job.sales_order]
       .some((value) => value?.toLowerCase().includes(query)));
@@ -145,7 +173,7 @@ const Dashboard: React.FC = () => {
     setPausingId(job.id!);
     try {
       await (paused ? jobAPI.resumeToday(job.id!) : jobAPI.pauseToday(job.id!));
-      toast.success(paused ? 'Site is back on today' : 'Site paused for today. It is back on the roster tomorrow.');
+      toast.success(paused ? 'Site is back on today' : 'Site paused for today. It is back on tomorrow.');
       await jobsQuery.refetch();
     } catch (err) {
       toast.error(getApiErrorMessage(err, 'That did not work. Check your internet connection and try again.'));
@@ -153,23 +181,24 @@ const Dashboard: React.FC = () => {
       setPausingId(null);
     }
   };
-  const inProgress = useMemo(() => jobs.filter((job) => job.status === 'in_progress'), [jobs]);
   const approvalCount = isSuperadmin ? pendingJobsQuery.data?.length : undefined;
   const waiting = waitingQuery.data;
   const orderCount = isSuperadmin ? waiting?.purchase_orders ?? undefined : undefined;
   const billCount = isSuperadmin ? waiting?.vendor_bills ?? undefined : undefined;
-  const missingReports = attendanceQuery.data?.missing_reports?.length;
+  const ownWaitingCount = isSupervisor ? waitingOwnQuery.data?.length : undefined;
+  const ownRejectedCount = isSupervisor ? rejectedOwnQuery.data?.length : undefined;
   const unverifiedInstallers = ipsMissing ? undefined : ips.filter((ip) => !ip.is_id_verified).length;
 
   // Only things that need someone are listed; an empty list is the good news.
   const attention = [
     { count: approvalCount, label: 'Jobs to approve', to: '/dashboard/jobs#job-approvals' },
-    { count: missingReports, label: 'Missing reports in the last 7 days', to: '/dashboard/attendance?filter=report_missing' },
+    { count: ownRejectedCount, label: 'Your rejected jobs to fix', to: '/dashboard/jobs#my-jobs' },
+    { count: ownWaitingCount, label: 'Your jobs waiting for approval', to: '/dashboard/jobs#my-jobs' },
     { count: unverifiedInstallers, label: 'Installer IDs to check', to: '/dashboard/workers?filter=check' },
     { count: orderCount, label: 'Purchase orders to approve', to: '/dashboard/purchase-orders#orders' },
     { count: billCount, label: 'Vendor bills to approve', to: '/dashboard/purchase-orders#bills' },
   ].filter((item) => item.count);
-  const attentionLoading = jobsLoading || ipsLoading || attendanceQuery.isLoading
+  const attentionLoading = jobsLoading || ipsLoading || (isSupervisor && (waitingOwnQuery.isLoading || rejectedOwnQuery.isLoading))
     || (isSuperadmin && (pendingJobsQuery.isLoading || waitingQuery.isLoading));
   const allClear = !attentionLoading && attention.length === 0 && lateJobs.length === 0 && failedQueries.length === 0;
 
@@ -209,7 +238,7 @@ const Dashboard: React.FC = () => {
           ) : (
             <ul className="divide-y">
               {attention.map((item) => (
-                <li key={item.to}>
+                <li key={item.label}>
                   <Link to={item.to} className="flex min-h-13 items-center gap-3 py-2 text-sm font-medium hover:text-primary sm:text-base">
                     <span className="min-w-8 rounded-md bg-primary/10 px-2 py-1 text-center font-semibold tabular-nums text-primary">{item.count}</span>
                     <span>{item.label}</span>
@@ -247,6 +276,9 @@ const Dashboard: React.FC = () => {
             <h2 className="text-xl font-semibold tracking-tight">Active sites</h2>
             <Link to="/dashboard/jobs" className="text-sm font-medium text-primary hover:text-primary-hover">All jobs</Link>
           </div>
+          {toStart.length > 0 && (
+            <Button onClick={() => setStartOpen(true)}><Play />Start today's jobs ({toStart.length})</Button>
+          )}
           {liveJobs.length > 0 && (
             <Button variant="outline" onClick={() => setReviewOpen(true)}>
               {reviewed && <CheckCircle2 className="text-success" />}
@@ -277,7 +309,7 @@ const Dashboard: React.FC = () => {
           <p className="p-8 text-center text-sm text-muted-foreground">No active sites yet. Choose New job to add one.</p>
         ) : !visibleJobs.length ? (
           <div className="space-y-3 p-5">
-            <p role="status">No matching sites in the latest 100 jobs.</p>
+            <p role="status">No active sites match your search.</p>
             <Button variant="outline" onClick={() => setSiteSearch('')}>Clear search</Button>
           </div>
         ) : (
@@ -293,9 +325,9 @@ const Dashboard: React.FC = () => {
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {job.city && <>{job.city} · </>}<span>{jobTypeLabel(job.type)}</span>
-                    {job.start_date && <> · <span>Starts</span> {new Date(job.start_date).toLocaleDateString(hindi ? 'hi-IN' : 'en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' })}</>}
+                    {job.start_date && <> · <span>Starts</span> {formatDate(job.start_date)}</>}
                   </p>
-                  <p className="text-sm">{installerName(job) || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')}</p>
+                  <p className="text-sm">{installerLabel(job)}</p>
                   {siteAction(job)}
                 </li>
               );
@@ -329,12 +361,10 @@ const Dashboard: React.FC = () => {
                     <TableCell>{job.city || '—'}</TableCell>
                     <TableCell>{jobTypeLabel(job.type)}</TableCell>
                     <TableCell>
-                      {installerName(job) || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor visit' : (
-                        <span className="text-muted-foreground">No installer yet</span>
-                      ))}
+                      {installerLabel(job)}
                     </TableCell>
                     <TableCell><StatusBadge status={status.tone}>{status.label}</StatusBadge></TableCell>
-                    <TableCell className="text-right tabular-nums">{job.start_date ? new Date(job.start_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</TableCell>
+                    <TableCell className="text-right tabular-nums">{formatDate(job.start_date)}</TableCell>
                     <TableCell className="px-5 text-right">
                       {siteAction(job)}
                     </TableCell>
@@ -348,8 +378,8 @@ const Dashboard: React.FC = () => {
       </Card>
 
       <section aria-label="Totals" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <StatCard title="Jobs working" value={jobsMissing ? 'Unavailable' : inProgress.length} icon={<Activity />} loading={jobsLoading} />
-        <StatCard title="Jobs done" value={jobsMissing ? 'Unavailable' : jobs.filter((job) => job.status === 'completed').length} description="Among the latest 100 jobs" icon={<CheckCircle2 />} loading={jobsLoading} />
+        <StatCard title="Jobs working" value={counts ? counts.working : 'Unavailable'} icon={<Activity />} loading={countsQuery.isLoading} />
+        <StatCard title="Jobs done" value={counts ? counts.done : 'Unavailable'} icon={<CheckCircle2 />} loading={countsQuery.isLoading} />
         <StatCard title="Installers free" value={ipsMissing ? 'Unavailable' : ips.filter((ip) => !ip.is_assigned).length} description={ipsMissing ? undefined : `${ips.length} installers in total`} icon={<Users />} loading={ipsLoading} />
       </section>
 
@@ -439,7 +469,7 @@ const Dashboard: React.FC = () => {
                   <div className="min-w-0 basis-full">
                     <p className="truncate font-medium">{job.name || job.customer_name || `Job #${job.id}`}</p>
                     <p className="text-sm text-muted-foreground">
-                      {[job.city, jobTypeLabel(job.type), installerName(job) || (job.installer_rostered ? 'Installer scheduled' : job.supervisor_rostered ? 'Supervisor visit' : 'No installer yet')].filter(Boolean).join(' · ')}
+                      {[job.city, jobTypeLabel(job.type), installerLabel(job)].filter(Boolean).join(' · ')}
                     </p>
                     {reason && <p className="text-sm text-warning">{reason}</p>}
                   </div>
@@ -449,7 +479,7 @@ const Dashboard: React.FC = () => {
                     {isPausedToday(job) ? 'Undo pause' : 'Pause today'}
                   </Button>
                   {canStart(job) && !isPausedToday(job) && siteAction(job)}
-                  {job.status === 'in_progress' && <Button size="sm" onClick={() => setClosingJob(job)}>Mark as done</Button>}
+                  {['in_progress', 'paused'].includes(job.status) && <Button size="sm" onClick={() => setClosingJob(job)}>Mark as done</Button>}
                 </li>
               );
             })}
@@ -461,6 +491,56 @@ const Dashboard: React.FC = () => {
               setCheckedOn(today);
               setReviewOpen(false);
             }}>All sites are up to date</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={startOpen} onOpenChange={(open) => { if (!open && !starting) closeStart(); }}>
+        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{startResult ? 'Jobs started' : "Start today's jobs?"}</DialogTitle>
+            <DialogDescription>
+              {startResult
+                ? 'Installers can check in to the jobs that started.'
+                : 'Installers can check in to a job once you start it today. These jobs will start:'}
+            </DialogDescription>
+          </DialogHeader>
+          {startResult ? (
+            <div className="space-y-3 text-sm">
+              <p role="status" className="font-medium">{startResult.started.length === 1 ? 'Started 1 job' : `Started ${startResult.started.length} jobs`}</p>
+              {startResult.skipped.length > 0 && (
+                <div>
+                  <p className="font-medium text-destructive">{startResult.skipped.length === 1 ? '1 job was not started' : `${startResult.skipped.length} jobs were not started`}</p>
+                  <ul className="mt-1 list-disc space-y-1 pl-5">
+                    {startResult.skipped.map((job) => <li key={job.id}><span className="font-medium">{job.name}</span>: {job.reason}</li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <ul className="max-h-72 divide-y overflow-y-auto rounded-lg border text-sm">
+                {toStart.map((job) => (
+                  <li key={job.id} className="px-3 py-2">
+                    <span className="font-medium">{job.name || job.customer_name || `Job #${job.id}`}</span>
+                    <span className="text-muted-foreground"> · {[job.city, installerLabel(job)].filter(Boolean).join(' · ')}</span>
+                  </li>
+                ))}
+              </ul>
+              {startError && <p role="alert" className="text-sm text-destructive">{startError}</p>}
+            </>
+          )}
+          <DialogFooter>
+            {startResult ? (
+              <Button onClick={closeStart}>Close</Button>
+            ) : (
+              <>
+                <Button variant="outline" onClick={closeStart} disabled={starting}>Not now</Button>
+                <Button onClick={() => void runStartToday()} disabled={starting}>
+                  {starting ? <Loader2 className="animate-spin" /> : <Play />}{startError ? 'Try again' : 'Start jobs'}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

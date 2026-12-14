@@ -10,15 +10,44 @@ def now_ist() -> datetime:
     return datetime.now(ATTENDANCE_TIMEZONE)
 
 
+def ist_midnight(day, *, naive_utc: bool = False) -> datetime:
+    """The instant an IST day starts, as UTC. A day's end is the next day's midnight
+    (use `<`). naive_utc=True for columns written with datetime.utcnow()."""
+    moment = datetime.combine(day, time.min, ATTENDANCE_TIMEZONE).astimezone(timezone.utc)
+    return moment.replace(tzinfo=None) if naive_utc else moment
+
+
 def attendance_business_date():
     return now_ist().date()
 
 
+def check_in_block_reason(job, business_date) -> str | None:
+    """Why an installer cannot check in to this job today, or None when they can.
+
+    One rule for every status: the supervisor must have started the job today.
+    "closed" is any status that is not live (waiting for approval, rejected, done).
+    """
+    if job.status not in {"created", "in_progress", "paused"}:
+        return "closed"
+    if job.status == "paused":
+        return "paused"
+    if getattr(job, "paused_on", None) == business_date:
+        return "paused_today"
+    if getattr(job, "started_on", None) != business_date:
+        return "not_started_today"
+    return None
+
+
+CHECK_IN_BLOCK_MESSAGES = {
+    "paused": "This job is paused. Ask your supervisor to resume it before you check in.",
+    "paused_today": "Your supervisor paused this job for today. You can check in tomorrow.",
+    "not_started_today": "Your supervisor has not started this job today. Call them. You can check in after they start it.",
+}
+
+
 def job_paused_for_check_in(job, business_date) -> bool:
-    # Enforce midnight even before the scheduled pause commits.
-    return job.status == "paused" or (
-        job.status == "in_progress" and job.started_on != business_date
-    )
+    """True when a live job is blocked today (paused, paused today or not started today)."""
+    return check_in_block_reason(job, business_date) in CHECK_IN_BLOCK_MESSAGES
 
 
 def is_sunday(business_date) -> bool:

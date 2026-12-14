@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatDate } from '@/lib/jobStatus';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Phone, MapPin, RefreshCw, Search, Users } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
@@ -14,6 +15,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog,
@@ -45,6 +47,9 @@ const Workers: React.FC = () => {
   const [openId, setOpenId] = useState<number | null>(null);
   const [verifyId, setVerifyId] = useState<number | null>(null);
   const [supervisorIds, setSupervisorIds] = useState<number[]>([]);
+  const [askAgain, setAskAgain] = useState(false);
+  const [askReason, setAskReason] = useState('');
+  const closeVerify = () => { setVerifyId(null); setSupervisorIds([]); setAskAgain(false); setAskReason(''); };
 
   const { data, isLoading, isError, error, refetch, isFetching } = useIPUsers();
   const workers = data ?? [];
@@ -62,12 +67,24 @@ const Workers: React.FC = () => {
     mutationFn: (w: IPUser) => adminAPI.verifyIPUser(w.phone_number, needsSupervisor ? supervisorIds : undefined),
     onSuccess: (_, w) => {
       queryClient.invalidateQueries({ queryKey: IP_USERS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'waiting-counts'] });
       toast.success(`${fullName(w)}'s identity is approved. They can now be given jobs.`);
-      setVerifyId(null);
-      setSupervisorIds([]);
+      closeVerify();
       setOpenId(null);
     },
     onError: (err) => toast.error(getApiErrorMessage(err, 'The approval did not go through. Check your connection and try again.')),
+  });
+
+  const rejectId = useMutation({
+    mutationFn: ({ w, reason }: { w: IPUser; reason: string }) => adminAPI.rejectIPId(w.id, reason),
+    onSuccess: (_, { w }) => {
+      queryClient.invalidateQueries({ queryKey: IP_USERS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'waiting-counts'] });
+      toast.success(`${fullName(w)} has been asked to upload their ID again.`);
+      closeVerify();
+      setOpenId(null);
+    },
+    onError: (err) => toast.error(getApiErrorMessage(err, 'The request was not sent. Check your connection and try again.')),
   });
 
   const setInternal = useMutation({
@@ -153,7 +170,7 @@ const Workers: React.FC = () => {
                     <p className="text-sm text-muted-foreground">{w.phone_number}, {w.city}</p>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <StatusBadge status={w.is_id_verified ? 'success' : 'warning'}>{w.is_id_verified ? 'Verified' : 'Needs checking'}</StatusBadge>
+                    <StatusBadge status={w.is_id_verified ? 'success' : 'warning'}>{w.is_id_verified ? 'Verified' : w.id_rejection_reason ? 'Waiting for a new ID' : 'Needs checking'}</StatusBadge>
                     <StatusBadge status={w.is_assigned ? 'info' : 'neutral'}>{w.is_assigned ? 'Has a job' : 'No job'}</StatusBadge>
                     <Button variant="outline" size="sm" onClick={() => setOpenId(w.id)}>Open</Button>
                   </div>
@@ -169,7 +186,7 @@ const Workers: React.FC = () => {
           <DialogContent className="flex max-h-[calc(100svh-1rem)] flex-col sm:max-w-lg">
             <DialogHeader>
               <DialogTitle>{fullName(opened)}</DialogTitle>
-              <DialogDescription>{opened.is_internal ? 'Company employee' : 'Outside partner'}. Signed up on {new Date(opened.registered_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}.</DialogDescription>
+              <DialogDescription>{opened.is_internal ? 'Company employee' : 'Outside partner'}. Signed up on {formatDate(opened.registered_at)}.</DialogDescription>
             </DialogHeader>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
               <div className="space-y-1 text-sm">
@@ -185,6 +202,9 @@ const Workers: React.FC = () => {
                   </li>
                 ))}
               </ul>
+              {opened.id_rejection_reason && !opened.is_id_verified ? (
+                <p className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm">Asked to upload the ID again: {opened.id_rejection_reason}</p>
+              ) : null}
               {me?.is_superadmin || me?.is_dev ? (
                 <div className="flex items-center gap-2 text-sm">
                   <Checkbox
@@ -212,7 +232,7 @@ const Workers: React.FC = () => {
         </Dialog>
       ) : null}
 
-      <Dialog open={verifying !== null} onOpenChange={(open) => { if (!open) { setVerifyId(null); setSupervisorIds([]); } }}>
+      <Dialog open={verifying !== null} onOpenChange={(open) => { if (!open) closeVerify(); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Approve {verifying ? fullName(verifying) : 'this installer'}?</DialogTitle>
@@ -229,7 +249,7 @@ const Workers: React.FC = () => {
                 <a className="block font-semibold text-primary underline" key={d.id} href={d.url} target="_blank" rel="noreferrer">Open identity document {i + 1}{i === 0 ? ' (newest)' : ''}</a>
               ))
             ) : (
-              <p className="text-muted-foreground">No document has been uploaded. Only approve if you have already confirmed who they are another way.</p>
+              <p role="status" className="text-muted-foreground">No ID document has been uploaded, so you cannot approve yet. Ask the installer to upload one.</p>
             )}
             {needsSupervisor ? (
               <fieldset className="space-y-2">
@@ -257,12 +277,27 @@ const Workers: React.FC = () => {
                 )}
               </fieldset>
             ) : null}
+            {askAgain ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="id-reject-reason">Why should they upload it again?</Label>
+                <Textarea id="id-reject-reason" value={askReason} onChange={(e) => setAskReason(e.target.value)} maxLength={500} placeholder="For example: the photo is blurry" />
+              </div>
+            ) : null}
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => { setVerifyId(null); setSupervisorIds([]); }}>Not now</Button>
-            <Button onClick={() => verifying && verify.mutate(verifying)} disabled={verify.isPending || documents.isFetching || documents.isError || !verifying || (needsSupervisor && supervisorIds.length === 0)}>
-              {verify.isPending ? 'Approving…' : 'Approve identity'}
-            </Button>
+            <Button variant="outline" onClick={closeVerify}>Not now</Button>
+            {askAgain ? (
+              <Button variant="destructive" disabled={!askReason.trim() || rejectId.isPending || !verifying} onClick={() => verifying && rejectId.mutate({ w: verifying, reason: askReason.trim() })}>
+                {rejectId.isPending ? 'Sending…' : 'Send request'}
+              </Button>
+            ) : (
+              <>
+                <Button variant="outline" onClick={() => setAskAgain(true)} disabled={!verifying}>Ask to upload again</Button>
+                <Button onClick={() => verifying && verify.mutate(verifying)} disabled={verify.isPending || documents.isFetching || documents.isError || !documents.data?.length || !verifying || (needsSupervisor && supervisorIds.length === 0)}>
+                  {verify.isPending ? 'Approving…' : 'Approve identity'}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

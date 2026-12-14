@@ -1,4 +1,5 @@
 
+import { formatDate } from '@/lib/jobStatus';
 import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { bomAPI, type SODetail } from '@/api/bom';
@@ -138,12 +139,7 @@ const BOMHistory: React.FC = () => {
     const formatDateOnly = (dateString?: string) => {
         if (!dateString) return 'N/A';
 
-        if (/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
-            const [year, month, day] = dateString.split('-').map(Number);
-            return new Date(year, month - 1, day).toLocaleDateString();
-        }
-
-        return new Date(dateString).toLocaleDateString();
+        return formatDate(dateString);
     };
 
     const emptyText = search.trim()
@@ -265,7 +261,7 @@ const BOMHistory: React.FC = () => {
                                                 {item.project_name && <div className="text-xs text-muted-foreground">{item.project_name}</div>}
                                             </TableCell>
                                             <TableCell>{item.sr_poc || '-'}</TableCell>
-                                            <TableCell>{new Date(item.created_date).toLocaleDateString()}</TableCell>
+                                            <TableCell>{formatDate(item.created_date)}</TableCell>
                                             <TableCell className="text-right">
                                                 <Badge variant="outline" className="gap-1 font-mono tabular-nums">
                                                     <Box className="h-3 w-3" />
@@ -551,7 +547,7 @@ const BOMMobileCard: React.FC<{
                     <p className="mt-1 truncate text-xs font-medium">{[item.customer_name, item.project_name].filter(Boolean).join(' · ')}</p>
                 )}
                 <p className="mt-1 text-xs text-muted-foreground">
-                    {new Date(item.created_date).toLocaleDateString()} · {item.sr_poc || 'No site contact'}
+                    {formatDate(item.created_date)} · {item.sr_poc || 'No site contact'}
                 </p>
             </div>
             <StatusBadge status={item.odoo_sync_status === 'failed' ? 'danger' : getStatusVariant(item.odoo_repair_order_state || item.status)} className="shrink-0">

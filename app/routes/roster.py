@@ -1,5 +1,6 @@
 from app.utils.admin_scope import is_global, is_manager, supervisor_ids, require_supervisor
 from datetime import date, time, timedelta
+from types import SimpleNamespace
 from io import BytesIO
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,11 +20,12 @@ from app.model.ip import IPAdminAssignment, ip
 from app.model.job import Job
 from app.model.roster import JobRosterEntry, RosterSlotSetting, SupervisorRosterEntry
 from app.model.user import User
-from app.utils.attendance_policy import now_ist, check_in_window, job_paused_for_check_in
+from app.utils.attendance_policy import now_ist, check_in_window, check_in_block_reason
 from app.utils.ip_assignment import is_admin_allowed_for_ip
 from app.utils.roster_day import roster_entry_window
 from app.services.roster_visits import VisitChanges, apply_changes, schedule, lock_roster, check_availability
 from app.model.roster import RosterVisit
+from app.utils.spreadsheet import escape_workbook
 
 admin_router = APIRouter(prefix="/admin/roster", tags=["Admin Roster"])
 ip_router = APIRouter(prefix="/dashboard/roster", tags=["Dashboard Roster"])
@@ -65,11 +67,11 @@ def _date_range(date_from: date | None, date_to: date | None) -> tuple[date, dat
     end = date_to or start + timedelta(days=6)
     if end < start:
         raise HTTPException(
-            status_code=422, detail="date_to must be on or after date_from"
+            status_code=422, detail="The end date cannot be before the start date."
         )
     if (end - start).days > 41:
         raise HTTPException(
-            status_code=422, detail="Roster range cannot exceed 42 days"
+            status_code=422, detail="Pick a range of 6 weeks or less."
         )
     return start, end
 
@@ -248,7 +250,7 @@ def _entry_status(
         return "missed"
     if entry.work_date > today:
         return "scheduled"
-    if job_paused_for_check_in(entry.job, today):
+    if check_in_block_reason(entry.job, today):
         return "blocked"
     window_start, window_end = check_in_window(entry.job.type, span_start)
     if window_start <= now.time() <= window_end:
@@ -273,7 +275,7 @@ def _serialize_entries(db: Session, entries: list[JobRosterEntry]) -> list[dict]
         )
     for span in spans.values():
         span.sort(key=lambda item: (item.slot_start, item.id))
-    return [
+    result = [
         {
             "id": entry.id,
             "job_id": entry.job_id,
@@ -297,9 +299,87 @@ def _serialize_entries(db: Session, entries: list[JobRosterEntry]) -> list[dict]
             ),
             "job": _job_payload(entry.job),
             "ip": _ip_payload(entry.ip_user),
+            "source": "roster",
         }
         for entry in entries
     ]
+    for item, entry in zip(result, entries):
+        item["blocked_reason"] = _blocked_reason(item["status"], entry.job)
+    return result
+
+
+def _blocked_reason(status: str, job: Job) -> str | None:
+    """Why a blocked day is blocked; null for every other status."""
+    if status != "blocked":
+        return None
+    return check_in_block_reason(job, now_ist().date()) or "closed"
+
+
+def _assigned_entries(
+    db: Session, installer: ip, start: date, end: date
+) -> list[dict]:
+    """Days the installer may work on a job they are directly assigned to, with no
+    schedule entry. Same shape as a schedule entry; id, slot and visit are null."""
+    jobs = (
+        db.query(Job)
+        .options(joinedload(Job.customer), joinedload(Job.user), joinedload(Job.assigned_ip))
+        .filter(
+            Job.assigned_ip_id == installer.id,
+            Job.status.in_(("created", "in_progress", "paused")),
+        )
+        .all()
+    )
+    if not jobs:
+        return []
+    job_ids = [job.id for job in jobs]
+    scheduled = {
+        (row.job_id, row.work_date)
+        for row in db.query(JobRosterEntry.job_id, JobRosterEntry.work_date).filter(
+            JobRosterEntry.ip_user_id == installer.id,
+            JobRosterEntry.job_id.in_(job_ids),
+            JobRosterEntry.work_date.between(start, end),
+        )
+    }
+    attendance: dict[tuple, list[DailyAttendance]] = {}
+    for row in db.query(DailyAttendance).filter(
+        DailyAttendance.ip_user_id == installer.id,
+        DailyAttendance.job_id.in_(job_ids),
+        DailyAttendance.roster_entry_id.is_(None),
+        DailyAttendance.attendance_date.between(start, end),
+    ):
+        attendance.setdefault((row.job_id, row.attendance_date), []).append(row)
+    entries = []
+    for job in jobs:
+        # A job with no start date is open from the day it was created.
+        first_day = job.start_date or (job.created_at.date() if job.created_at else start)
+        day = max(start, first_day)
+        last_day = min(end, job.delivery_date) if job.delivery_date else end
+        while day <= last_day:
+            if (job.id, day) not in scheduled:
+                day_span = [SimpleNamespace(
+                    slot_start=job.slot_start or time.min, slot_end=job.slot_end or time.max
+                )]
+                holder = SimpleNamespace(work_date=day, job=job)
+                status = _entry_status(holder, attendance.get((job.id, day), []), day_span)
+                entries.append({
+                    "id": None,
+                    "job_id": job.id,
+                    "ip_user_id": installer.id,
+                    "work_date": day,
+                    "slot_number": None,
+                    "visit_id": None,
+                    "slot_start": job.slot_start.isoformat(timespec="minutes") if job.slot_start else None,
+                    "slot_end": job.slot_end.isoformat(timespec="minutes") if job.slot_end else None,
+                    "is_job_default": False,
+                    "attendance_entry_id": None,
+                    "status": status,
+                    "job": _job_payload(job),
+                    "ip": _ip_payload(installer),
+                    "source": "assigned",
+                    "blocked_reason": _blocked_reason(status, job),
+                })
+            day += timedelta(days=1)
+    return entries
 
 
 @admin_router.get("")
@@ -576,6 +656,7 @@ def export_admin_roster(
             cell.fill = PatternFill("solid", fgColor="234E52")
             page.column_dimensions[cell.column_letter].width = 25
         page.row_dimensions[1].height = 36
+    escape_workbook(book)
     output = BytesIO()
     book.save(output)
     return Response(
@@ -601,7 +682,7 @@ def create_roster_entry(
     if job.status not in {"created", "in_progress", "paused"}:
         raise HTTPException(
             status_code=409,
-            detail=f"A {job.status.replace('_', ' ')} job cannot be scheduled",
+            detail="This job cannot be scheduled right now. Check its status.",
         )
     if payload.work_date < now_ist().date():
         raise HTTPException(
@@ -693,7 +774,7 @@ def replace_roster_entry_ip(
     if entry.job.status not in {"created", "in_progress", "paused"}:
         raise HTTPException(
             status_code=409,
-            detail=f"A {entry.job.status.replace('_', ' ')} job cannot be rescheduled",
+            detail="This job cannot be rescheduled right now. Check its status.",
         )
     if entry.work_date < now_ist().date():
         raise HTTPException(
@@ -909,7 +990,15 @@ def get_my_roster(
                 RosterSlotSetting.slot_number
             )
         ],
-        "entries": _serialize_entries(db, entries),
+        "entries": sorted(
+            [*_serialize_entries(db, entries), *_assigned_entries(db, current_user, start, end)],
+            key=lambda item: (
+                item["work_date"],
+                item["slot_start"] is None,
+                item["slot_start"] or "",
+                item["job_id"],
+            ),
+        ),
     }
 
 

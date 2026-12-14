@@ -93,9 +93,9 @@ function ipPeople(
     if (!recs.length) {
       if (!rostered) return [];
       const expected = rosterJobs.get(phone);
-      if (!expected) return [{ ...base, tone: 'neutral', label: 'Not rostered', sub: 'No job today', rank: 5, flag: null, notRostered: true }];
+      if (!expected) return [{ ...base, tone: 'neutral', label: 'Not planned', sub: 'No job today', rank: 5, flag: null, notRostered: true }];
       return expectAbsent
-        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: `Rostered to ${[...new Set(expected)].join(', ')}`, rank: 0, flag: 'absent' }]
+        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: `Planned for ${[...new Set(expected)].join(', ')}`, rank: 0, flag: 'absent' }]
         : [];
     }
     const jobs = [...new Set(recs.map((r) => r.job_name).filter(Boolean))].join(', ');
@@ -110,7 +110,10 @@ function ipPeople(
       state = { tone: 'success', label: 'Checked out', rank: 4, flag: null };
     }
     if (missing.has(phone)) {
-      state = { tone: 'warning', label: out?.checkout_source === 'auto' ? 'Did not check out' : 'Report missing', rank: 2, flag: 'report' };
+      // Reports are optional: a day without one is information, not a warning.
+      state = out?.checkout_source === 'auto'
+        ? { tone: 'warning', label: 'Did not check out', rank: 2, flag: 'report' }
+        : { tone: 'neutral', label: 'No report', rank: 2, flag: 'report' };
     }
     return [{ ...base, ...state, sub: [recs.find((r) => r.sunday_label)?.sunday_label, `In at ${first}`, out && out.checkout_source !== 'auto' && `out at ${timeOf(out.recorded_at)}`, jobs].filter(Boolean).join(', ') }];
   });
@@ -137,7 +140,7 @@ function adminPeople(
       const jobs = [...new Set((rostered ?? []).filter((r) => r.admin_id === id).map((r) => r.job_name ?? 'a job'))];
       if (!only && !jobs.length) return [];
       return expectAbsent
-        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: jobs.length ? `Rostered to ${jobs.join(', ')}` : 'No check-in yet', rank: 0, flag: 'absent' }]
+        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: jobs.length ? `Planned for ${jobs.join(', ')}` : 'No check-in yet', rank: 0, flag: 'absent' }]
         : [];
     }
     return [{ ...base, tone: 'success', label: 'Marked present', sub: `At ${timeOf(recs[0].marked_at)}`, rank: 4, flag: null }];
@@ -175,17 +178,17 @@ function WeeklyReports() {
   const names = new Map(data?.completion_summary?.map((person) => [person.phone, person.name]));
   return (
     <>
-      <PageHeader title="Missing visit reports" description="Last 7 days, including today"
+      <PageHeader title="Days without a report" description="Last 7 days, including today. Reports are optional, so this is only for information."
         actions={<Button asChild variant="outline"><Link to="/dashboard/attendance">Daily attendance</Link></Button>} />
       {isError ? <p role="alert">Could not load reports. <Button onClick={() => void refetch()}>Try again</Button></p>
         : isLoading ? <Skeleton className="h-24" />
-        : !data?.missing_reports?.length ? <p>No missing reports.</p> : (
+        : !data?.missing_reports?.length ? <p>Every work day in the last 7 days has a report.</p> : (
           <Card className="gap-0 divide-y py-0">
             {data.missing_reports.map((visit, i) => (
               <div key={i} className="flex flex-wrap items-center justify-between gap-3 p-4">
                 <div>
                   <p className="font-semibold">{names.get(visit.phone) || visit.phone}</p>
-                  <p className="text-sm text-muted-foreground">{longDay(visit.attendance_date)} · {visit.job_name || 'Site visit'}</p>
+                  <p className="text-sm text-muted-foreground">{longDay(visit.attendance_date)} · {visit.job_name || 'Job'}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {visit.phone && <Button asChild variant="outline"><a href={telHref(visit.phone)}><Phone />Call installer</a></Button>}
@@ -358,7 +361,7 @@ function DailyAttendanceView() {
           ) : null}
           {reports > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <p className="text-sm font-medium">{reports} {reports === 1 ? 'installer has' : 'installers have'} missing reports</p>
+              <p className="text-sm font-medium">{reports} {reports === 1 ? 'installer has' : 'installers have'} a day without a report</p>
               <Button size="sm" variant="outline" onClick={() => setView('report')}>Show them</Button>
             </div>
           ) : null}
@@ -385,7 +388,7 @@ function DailyAttendanceView() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {([['all', `Everyone (${people.length})`], ['absent', `Not checked in (${absent})`], ['report', `Report missing (${reports})`]] as const).map(([key, label]) => (
+            {([['all', `Everyone (${people.length})`], ['absent', `Not checked in (${absent})`], ['report', `Days without a report (${reports})`]] as const).map(([key, label]) => (
               <Button key={key} size="sm" variant={view === key ? 'default' : 'outline'} aria-pressed={view === key} onClick={() => setView(key)}>{label}</Button>
             ))}
           </div>
@@ -401,10 +404,10 @@ function DailyAttendanceView() {
           )) : null}
           {!ipComplete ? (
             <Alert>
-              <AlertDescription>Too many records to show for one day. Use "Download spreadsheet" at the top of the page to see all of them. Missing check-ins are hidden until then.</AlertDescription>
+              <AlertDescription>Too many records to show for one day. Use "Download spreadsheet" at the bottom of the page to see all of them. Missing check-ins are hidden until then.</AlertDescription>
             </Alert>
           ) : null}
-          {isSunday && !loading ? <p className="text-sm text-muted-foreground">Sunday is a day off, so nobody is marked as missing. Days without an approved Sunday request are labelled for payroll.</p> : null}
+          {isSunday && !loading ? <p className="text-sm text-muted-foreground">Sunday is a day off, so nobody is marked as missing. Sunday work is always recorded. Work without an approved request is labelled for payroll review.</p> : null}
           {day > today ? <p className="text-sm text-muted-foreground">This day has not happened yet.</p> : null}
 
           {loading ? (
@@ -426,7 +429,7 @@ function DailyAttendanceView() {
 
           {idle.length ? (
             <details className="pt-2">
-              <summary className="cursor-pointer text-sm font-medium">Not rostered today ({idle.length})</summary>
+              <summary className="cursor-pointer text-sm font-medium">Not planned today ({idle.length})</summary>
               <ul className="divide-y">{idle.map((p) => <PersonRow key={p.key} person={p} onOpen={() => setOpenKey(p.key)} />)}</ul>
             </details>
           ) : null}
@@ -437,7 +440,7 @@ function DailyAttendanceView() {
         <CardHeader>
           <CardTitle>Download attendance for payroll</CardTitle>
           <CardDescription>
-            One sheet for the dates you choose: each rostered site, who was rostered there, and whether they checked in. Times are in IST.
+            One sheet for the dates you choose: each job, who was planned for it, and whether they checked in. Times are in IST.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

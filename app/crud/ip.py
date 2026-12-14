@@ -70,12 +70,12 @@ def assign_ip(
         ip_user = db.query(ip).filter(ip.id == ip_id).with_for_update().first()
 
         if not ip_user:
-            raise HTTPException(status_code=404, detail=f"IP with ID {ip_id} not found")
+            raise HTTPException(status_code=404, detail="We could not find that installer.")
 
         if not is_superadmin and not is_admin_allowed_for_ip(db, ip_id, admin_id):
             raise HTTPException(
                 status_code=403,
-                detail=f"Admin {admin_id} is not allowed to be assigned IP {ip_id}",
+                detail="You cannot give work to this installer.",
             )
 
         ip_user.is_assigned = True
@@ -108,11 +108,11 @@ def unassign_ip(
     try:
         ip_user = db.query(ip).filter(ip.id == ip_id).with_for_update().first()
         if not ip_user:
-            raise HTTPException(status_code=404, detail=f"IP with ID {ip_id} not found")
+            raise HTTPException(status_code=404, detail="We could not find that installer.")
         if not is_superadmin and not is_admin_allowed_for_ip(db, ip_id, admin_id):
             raise HTTPException(
                 status_code=403,
-                detail=f"Admin {admin_id} is not allowed to be unassigned IP {ip_id}",
+                detail="You cannot change this installer's work.",
             )
 
         active_jobs = db.query(Job.id).filter(

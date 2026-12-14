@@ -1,4 +1,5 @@
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -25,8 +26,36 @@ _DUMMY_HASH = pwd_context.hash("000000")
 
 class OTPService:
     LOGIN_PURPOSE = "ip_login"
+    # Sends allowed per (client address, phone) in the window. Keyed by both so a stranger
+    # can only use up their own allowance, never the owner's.
     SEND_LIMIT = 3
     SEND_WINDOW_MINUTES = 10
+    # Cost fuse per phone across every address; far above any real person's needs.
+    PHONE_FUSE = 30
+    # ponytail: in-process, like the slowapi limits; move to Redis/DB if more than one replica runs.
+    _sends: dict[tuple[str, str], list[datetime]] = {}
+    _sends_lock = threading.Lock()
+
+    @staticmethod
+    def check_send_allowed(client_ip: str, phone_number: str) -> None:
+        """Count a send request for this address and phone, known number or not, so the
+        reply is the same for both. Raises OTPRateLimited past the limit."""
+        now = datetime.utcnow()
+        cutoff = now - timedelta(minutes=OTPService.SEND_WINDOW_MINUTES)
+        with OTPService._sends_lock:
+            if len(OTPService._sends) > 10_000:
+                OTPService._sends = {
+                    key: [t for t in times if t > cutoff]
+                    for key, times in OTPService._sends.items()
+                    if any(t > cutoff for t in times)
+                }
+            key = (client_ip, phone_number)
+            times = [t for t in OTPService._sends.get(key, []) if t > cutoff]
+            if len(times) >= OTPService.SEND_LIMIT:
+                OTPService._sends[key] = times
+                raise OTPRateLimited("Too many codes sent. Wait 10 minutes and try again.")
+            times.append(now)
+            OTPService._sends[key] = times
 
     @staticmethod
     def _mask_phone(phone_number: str) -> str:
@@ -67,7 +96,7 @@ class OTPService:
             .with_for_update()
             .all()
         )
-        if len(recent) >= OTPService.SEND_LIMIT:
+        if len(recent) >= OTPService.PHONE_FUSE:
             db.rollback()
             raise OTPRateLimited("Too many codes sent. Wait 10 minutes and try again.")
         # ponytail: carries failures across codes but leaves one try, so a real user is

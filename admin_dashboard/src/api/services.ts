@@ -78,6 +78,8 @@ export interface Job {
   longitude?: number | null;
   geofence_radius?: number | null;
   status: string;
+  // Why a manager rejected the job; set when status is creation_rejected.
+  rejection_reason?: string | null;
   incentive?: number;
   additional_expense?: number;
   start_otp_verified?: boolean;
@@ -326,6 +328,8 @@ export interface IPUser {
   registered_at: string;
   verified_at?: string;
   assigned_admin_ids?: number[];
+  // Why a manager asked for the ID document again; cleared when a new one is uploaded.
+  id_rejection_reason?: string | null;
 }
 
 export interface Customer {
@@ -586,6 +590,14 @@ export const authAPI = {
 };
 
 // Job APIs with pagination support
+export interface StartTodayResult {
+  started: { id: number; name: string }[];
+  skipped: { id: number; name: string; reason: string }[];
+}
+export interface JobSummaryCounts {
+  not_started: number; working: number; paused: number; done: number; waiting_approval: number; total: number;
+}
+
 export const jobAPI = {
   searchCrmLeads: (q: string): Promise<{ id: number; name: string; contact_name: string | false }[]> =>
     axiosInstance.get('/jobs/search-leads', { params: { q } }).then(res => handleResponse(res)),
@@ -713,6 +725,19 @@ export const jobAPI = {
       params: companyId ? { company_id: companyId } : undefined,
     }).then(res => handleResponse(res)),
 
+  // Daily bulk start. job_ids null starts every job in the caller's scope that is not started today.
+  startToday: (jobIds: number[] | null): Promise<StartTodayResult> =>
+    axiosInstance.post('/jobs/start-today', { job_ids: jobIds }).then(res => handleResponse(res)),
+
+  // True totals for the Home figures (not capped at the latest 100 jobs).
+  summaryCounts: (): Promise<JobSummaryCounts> =>
+    axiosInstance.get('/jobs/summary-counts').then(res => handleResponse(res)),
+
+  // A supervisor's own jobs in one status (waiting for approval, or rejected).
+  getOwnByStatus: (status: 'pending_approval' | 'creation_rejected'): Promise<Job[]> =>
+    axiosInstance.get('/jobs', { params: { status, limit: JOBS_API_MAX_LIMIT } })
+      .then(res => handleResponse<Job[]>(res).map(normalizeJob)),
+
   getPendingApprovalJobs: (): Promise<Job[]> =>
     getAllPages<Job>('/jobs/pending-approval'),
 
@@ -722,10 +747,12 @@ export const jobAPI = {
   rejectJobCreation: (id: number, reason?: string): Promise<Job> =>
     axiosInstance.post(`/jobs/${id}/reject-creation`, null, { params: { reason: reason || '' } }).then(res => normalizeJob(handleResponse(res))),
 
+  // X-Document-Attached: "false" means the file only came back as a download; it is not on the job.
   generateNcr: async (id: number, data: ProjectDocumentRequest): Promise<{ url: string; filename: string; attached: boolean }> => {
     const response = await axiosInstance.post<Blob>(`/jobs/${id}/documents/project-ncr`, data, { responseType: 'blob' });
+    const attached = String(response.headers['x-document-attached']) !== 'false';
     if (String(response.headers['content-type']).includes('application/json')) {
-      return { ...JSON.parse(await response.data.text()), attached: true };
+      return { ...JSON.parse(await response.data.text()), attached };
     }
     return { url: URL.createObjectURL(response.data), filename: `level-2-ncr-job-${id}.pdf`, attached: false };
   },
@@ -735,10 +762,12 @@ export const jobAPI = {
     downloadAttachment(response, 'level-2-ncr.pdf');
   },
 
-  generateProjectReport: async (id: number, data: MonthlyDocumentRequest): Promise<{ url: string; filename: string } | null> => {
+  generateProjectReport: async (id: number, data: MonthlyDocumentRequest): Promise<{ url: string; filename: string; attached: boolean } | null> => {
     const response = await axiosInstance.post<Blob>(`/jobs/${id}/documents/project-report`, data, { responseType: 'blob' });
     if (String(response.headers['content-type']).includes('application/json')) {
-      return JSON.parse(await response.data.text());
+      const body = JSON.parse(await response.data.text());
+      // Null (nothing attached) when the server says so; the page then warns.
+      return String(response.headers['x-document-attached']) === 'false' ? null : { ...body, attached: true };
     }
     downloadAttachment(response, `project-report-job-${id}.xlsx`);
     return null;
@@ -774,6 +803,10 @@ export const adminAPI = {
 
   verifyIPUser: (phoneNumber: string, adminIds?: number[]): Promise<ApiResponse> =>
     axiosInstance.post(`/admin/verify-ip/${phoneNumber}`, { admin_ids: adminIds }).then(res => handleResponse(res)),
+
+  // Ask the installer to upload the ID document again, with a reason they will see.
+  rejectIPId: (ipId: number, reason: string): Promise<ApiResponse> =>
+    axiosInstance.post(`/admin/ips/${ipId}/reject-id`, { reason }).then(res => handleResponse(res)),
 
   setIPInternal: (ipId: number, isInternal: boolean): Promise<IPUser> =>
     axiosInstance.patch(`/admin/ips/${ipId}/internal`, { is_internal: isInternal }).then(res => handleResponse(res)),

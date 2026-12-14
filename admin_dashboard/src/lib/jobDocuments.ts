@@ -13,12 +13,12 @@ export const SITE_REPORT_SLOTS: Record<string, string> = {
 };
 
 export const DOCUMENT_LABELS: Record<string, string> = {
-  handover: 'Handover Document',
-  ncr: 'Level 2 NCR',
-  project_report: 'Project Report',
-  measurement_report: 'Measurement Report',
-  readiness_report: 'Site Readiness Report',
-  validation_report: 'Site Validation Report',
+  handover: 'Handover document',
+  ncr: 'Quality issues report (NCR)',
+  project_report: 'Project report',
+  measurement_report: 'Measurement report',
+  readiness_report: 'Site readiness report',
+  validation_report: 'Site validation report',
 };
 
 // Rate cards carry display names ("Site Readiness"); jobs carry keys.
@@ -30,8 +30,12 @@ export const normalizeJobType = (jobType?: string | null): string => {
 export const siteReportSlot = (jobType?: string | null): string | null =>
   SITE_REPORT_SLOTS[normalizeJobType(jobType)] ?? null;
 
-/** Unknown and legacy types (including grn) keep the three-document rule. */
+/** Where "Create now" goes for the documents the app can generate; the rest are uploaded. */
+export const CREATE_ATTACH: Record<string, string> = { project_report: 'project-report', ncr: 'ncr' };
+
+/** A grn job files no document: one created GRN is its closure record. Unknown and legacy types keep the three-document rule. */
 export const closureDocuments = (jobType?: string | null): string[] => {
+  if (normalizeJobType(jobType) === 'grn') return [];
   const slot = siteReportSlot(jobType);
   return slot ? [slot] : ['handover', 'ncr', 'project_report'];
 };

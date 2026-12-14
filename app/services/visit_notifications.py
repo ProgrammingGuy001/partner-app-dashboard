@@ -10,7 +10,7 @@ first slot.
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
@@ -24,7 +24,13 @@ from app.utils.job_documents import job_type_label
 logger = logging.getLogger("uvicorn.error")
 
 REMINDER_LEAD = timedelta(hours=1)
-ACTIVE_JOB_STATUSES = ("created", "in_progress", "paused")
+# A paused job, or a site paused for the visit's day, tells the customer nothing:
+# check-in is blocked, so nobody is coming. The notice waits for the job to resume.
+ACTIVE_JOB_STATUSES = ("created", "in_progress")
+
+
+def _not_paused_that_day():
+    return or_(Job.paused_on.is_(None), Job.paused_on != JobRosterEntry.work_date)
 
 
 def _entry_query(db: Session):
@@ -103,6 +109,8 @@ def _record_attempt(
 
 def notify_assignment(db: Session, entry: JobRosterEntry) -> bool:
     """Tell the customer who is coming and when. Once per job, IP and date."""
+    if entry.job.status not in ACTIVE_JOB_STATUSES or entry.job.paused_on == entry.work_date:
+        return False
     day = _day_entries(db, entry) or [entry]
     if not _claim(db, day, "notified_at"):
         return False
@@ -123,6 +131,7 @@ def send_pending_assignments(db: Session) -> int:
             JobRosterEntry.notified_at.is_(None),
             JobRosterEntry.work_date >= today,
             Job.status.in_(ACTIVE_JOB_STATUSES),
+            _not_paused_that_day(),
         )
         .order_by(JobRosterEntry.work_date, JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()
@@ -150,6 +159,7 @@ def send_due_reminders(db: Session) -> int:
             JobRosterEntry.reminder_sent_at.is_(None),
             JobRosterEntry.work_date == today,
             Job.status.in_(ACTIVE_JOB_STATUSES),
+            _not_paused_that_day(),
         )
         .order_by(JobRosterEntry.slot_start, JobRosterEntry.id)
         .all()

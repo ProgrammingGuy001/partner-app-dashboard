@@ -7,6 +7,8 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment
+
+from app.utils.spreadsheet import safe_cell
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen import canvas
@@ -186,7 +188,7 @@ def generate_ncr_document(job, details: ProjectDocumentRequest) -> GeneratedDocu
 
 def _set_cell(ws, coordinate: str, value: str, *, horizontal: str = "center") -> None:
     cell = ws[coordinate]
-    cell.value = value
+    cell.value = safe_cell(value)
     current = copy(cell.alignment)
     cell.alignment = Alignment(
         horizontal=horizontal,

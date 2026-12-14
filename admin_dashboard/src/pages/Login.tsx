@@ -7,13 +7,12 @@ import { Button } from '@/components/ui/button';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { LoginForm } from '@/components/login-form';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { toast } from 'sonner';
 import { getApiErrorMessage } from '@/lib/apiError';
 
 // Why a Google sign-in came back to this page (?sso= from the API's callback).
 const SSO_MESSAGES: Record<string, string> = {
   cancelled: 'Google sign-in was cancelled.',
-  no_access: 'Your Google account has no access to this dashboard yet. Ask for it in the Access Hub.',
+  no_access: 'Your Google account has no access to this dashboard yet. Ask a manager to give you access.',
   not_workspace: 'Use your company Google account (@ayena.in or @modula.in), not a personal one.',
   inactive: 'Your account here is switched off. Ask a manager to turn it back on.',
   conflict: 'This email is linked to a different Google account. Ask a manager for help.',
@@ -24,6 +23,7 @@ const SSO_MESSAGES: Record<string, string> = {
 const Login: React.FC = () => {
   const [searchParams] = useSearchParams();
   const sso = searchParams.get('sso');
+  const sessionEnded = searchParams.get('session') === 'ended';
   const ssoError = sso ? SSO_MESSAGES[sso] ?? SSO_MESSAGES.failed : '';
   const [error, setError] = useState('');
   const { data: hub } = useQuery({ queryKey: ['hub-enabled'], queryFn: authAPI.hubEnabled, retry: false, staleTime: Infinity });
@@ -40,7 +40,7 @@ const Login: React.FC = () => {
       // A different person may sign in after expiry on this shared device.
       await queryClient.cancelQueries();
       queryClient.clear();
-            navigate('/dashboard');
+      navigate('/dashboard');
     } catch (err: unknown) {
       // Every credential failure reads the same, whatever the backend says — a
       // distinct "no such user" reply is free account enumeration.
@@ -49,7 +49,6 @@ const Login: React.FC = () => {
         ? 'The email or password is not right. Check both and try again.'
         : getApiErrorMessage(err, 'Could not sign you in. Check your internet connection and try again.');
       setError(message);
-      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -89,6 +88,13 @@ const Login: React.FC = () => {
                   <p>{ssoError}</p>
                 </div>
               )}
+            </div>
+          )}
+
+          {sessionEnded && (
+            <div role="status" className="flex items-start gap-3 rounded-2xl border bg-card px-4 py-3 text-sm text-foreground">
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <p>Your session ended. Sign in again.</p>
             </div>
           )}
 

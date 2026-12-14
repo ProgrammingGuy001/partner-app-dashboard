@@ -47,6 +47,22 @@ export const usePendingApprovalJobs = (enabled = true) => {
   });
 };
 
+/** A supervisor's own jobs that a manager has not approved, or has rejected. */
+export const useOwnJobsByStatus = (status: 'pending_approval' | 'creation_rejected', enabled = true) =>
+  useQuery({
+    queryKey: ['jobs', 'own', status],
+    queryFn: () => jobAPI.getOwnByStatus(status),
+    enabled,
+    staleTime: 1000 * 60,
+  });
+
+export const useJobSummaryCounts = () =>
+  useQuery({
+    queryKey: ['jobs', 'summary-counts'],
+    queryFn: () => jobAPI.summaryCounts(),
+    staleTime: 1000 * 60,
+  });
+
 export const useJob = (id?: number) => {
   return useQuery({
     queryKey: ['jobs', id],
@@ -87,7 +103,8 @@ export const useCreateJob = () => {
     onSuccess: (job) => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
-      toast.success(job.status === 'pending_approval' ? "Job sent to a manager for approval" : "Job created");
+      // An approved new job gets its "Job created" toast (with a shortcut) from the form.
+      if (job.status === 'pending_approval') toast.success("Job sent to a manager for approval");
     },
     onError: (error: unknown) => {
       toast.error(getJobErrorMessage(error, "Failed to create job"));
@@ -142,6 +159,8 @@ export const useApproveJobCreation = () => {
     mutationFn: ({ id, adminAssigned }: { id: number; adminAssigned?: number }) => jobAPI.approveJobCreation(id, adminAssigned),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      // The sidebar badge and Home count update at once, not on the next poll.
+      queryClient.invalidateQueries({ queryKey: ['admin', 'waiting-counts'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
       toast.success("Job approved");
     },
@@ -157,6 +176,8 @@ export const useRejectJobCreation = () => {
     mutationFn: ({ id, reason }: { id: number; reason?: string }) => jobAPI.rejectJobCreation(id, reason),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
+      // The sidebar badge and Home count update at once, not on the next poll.
+      queryClient.invalidateQueries({ queryKey: ['admin', 'waiting-counts'] });
       queryClient.invalidateQueries({ queryKey: ['jobs', 'pending-approval'] });
       toast.success("Job rejected");
     },

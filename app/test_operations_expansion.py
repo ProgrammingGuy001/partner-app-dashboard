@@ -49,7 +49,7 @@ def test_crm_lead_lookup_and_city_job_creation():
             payload = JobCreate(crm_lead_id=123, customer_name=result["customer_name"],
                                 customer_phone=result["phone"], address_line_1=result["address_line_1"],
                                 city=result["city"], state=result["state"], pincode=result["pincode"],
-                                type="grn", delivery_date=now_ist().date(), admin_assigned=sup.id)
+                                type="grn", rate=100, delivery_date=now_ist().date(), admin_assigned=sup.id)
             job = create_job(db, payload, city.id, is_superadmin=True)
             assert db.get(Job, job.id).crm_lead_id == 123
             assert job.admin_assigned == sup.id
@@ -324,7 +324,7 @@ def test_rostered_supervisor_allows_start_without_ip():
         db.commit()
         with pytest.raises(HTTPException) as error:
             validate_job_start(db, job.id, admin_id=sup.id)
-        assert "roster a supervisor" in error.value.detail
+        assert "schedule a supervisor visit" in error.value.detail
         create_supervisor_visit(
             SupervisorVisitCreate(supervisor_id=sup.id, job_id=job.id,
                                   work_date=now_ist().date(), slot_number=1),

@@ -43,6 +43,26 @@ async def async_upload_file_to_s3(file_content: bytes, filename: str, content_ty
 KYC_URL_EXPIRY_SECONDS = 600
 
 
+def _own_key(stored_url: str | None) -> str | None:
+    """The object key behind one of our stored S3 URLs; None for any other URL."""
+    parsed = urlparse(stored_url or "")
+    if parsed.hostname not in {
+        f"{settings.AWS_S3_BUCKET}.s3.{settings.AWS_REGION}.amazonaws.com",
+        f"{settings.AWS_S3_BUCKET}.s3.amazonaws.com",
+    }:
+        return None
+    return unquote(parsed.path.lstrip("/"))
+
+
+def delete_stored_files(stored_urls) -> None:
+    """Delete our objects behind these stored URLs. Raises if S3 refuses, so a caller
+    can stop before it forgets the links."""
+    for url in stored_urls:
+        key = _own_key(url)
+        if key:
+            get_s3_client().delete_object(Bucket=settings.AWS_S3_BUCKET, Key=key)
+
+
 def presigned_get_url(stored_url: str, expires_in: int = KYC_URL_EXPIRY_SECONDS) -> str:
     """Short-lived signed link for a private object we stored as a plain S3 URL.
 

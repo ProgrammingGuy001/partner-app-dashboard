@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { type Job, authAPI, jobAPI, checklistAPI, grnAPI } from '@/api/services';
 import { useJobAction } from '@/hooks/useJobs';
 import { useJobChecklists } from '@/hooks/useChecklists';
-import { Play, Pause, CheckCircle, AlertCircle, ListChecks, FileText, CheckSquare, Square, Phone, Loader2, XCircle, Upload, Download, Trash2, Package } from 'lucide-react';
+import { Pause, CheckCircle, AlertCircle, ListChecks, FileText, CheckSquare, Square, Phone, Loader2, XCircle, Upload, Download, Trash2, Package } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -29,7 +29,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import CreateGRNModal from "@/components/CreateGRNModal"
-import CloseJobDialog from "@/components/CloseJobDialog"
+import { StatusBadge } from "@/components/StatusBadge"
+import { jobStatusLabel } from "@/lib/jobStatus"
 
 interface JobActionsModalProps {
   job: Job;
@@ -74,7 +75,6 @@ const stripSupervisorTag = (comment: string) =>
 const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSuccess, initialTab = 'actions' }) => {
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [notes, setNotes] = useState('');
-  const [closeOpen, setCloseOpen] = useState(false);
   // One confirmation for everything here that cannot be undone.
   const [confirm, setConfirm] = useState<{ title: string; text: string; action: string; run: () => void } | null>(null);
   const [error, setError] = useState('');
@@ -85,7 +85,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
   const [checklistBusy, setChecklistBusy] = useState<Record<number, 'download' | 'upload' | 'export'>>({});
 
   // Use React Query hook for checklists - enabled only when checklist tab is active
-  const { data: checklistsData, isLoading: loadingChecklists, refetch: refetchChecklists } = useJobChecklists(
+  const { data: checklistsData, isLoading: loadingChecklists, isError: checklistsError, refetch: refetchChecklists } = useJobChecklists(
     activeTab === 'checklists' ? job.id : undefined
   );
   const checklists = (checklistsData as unknown as ChecklistWithStatus[]) || [];
@@ -129,17 +129,15 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
     setSiteNotes(nextSiteNotes);
   }, [checklistsData]); // checklists is derived from checklistsData — using it directly avoids new [] ref each render
 
-  const handleAction = (action: 'start' | 'pause' | 'finish') => {
-    if (action === 'finish') {
-      setCloseOpen(true);
-    } else if (action === 'pause') {
-      setConfirm({ title: 'Pause this job?', text: 'Work stops until you resume it.', action: 'Pause job', run: () => void runAction(action) });
-    } else {
-      void runAction(action);
-    }
-  };
+  // Start and Mark as done live on the job page; this window keeps Pause, materials received and the checklists.
+  const askPause = () => setConfirm({
+    title: 'Pause this job?',
+    text: 'The installer is taken off this job and its planned work days after today are removed. Nobody can check in until you resume it.',
+    action: 'Pause job',
+    run: () => void runAction('pause'),
+  });
 
-  const runAction = async (action: 'start' | 'pause' | 'finish') => {
+  const runAction = async (action: 'pause') => {
     setError('');
     try {
       await performAction({ id: job.id!, action, notes });
@@ -154,7 +152,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
 
     const adminComment = (adminComments[item.id] ?? item.status?.admin_comment ?? '').trim();
     if (action === 'reject' && !adminComment) {
-      toast.error('Add an admin comment before rejecting this item');
+      toast.error('Add a supervisor note before rejecting this item');
       return;
     }
 
@@ -337,7 +335,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
 
     if (item.status?.checked) {
       return {
-        label: 'Under Review',
+        label: 'Under review',
         variant: 'outline' as const,
         className: 'border-warning/30 text-warning bg-warning/10 gap-1',
         icon: null,
@@ -360,7 +358,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
             <span>Manage job</span>
           </DialogTitle>
           <DialogDescription>
-            Start, pause or mark {job.name} as done, and manage its checklists and documents.
+            Pause {job.name}, add materials received, and check its checklists.
           </DialogDescription>
         </DialogHeader>
 
@@ -374,9 +372,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               </p>
             )}
             <div className="mt-2 flex flex-wrap gap-2">
-              <Badge variant={job.status === 'completed' ? 'default' : 'secondary'}>
-                {job.status?.replace('_', ' ').toUpperCase()}
-              </Badge>
+              <StatusBadge status={jobStatusLabel(job).tone}>{jobStatusLabel(job).label}</StatusBadge>
             </div>
           </div>
 
@@ -384,7 +380,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
             <div className="shrink-0 px-4 pt-4 sm:px-6">
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="actions" className="flex items-center gap-2">
-                  <Play size={16} /> <span>Actions</span>
+                  <Pause size={16} /> <span>Pause and materials</span>
                 </TabsTrigger>
                 <TabsTrigger value="checklists" className="flex items-center gap-2">
                   <ListChecks size={16} /> <span className="hidden sm:inline">Checklists and status</span><span className="sm:hidden">Checklists</span>
@@ -418,7 +414,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                       {paperwork?.repair_orders.length
                         ? paperwork.repair_orders.map((order) => order.name).join(', ')
                         : paperwork?.lookup_error
-                          ? 'Could not reach Odoo'
+                          ? 'Could not reach the office system'
                           : 'None linked'}
                     </dd>
                   </dl>
@@ -428,7 +424,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                     <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchGrns()}>Try again</Button>
                   ) : jobGrns.length === 0 ? (
                     <p className="mt-2 text-xs text-muted-foreground">
-                      Nothing received yet. Add materials received from the delivery order or sales order number
+                      Nothing received yet. Add materials received using the delivery order or sales order number
                       {job.sales_order ? ` (${job.sales_order})` : ''} and assign the receiver.
                     </p>
                   ) : (
@@ -449,12 +445,12 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               {/* Notes Section */}
               {(
                 <div className="space-y-2">
-                  <label htmlFor="action-notes" className="text-sm font-medium text-muted-foreground">Notes (Optional)</label>
+                  <label htmlFor="action-notes" className="text-sm font-medium text-muted-foreground">Notes (optional)</label>
                   <Textarea
                     id="action-notes"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Add notes for this action..."
+                    placeholder="Add a note for this action"
                     className="min-h-[100px]"
                   />
                 </div>
@@ -463,28 +459,10 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
               {/* Action Buttons */}
               {(
                 <div className="space-y-3 pt-2">
-                  {(job.status === 'created' || job.status === 'paused') && (
-                    <>
-                    <Button
-                      onClick={() => handleAction('start')}
-                      disabled={isActionLoading}
-                      className="w-full bg-info hover:bg-info/90"
-                      size="lg"
-                    >
-                      {isActionLoading ? (
-                        <Loader2 className="animate-spin mr-2" size={20} />
-                      ) : (
-                        <Play size={20} className="mr-2" />
-                      )}
-                      {job.status === 'paused' ? 'Resume job' : 'Start job'}
-                    </Button>
-                    </>
-                  )}
-
                   {job.status === 'in_progress' && (
                     <>
                       <Button
-                        onClick={() => handleAction('pause')}
+                        onClick={askPause}
                         disabled={isActionLoading}
                         variant="outline"
                         className="w-full border-warning/30 text-warning hover:bg-warning/10"
@@ -492,19 +470,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                       >
                         <Pause size={20} className="mr-2" />
                         Pause job
-                      </Button>
-                      <Button
-                        onClick={() => handleAction('finish')}
-                        disabled={isActionLoading}
-                        className="w-full bg-success hover:bg-success/90"
-                        size="lg"
-                      >
-                        {isActionLoading ? (
-                          <Loader2 className="animate-spin mr-2" size={20} />
-                        ) : (
-                          <CheckCircle size={20} className="mr-2" />
-                        )}
-                        Mark as done
                       </Button>
                     </>
                   )}
@@ -515,7 +480,12 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
             <TabsContent value="checklists" className="flex-1 p-0 overflow-hidden flex flex-col min-h-0">
               <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
                 {loadingChecklists ? (
-                  <div className="text-center py-8 text-muted-foreground">Loading checklists...</div>
+                  <div className="text-center py-8 text-muted-foreground">Loading checklists…</div>
+                ) : checklistsError && !checklistsData ? (
+                  <div role="alert" className="space-y-3 py-8 text-center">
+                    <p className="text-sm text-destructive">The checklists could not be loaded.</p>
+                    <Button variant="outline" onClick={() => void refetchChecklists()}>Try again</Button>
+                  </div>
                 ) : checklists.length === 0 ? (
                   <div className="text-center py-8 text-muted-foreground">No checklists assigned to this job.</div>
                 ) : (
@@ -648,7 +618,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                         rel="noopener noreferrer"
                                         className="text-xs text-info hover:underline flex items-center gap-1 w-fit"
                                       >
-                                        <FileText size={12} /> View Attached Document
+                                        <FileText size={12} /> View attached document
                                       </a>
                                     </div>
                                   )}
@@ -690,7 +660,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                   {/* Document Upload Section */}
                                   <div className="rounded-lg border border-dashed bg-muted/30 p-4 space-y-2">
                                     <label className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                                      Upload Document
+                                      Upload document
                                     </label>
                                     <div className="flex items-center gap-2">
                                       <label htmlFor={`doc-upload-${item.id}`} className="cursor-pointer">
@@ -707,7 +677,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                           ) : (
                                             <Upload className="h-3 w-3" />
                                           )}
-                                          Choose File
+                                          Choose file
                                         </Button>
                                       </label>
                                       <input
@@ -741,7 +711,7 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
                                           htmlFor={`admin-comment-${item.id}`}
                                           className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
                                         >
-                                          Admin Comment
+                                          Supervisor note
                                         </label>
                                         <Textarea
                                           id={`admin-comment-${item.id}`}
@@ -815,7 +785,6 @@ const JobActionsModal: React.FC<JobActionsModalProps> = ({ job, onClose, onSucce
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {closeOpen && <CloseJobDialog job={job} onClose={() => setCloseOpen(false)} onSuccess={() => { setCloseOpen(false); onSuccess(); }} />}
       {createGrnOpen && (
         <CreateGRNModal
           open

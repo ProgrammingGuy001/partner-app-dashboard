@@ -18,9 +18,7 @@ import JobActionsModal from "@/components/JobActionsModal";
 import CloseJobDialog from "@/components/CloseJobDialog";
 import StartJobButton from "@/components/StartJobButton";
 import { StatusBadge } from "@/components/StatusBadge";
-import { jobStatusMeta, needsDailyStart } from "@/lib/jobStatus";
-
-const statusLabel = (status?: string | null) => jobStatusMeta(status).label;
+import { formatDate, installerLabel, jobStatusLabel, jobTypeLabel, needsDailyStart } from "@/lib/jobStatus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -95,9 +93,12 @@ export default function JobWorkspace() {
     (record) => record.attendance_type === "check_out" && record.report_document_url,
   );
   const missingReports = attendance?.missing_reports || [];
+  const allChecklistsApproved = checklists.length > 0 && checklists.every((c) => c.items.length > 0 && c.items.every((item) => item.status?.review_status === "approved"));
+  const isManager = Boolean(user?.is_superadmin || user?.is_dev || user?.is_city_ops);
   const startRequirements = [
     { label: "A supervisor is assigned", met: Boolean(job.user_id || job.admin_assigned) },
     { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.installer_rostered || job.supervisor_rostered) },
+    { label: "A rate is set", met: job.rate != null || Boolean(job.job_rate_id) },
     { label: "A checklist is attached", met: checklists.length > 0 },
   ];
   const canOpenStart = ["created", "paused"].includes(job.status);
@@ -108,8 +109,8 @@ export default function JobWorkspace() {
   const supervisorId = job.admin_assigned || job.user_id;
   if (supervisorId) scheduleParams.set("admin_id", String(supervisorId));
   const documents = [
-    { label: "Handover", url: job.handover_document_link },
-    { label: "NCR", url: job.ncr_document_link },
+    { label: "Handover document", url: job.handover_document_link },
+    { label: "Quality issues report (NCR)", url: job.ncr_document_link },
     { label: "Project report", url: job.project_report_document_link },
   ];
   const handleSuccess = async () => {
@@ -127,16 +128,16 @@ export default function JobWorkspace() {
       <section className="grid overflow-hidden rounded-xl border bg-card lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="p-5 sm:p-7">
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={jobStatusMeta(job.status).tone}>{statusLabel(job.status)}</StatusBadge>
+            <StatusBadge status={jobStatusLabel(job).tone}>{jobStatusLabel(job).label}</StatusBadge>
             <Badge variant="outline" className="font-mono tabular-nums">#{job.id}</Badge>
           </div>
           <h1 className="mt-4 text-3xl font-semibold tracking-tight sm:text-4xl">{job.name || "Untitled job"}</h1>
-          <p className="mt-2 text-sm text-muted-foreground">{(job.type?.replaceAll("_", " ") || "Kind of job not set")}</p>
+          <p className="mt-2 text-sm text-muted-foreground">{job.type ? jobTypeLabel(job.type) : "Kind of job not set"}</p>
           <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
             <span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{job.city || "No city yet"}</span>
-            <span className="inline-flex items-center gap-1.5"><UserRound className="size-4" />{job.assigned_ip ? `${job.assigned_ip.first_name} ${job.assigned_ip.last_name}`.trim() : "No installer yet"}</span>
-            <span className="inline-flex items-center gap-1.5"><CalendarDays className="size-4" />{job.start_date || "No start date yet"}{job.delivery_date && ` → ${job.delivery_date}`}</span>
-            {job.man_days != null && <span>Man-days: {job.man_days}</span>}
+            <span className="inline-flex items-center gap-1.5"><UserRound className="size-4" />{installerLabel(job)}</span>
+            <span className="inline-flex items-center gap-1.5"><CalendarDays className="size-4" />{job.start_date ? formatDate(job.start_date) : "No start date yet"}{job.delivery_date && ` → ${formatDate(job.delivery_date)}`}</span>
+            {job.man_days != null && <span>Worker days: {job.man_days}</span>}
           </div>
           {job.drawing_document_link ? (
             <Button asChild variant="outline" className="mt-5 w-fit">
@@ -164,29 +165,34 @@ export default function JobWorkspace() {
               )}
               {/* Always offered; if something is missing it asks for just that. */}
               <StartJobButton job={job} size="lg" className="mt-5 w-full" onChanged={handleSuccess} />
+              {/* D4: a paused job can still be closed. */}
+              {job.status === "paused" && <Button className="mt-2 w-full" variant="outline" onClick={() => setClosing(true)}><CheckCircle2 className="mr-2 size-4" />Mark as done</Button>}
+              {job.type === "grn" && <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>Materials received</Button>}
             </>
           ) : job.status === "in_progress" ? (
             <>
               {needsDailyStart(job) && <StartJobButton job={job} size="lg" className="mt-5 w-full" onChanged={handleSuccess} />}
               <p className="mt-3 text-sm text-muted-foreground">Check the installer's checklist photos. When everything is approved, mark the job as done.</p>
-              <Button className="mt-5 w-full" size="lg" onClick={() => setClosing(true)}><CheckCircle2 className="mr-2 size-4" />Mark as done</Button>
-              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("checklists")}>Check the checklists</Button>
-              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>Pause this job</Button>
+              {/* The main button follows the stage: checking checklists first, closing once they are approved. */}
+              <Button className="mt-5 w-full" size="lg" variant={allChecklistsApproved ? "default" : "outline"} onClick={() => setClosing(true)}><CheckCircle2 className="mr-2 size-4" />Mark as done</Button>
+              <Button className="mt-2 w-full" size="lg" variant={allChecklistsApproved ? "outline" : "default"} onClick={() => setModalTab("checklists")}>Check the checklists</Button>
+              <Button className="mt-2 w-full" variant="outline" onClick={() => setModalTab("actions")}>{job.type === "grn" ? "Pause or add materials received" : "Pause this job"}</Button>
             </>
           ) : job.status === "pending_approval" ? (
             <>
               <p className="mt-3 text-sm text-muted-foreground">A manager has to approve this job before work can start.</p>
-              {(user?.is_superadmin || user?.is_dev || user?.is_city_ops) && <Button asChild className="mt-5 w-full"><Link to="/dashboard/jobs#job-approvals">Go to approvals</Link></Button>}
+              {isManager && <Button asChild className="mt-5 w-full"><Link to="/dashboard/jobs#job-approvals">Go to approvals</Link></Button>}
             </>
           ) : job.status === "creation_rejected" ? (
             <>
-              <p className="mt-3 text-sm text-muted-foreground">Look at the history to see what happened, and ask a manager before arranging work.</p>
-              <Button asChild className="mt-5 w-full" variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>See history</Link></Button>
+              <p className="mt-3 text-sm text-muted-foreground">{job.rejection_reason ? `Reason: ${job.rejection_reason}` : "The manager gave no reason."}</p>
+              {!isManager && <Button className="mt-5 w-full" onClick={() => setEditing(true)}>Edit and send again</Button>}
+              <Button asChild className="mt-2 w-full" variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>See history</Link></Button>
             </>
           ) : (
             <>
-              <p className="mt-3 text-sm text-muted-foreground">This job is done. You can open the reports, documents and invoice.</p>
-              <Button className="mt-5 w-full" variant="outline" onClick={() => setModalTab("actions")}>Open documents and invoice</Button>
+              <p className="mt-3 text-sm text-muted-foreground">This job is done. You can open its reports and documents below.</p>
+              {job.type === "grn" && <Button className="mt-5 w-full" variant="outline" onClick={() => setModalTab("actions")}>Materials received</Button>}
               {(user?.is_superadmin || user?.is_dev) && job.status === "completed" && <Button className="mt-2 w-full" variant="outline" onClick={() => setReopening(true)}>Reopen job</Button>}
             </>
           )}
@@ -227,33 +233,33 @@ export default function JobWorkspace() {
 
           <details className="group py-2" open={attendanceError || undefined}>
             <summary className="flex cursor-pointer items-center justify-between gap-3 py-2 font-semibold">
-              <span className="flex items-center gap-2"><FileText className="size-5 text-primary" />Visit reports</span>
-              <span className="text-sm font-normal text-muted-foreground">{attendanceLoading ? "Loading…" : attendanceError ? "Could not load" : `${reports.length} filed${missingReports.length ? `, ${missingReports.length} missing` : ""}`}</span>
+              <span className="flex items-center gap-2"><FileText className="size-5 text-primary" />Daily reports</span>
+              <span className="text-sm font-normal text-muted-foreground">{attendanceLoading ? "Loading…" : attendanceError ? "Could not load" : `${reports.length} filed${missingReports.length ? `, ${missingReports.length} without a report` : ""}`}</span>
             </summary>
             <div className="space-y-3 pt-2">
               {attendanceLoading ? <Skeleton className="h-24 w-full" /> : attendanceError ? (
-                <div role="alert" className="space-y-2"><p className="text-sm text-destructive">The visit reports could not be loaded.</p><Button variant="outline" onClick={() => refetchAttendance()}>Try again</Button></div>
+                <div role="alert" className="space-y-2"><p className="text-sm text-destructive">The daily reports could not be loaded.</p><Button variant="outline" onClick={() => refetchAttendance()}>Try again</Button></div>
               ) : reports.length ? (
                 <div className="divide-y rounded-lg border">
                   {reports.map((report) => (
                     <a key={report.id} href={report.report_document_url!} target="_blank" rel="noreferrer" className="flex items-center justify-between gap-3 p-4 text-sm transition-colors hover:bg-muted/40">
-                      <span><span className="block font-semibold">{new Date(report.recorded_at).toLocaleDateString("en-IN")}</span><span className="text-xs text-muted-foreground">Filed by {report.phone}</span></span>
+                      <span><span className="block font-semibold">{formatDate(report.recorded_at)}</span><span className="text-xs text-muted-foreground">Filed by {report.phone}</span></span>
                       <ExternalLink className="size-4 text-primary" />
                     </a>
                   ))}
                 </div>
-              ) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No visit report has been filed yet. The installer files one when checking out.</p>}
-              {missingReports.length ? <p className="text-sm font-medium text-destructive">{missingReports.length} scheduled day{missingReports.length === 1 ? " has" : "s have"} no report. Ask the installer to file {missingReports.length === 1 ? "it" : "them"}.</p> : null}
+              ) : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No daily report has been filed yet. The installer can file one when checking out.</p>}
+              {missingReports.length ? <p className="text-sm text-muted-foreground">{missingReports.length === 1 ? "1 work day has no report." : `${missingReports.length} work days have no report.`} Reports are optional.</p> : null}
             </div>
           </details>
 
           <details className="group py-2">
-            <summary className="flex cursor-pointer items-center py-2 font-semibold">More: schedule, history, documents</summary>
+            <summary className="flex cursor-pointer items-center py-2 font-semibold">More: work plan, history, documents</summary>
             <div className="flex flex-wrap gap-2 pt-2">
               <Button variant="outline" onClick={() => setEditing(true)}>Change details</Button>
-              <Button asChild variant="outline"><Link to={`/dashboard/roster?${scheduleParams}`}>See work schedule</Link></Button>
+              <Button asChild variant="outline"><Link to={`/dashboard/roster?${scheduleParams}`}>See work plan</Link></Button>
               <Button asChild variant="outline"><Link to={`/dashboard/jobs/${job.id}/history`}>See history</Link></Button>
-              <Button asChild variant="outline"><Link to={`/dashboard/document-automation?job=${job.id}`}>Create report</Link></Button>
+              <Button asChild variant="outline"><Link to={`/dashboard/document-automation?job=${job.id}`}>Create a report</Link></Button>
               {documents.filter((document) => document.url).map((document) => <Button key={document.label} asChild variant="outline">
                 <a href={document.url!} download target="_blank" rel="noreferrer"><FileText className="mr-2 size-4" />Download {document.label}</a>
               </Button>)}

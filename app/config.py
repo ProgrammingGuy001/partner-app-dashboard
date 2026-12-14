@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import List, Optional
 
 from dotenv import load_dotenv
@@ -216,6 +217,22 @@ class Settings(BaseSettings):
         convenience that production cannot switch back on by accident.
         """
         return self.OTP_DEBUG_LOG_ENABLED and not self.is_secure_cookie_environment
+
+    def check_environment_matches_database(self) -> None:
+        """Refuse to run in test mode against a remote database.
+
+        A deploy that forgets ENVIRONMENT=prod would otherwise run with insecure cookies,
+        open /docs and silent SMS, against real data.
+        """
+        if self.normalized_environment != "test":
+            return
+        url = urlsplit(self.DATABASE_URL)
+        if url.scheme.startswith("sqlite") or url.hostname in {"localhost", "127.0.0.1", "db"}:
+            return
+        raise RuntimeError(
+            "ENVIRONMENT is 'test' but DATABASE_URL points at a remote database "
+            f"({url.hostname}). Set ENVIRONMENT=prod for a real deployment, or use a local database."
+        )
 
     @property
     def expose_api_docs(self) -> bool:

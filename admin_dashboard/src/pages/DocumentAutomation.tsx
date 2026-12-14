@@ -64,6 +64,9 @@ const emptyMonthlyProject = (): MonthlyProjectRow => ({
   learning: "",
 });
 
+// F42: the file reached the user's computer but not the job.
+const NOT_ATTACHED = "Saved to your computer only. It was not attached to the job. Try again.";
+
 const now = new Date();
 const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 const initialMonthly: MonthlyDocumentRequest = {
@@ -83,8 +86,10 @@ export default function DocumentAutomation() {
   const { data: jobs = [], isLoading, isError: jobsError, refetch: refetchJobs } = useJobs({ limit: 1000 });
   const completedJobs = jobs.filter((job) => job.status === "completed");
   const requestedJobId = searchParams.get("job") || "";
+  // Links from Mark as done: ?job=ID&attach=project-report or &attach=ncr.
+  const attachParam = searchParams.get("attach");
   const attachProjectReport =
-    searchParams.get("attach") === "project-report" &&
+    attachParam === "project-report" &&
     Boolean(Number(requestedJobId));
   const [jobId, setJobId] = useState(requestedJobId);
   const { data: jobDetails } = useJob(Number(jobId) || undefined);
@@ -107,6 +112,7 @@ export default function DocumentAutomation() {
     url: string;
     filename: string;
   } | null>(null);
+  const [notAttached, setNotAttached] = useState(false);
 
   const selectedJob = jobDetails || jobs.find((job) => job.id === Number(jobId));
   const ncrDownload = generatedNcr?.jobId === Number(jobId) ? generatedNcr : selectedJob?.ncr_document_link
@@ -132,6 +138,7 @@ export default function DocumentAutomation() {
     event.preventDefault();
     if (!jobId) return toast.error("Choose a job first.");
     setNcrLoading(true);
+    setNotAttached(false);
     try {
       const result = await jobAPI.generateNcr(Number(jobId), ncr);
       setGeneratedNcr({ ...result, jobId: Number(jobId) });
@@ -139,9 +146,8 @@ export default function DocumentAutomation() {
         void queryClient.invalidateQueries({ queryKey: ["jobs"] });
         toast.success("Report created and saved on the job");
       } else {
-        toast.warning(
-          "The report was created but not saved on the job. Press Download report, then upload it to the job yourself.",
-        );
+        setNotAttached(true);
+        toast.warning(NOT_ATTACHED);
       }
     } catch (error) {
       toast.error(getApiErrorMessage(error, "The report was not created. Check the details and press the button again."));
@@ -171,6 +177,7 @@ export default function DocumentAutomation() {
       return toast.error("Choose a project in every row, or switch to typing the details yourself.");
     }
     setMonthlyLoading(true);
+    setNotAttached(false);
     try {
       if (attachProjectReport) {
         const result = await jobAPI.generateProjectReport(
@@ -179,11 +186,11 @@ export default function DocumentAutomation() {
         );
         setGeneratedProjectReport(result);
         if (result) {
+          void queryClient.invalidateQueries({ queryKey: ["jobs"] });
           toast.success("Report created and saved on the job");
         } else {
-          toast.warning(
-            "The report was created but not saved on the job. Press Download report, then upload it to the job yourself.",
-          );
+          setNotAttached(true);
+          toast.warning(NOT_ATTACHED);
         }
       } else {
         await jobAPI.downloadMonthlyProjects(monthly);
@@ -212,11 +219,11 @@ export default function DocumentAutomation() {
       />
 
       <Tabs
-        defaultValue={searchParams.get("tab") === "monthly" ? "monthly" : "ncr"}
+        defaultValue={searchParams.get("tab") === "monthly" || attachProjectReport ? "monthly" : "ncr"}
       >
         <TabsList className="grid w-full max-w-md grid-cols-2">
           <TabsTrigger value="ncr">
-            <FileText /> <span className="max-sm:hidden">Quality issues report</span><span className="sm:hidden">Quality issues</span>
+            <FileText /> <span className="max-sm:hidden">Quality issues report (NCR)</span><span className="sm:hidden">Quality issues</span>
           </TabsTrigger>
           <TabsTrigger value="monthly">
             <FileSpreadsheet /> <span className="max-sm:hidden">Monthly projects</span><span className="sm:hidden">Monthly</span>
@@ -227,7 +234,7 @@ export default function DocumentAutomation() {
           <form onSubmit={submitNcr} className="space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle>Quality issues report for one job</CardTitle>
+                <CardTitle>Quality issues report (NCR) for one job</CardTitle>
                 <CardDescription>Choose the job. Anything left blank is filled in from the job.</CardDescription>
               </CardHeader>
               <CardContent className="grid gap-4 md:grid-cols-2">
@@ -466,8 +473,8 @@ export default function DocumentAutomation() {
                 </Button>
               )}
             </div>
-            {generatedNcr?.jobId === Number(jobId) && !generatedNcr.attached && (
-              <p role="status" className="text-sm text-destructive">This report is not saved on the job. Download it before leaving this page, then upload it under the job's completion documents.</p>
+            {notAttached && generatedNcr?.jobId === Number(jobId) && (
+              <p role="status" className="text-sm text-destructive">{NOT_ATTACHED}</p>
             )}
           </form>
         </TabsContent>
@@ -478,7 +485,7 @@ export default function DocumentAutomation() {
               <CardHeader>
                 <CardTitle>
                   {attachProjectReport
-                    ? "Job report"
+                    ? "Project report"
                     : "Projects done this month"}
                 </CardTitle>
                 <CardDescription>
@@ -745,6 +752,9 @@ export default function DocumentAutomation() {
                 </Button>
               )}
             </div>
+            {notAttached && attachProjectReport && (
+              <p role="status" className="text-sm text-destructive">{NOT_ATTACHED}</p>
+            )}
           </form>
         </TabsContent>
       </Tabs>

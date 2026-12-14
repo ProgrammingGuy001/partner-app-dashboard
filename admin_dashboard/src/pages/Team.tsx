@@ -24,7 +24,7 @@ import { getApiErrorMessage } from '@/lib/apiError';
 
 const TEAM_KEY = ['team', 'members'];
 const ROLE_LABEL: Record<TeamRole, string> = {
-  dev: 'Developer', superadmin: 'Superadmin', city_ops: 'City ops', supervisor: 'Supervisor',
+  dev: 'Dev', superadmin: 'Superadmin', city_ops: 'City ops', supervisor: 'Supervisor',
 };
 
 const Team: React.FC = () => {
@@ -116,7 +116,7 @@ const Team: React.FC = () => {
                           <div className="flex flex-wrap gap-1">
                             <Badge variant="secondary">{ROLE_LABEL[m.role]}</Badge>
                             {!m.is_active && <Badge variant="destructive">Disabled</Badge>}
-                            {m.sso_linked && <span className="text-xs text-muted-foreground">Role set in centralauth</span>}
+                            {m.sso_linked && <span className="text-xs text-muted-foreground">Role is set in your Google account settings</span>}
                           </div>
                         </TableCell>
                         <TableCell>

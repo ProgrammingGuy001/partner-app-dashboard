@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { CheckCircle2, Circle, Loader2, Package } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Circle, Loader2, Package } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 import { grnAPI, jobAPI, type CompletionDocumentLinks, type CompletionDocumentSlot, type Job } from '@/api/services';
 import { Button } from '@/components/ui/button';
@@ -9,8 +10,9 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useJobAction } from '@/hooks/useJobs';
+import { useJobChecklists } from '@/hooks/useChecklists';
 import { getApiErrorMessage } from '@/lib/apiError';
-import { closureDocuments, DOCUMENT_LABELS, siteReportSlot } from '@/lib/jobDocuments';
+import { CREATE_ATTACH, closureDocuments, DOCUMENT_LABELS, siteReportSlot } from '@/lib/jobDocuments';
 
 // A site-report job files one report; every other type files <slot>_document_link.
 const linkField = (job: Job, slot: string) =>
@@ -36,7 +38,13 @@ export function CloseJobDialog({ job, onClose, onSuccess }: { job: Job; onClose:
     queryFn: () => grnAPI.jobPaperwork(job.id!),
     enabled: isGrnJob && !!job.id,
   });
-  const grnDone = (grn.data?.grns ?? []).some((g) => g.status === 'submitted');
+  // One created GRN (any status) is enough; the server checks the same.
+  const grnDone = (grn.data?.grns ?? []).length > 0;
+
+  // Unapproved checklist items do not block closing; the supervisor is warned.
+  const checklists = useJobChecklists(job.id);
+  const unapproved = (checklists.data ?? []).reduce(
+    (count, c) => count + c.items.filter((item) => item.status?.review_status !== 'approved').length, 0);
 
   const have = (slot: string) => Boolean(files[slot] || uploaded[slot] || existingLink(job, slot));
   const ready = slots.every(have) && (!isGrnJob || grnDone);
@@ -81,9 +89,22 @@ export function CloseJobDialog({ job, onClose, onSuccess }: { job: Job; onClose:
         <DialogHeader>
           <DialogTitle>Mark as done</DialogTitle>
           <DialogDescription>
-            {job.name || 'This job'} needs these before it can be closed. Files can be PDF, JPG, PNG, DOC or DOCX, up to 10 MB each.
+            {slots.length || isGrnJob ? `${job.name || 'This job'} needs these before it can be closed. Files can be PDF, JPG, PNG, DOC or DOCX, up to 10 MB each.` : `${job.name || 'This job'} needs nothing else before it can be closed.`}
           </DialogDescription>
         </DialogHeader>
+
+        {checklists.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            The checklists could not be checked.{' '}
+            <button type="button" className="font-medium underline" onClick={() => void checklists.refetch()}>Try again</button>
+          </p>
+        )}
+        {unapproved > 0 && (
+          <p role="status" className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+            {unapproved === 1 ? '1 checklist item is not approved yet.' : `${unapproved} checklist items are not approved yet.`} You can still mark the job as done.
+          </p>
+        )}
 
         <ul className="space-y-3">
           {slots.map((slot) => {
@@ -95,6 +116,11 @@ export function CloseJobDialog({ job, onClose, onSuccess }: { job: Job; onClose:
                   {done ? <CheckCircle2 className="size-4 text-success" aria-label="Done" /> : <Circle className="size-4 text-muted-foreground" aria-label="Needed" />}
                   {DOCUMENT_LABELS[slot]}
                   {link && !files[slot] && <a href={link} target="_blank" rel="noreferrer" className="ml-auto text-xs font-normal text-primary underline">View</a>}
+                  {!done && CREATE_ATTACH[slot] && (
+                    <Button asChild size="sm" variant="outline" className="ml-auto">
+                      <Link to={`/dashboard/document-automation?job=${job.id}&attach=${CREATE_ATTACH[slot]}`}>Create now</Link>
+                    </Button>
+                  )}
                 </p>
                 <Input
                   className="mt-2"
@@ -121,7 +147,7 @@ export function CloseJobDialog({ job, onClose, onSuccess }: { job: Job; onClose:
               </p>
               {grn.isLoading ? <p className="mt-1 text-xs text-muted-foreground">Checking…</p>
                 : grn.isError ? <Button variant="outline" size="sm" className="mt-2" onClick={() => grn.refetch()}>Try again</Button>
-                : !grnDone && <p className="mt-1 text-xs text-destructive">Not submitted yet. Submit the materials received from Manage job first.</p>}
+                : !grnDone && <p className="mt-1 text-xs text-destructive">No materials received have been added yet. Add them from the job page first.</p>}
             </li>
           )}
         </ul>

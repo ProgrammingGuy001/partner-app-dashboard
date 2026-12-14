@@ -28,12 +28,14 @@ from app.services.upload_service import read_validated_upload
 from app.api.v1.attendance import _report_status
 from app.utils.attendance_policy import (
     attendance_business_date,
-    job_paused_for_check_in,
+    CHECK_IN_BLOCK_MESSAGES,
+    check_in_block_reason,
     build_attendance_completion,
     ensure_attendance_window_open,
     filter_attendance_time,
     is_sunday,
     now_ist,
+    ist_midnight,
     to_ist_date,
 )
 from app.utils.geo import nearest_job_status
@@ -80,7 +82,7 @@ DEFAULT_ATTENDANCE_WINDOW_DAYS = 30
 
 def _window_registered_at(registered_at: datetime | None, window_start: date | None):
     if window_start and (registered_at is None or to_ist_date(registered_at) < window_start):
-        return datetime.combine(window_start, time.min)
+        return ist_midnight(window_start)
     return registered_at
 
 
@@ -96,7 +98,7 @@ def _ip_completion_summary(
         )
         if window_start:
             query = query.filter(
-                DailyAttendance.recorded_at >= datetime.combine(window_start, time.min)
+                DailyAttendance.recorded_at >= ist_midnight(window_start)
             )
         rows = query.all()
         for phone, recorded_at in rows:
@@ -190,7 +192,7 @@ def _ensure_mapping_removal_safe(db: Session, removed_pairs: set[tuple[int, int]
         if job_id:
             raise HTTPException(
                 status_code=409,
-                detail=f"Reassign Job #{job_id} before removing this supervisor/IP mapping",
+                detail=f"Give job #{job_id} to someone else before removing this supervisor from this installer.",
             )
 
 
@@ -221,6 +223,7 @@ def _serialize_ip_user(ip_user: ip, viewer: User) -> dict:
         "is_bank_details_verified": ip_user.is_bank_details_verified,
         "is_id_verified": ip_user.is_id_verified,
         "is_internal": ip_user.is_internal,
+        "id_rejection_reason": ip_user.id_rejection_reason,
         "pan_number": show(ip_user.pan_number),
         "pan_name": ip_user.pan_name,
         "account_number": show(ip_user.account_number),
@@ -241,7 +244,7 @@ def get_ip_identity_documents(
 ):
     """Show identity evidence only to administrators allowed to verify this partner."""
     if not getattr(current_user, "is_superadmin", False) and not is_admin_allowed_for_ip(db, ip_id, current_user.id):
-        raise HTTPException(status_code=403, detail="Not authorized to review this partner")
+        raise HTTPException(status_code=403, detail="You cannot review this installer.")
     documents = db.query(MediaDocument).filter(
         MediaDocument.owner_type == "ip_user",
         MediaDocument.owner_id == ip_id,
@@ -262,7 +265,7 @@ def verify_ip(
     if not db_ip:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="IP user not found"
+            detail="We could not find that installer."
         )
 
     if (
@@ -271,7 +274,7 @@ def verify_ip(
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to verify this IP user",
+            detail="You cannot approve this installer.",
         )
 
     if request.admin_ids and not getattr(current_user, "is_superadmin", False):
@@ -329,6 +332,45 @@ def verify_ip(
     }
 
 
+class RejectIDRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/ips/{ip_id}/reject-id")
+def reject_ip_id(
+    ip_id: Annotated[int, Path(gt=0)],
+    body: RejectIDRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Send an installer's uploaded ID back with a reason. They must upload a new one."""
+    db_ip = db.get(ip, ip_id)
+    if not db_ip:
+        raise HTTPException(status_code=404, detail="We could not find that installer.")
+    # Same people who may approve the ID.
+    if not getattr(current_user, "is_superadmin", False) and not is_admin_allowed_for_ip(db, ip_id, current_user.id):
+        raise HTTPException(status_code=403, detail="You cannot review this installer's ID.")
+    reason = body.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(status_code=422, detail="Say why the ID is being sent back.")
+    if db_ip.is_id_verified:
+        raise HTTPException(status_code=409, detail="This installer's ID is already approved.")
+    pending = db.query(MediaDocument).filter(
+        MediaDocument.owner_type == "ip_user",
+        MediaDocument.owner_id == ip_id,
+        MediaDocument.status == "id_document_pending_review",
+    ).all()
+    if not pending:
+        raise HTTPException(status_code=409, detail="This installer has no ID waiting for review.")
+    for doc in pending:
+        doc.status = "id_document_rejected"
+        doc.comment = reason
+    db_ip.id_rejection_reason = reason
+    db.commit()
+    db.refresh(db_ip)
+    return _serialize_ip_user(db_ip, current_user)
+
+
 class InternalRequest(BaseModel):
     is_internal: bool
 
@@ -345,7 +387,7 @@ def set_ip_internal(
         raise HTTPException(status_code=403, detail="Only a superadmin can change this.")
     db_ip = db.get(ip, ip_id)
     if not db_ip:
-        raise HTTPException(status_code=404, detail="Installer not found")
+        raise HTTPException(status_code=404, detail="We could not find that installer.")
     db_ip.is_internal = body.is_internal
     db.commit()
     db.refresh(db_ip)
@@ -444,13 +486,13 @@ def assign_ips_to_admin(
     require_supervisor(db, current_user, admin_id)
     supervisor = db.get(User, admin_id)
     if not supervisor or is_manager(supervisor) or not supervisor.is_active or not supervisor.is_approved:
-        raise HTTPException(status_code=404, detail="Active supervisor not found")
+        raise HTTPException(status_code=404, detail="We could not find that active supervisor.")
 
     ip_ids = list(dict.fromkeys(request.ip_ids))
     if getattr(current_user, "is_city_ops", False):
         for ip_id in ip_ids:
             if not is_admin_allowed_for_ip(db, ip_id, current_user.id):
-                raise HTTPException(status_code=403, detail="IP is outside your mapped scope")
+                raise HTTPException(status_code=403, detail="This installer is outside the supervisors you manage.")
     found = {
         row.id
         for row in db.query(ip.id).filter(
@@ -459,7 +501,7 @@ def assign_ips_to_admin(
     } if ip_ids else set()
     missing = [ip_id for ip_id in ip_ids if ip_id not in found]
     if missing:
-        raise HTTPException(status_code=404, detail=f"Verified IP IDs not found: {missing}")
+        raise HTTPException(status_code=404, detail="Some of those installers are missing or not approved yet. Refresh and try again.")
 
     current_ip_ids = {
         row.ip_id
@@ -487,16 +529,24 @@ def assign_admins_to_ip(
     # Get IP
     ip_user = db.query(ip).filter(ip.id == ip_id).first()
     if not ip_user:
-        raise HTTPException(status_code=404, detail="IP not found")
+        raise HTTPException(status_code=404, detail="We could not find that installer.")
 
     # Check if current user is superadmin
     if not is_manager(current_user):
-        raise HTTPException(status_code=403, detail="Only superadmins can assign admins to IPs")
+        raise HTTPException(status_code=403, detail="Only a manager can choose an installer's supervisors.")
 
     if not is_global(current_user):
         existing = db.query(IPAdminAssignment).filter_by(ip_id=ip_id).all()
         for supervisor_id in set(request.admin_ids) | {row.admin_id for row in existing}:
             require_supervisor(db, current_user, supervisor_id)
+    # Only live, approved supervisors can be chosen: never a superadmin or the dev account.
+    for admin_id in request.admin_ids:
+        admin = db.query(User).filter(User.id == admin_id).first()
+        if not admin or not admin.is_active or not admin.is_approved or admin.is_superadmin or admin.is_dev:
+            raise HTTPException(
+                status_code=422,
+                detail="Choose an active, approved supervisor. That person cannot be chosen.",
+            )
     current_admin_ids = {
         row.admin_id
         for row in db.query(IPAdminAssignment.admin_id).filter(
@@ -510,12 +560,8 @@ def assign_admins_to_ip(
     db.query(IPAdminAssignment).filter(IPAdminAssignment.ip_id == ip_id).delete()
 
     # Add new assignments
-    for admin_id in request.admin_ids:
-        admin = db.query(User).filter(User.id == admin_id).first()
-        if not admin:
-            raise HTTPException(status_code=404, detail=f"Admin with ID {admin_id} not found")
-        assignment = IPAdminAssignment(ip_id=ip_id, admin_id=admin_id)
-        db.add(assignment)
+    for admin_id in dict.fromkeys(request.admin_ids):
+        db.add(IPAdminAssignment(ip_id=ip_id, admin_id=admin_id))
 
     db.commit()
 
@@ -531,10 +577,10 @@ def get_ip_admins(
     """Get list of admins assigned to an IP"""
     ip_user = db.query(ip).filter(ip.id == ip_id).first()
     if not ip_user:
-        raise HTTPException(status_code=404, detail="IP not found")
+        raise HTTPException(status_code=404, detail="We could not find that installer.")
 
     if not is_global(current_user) and not is_admin_allowed_for_ip(db, ip_id, current_user.id):
-        raise HTTPException(status_code=403, detail="IP is outside your mapped scope")
+        raise HTTPException(status_code=403, detail="This installer is outside the supervisors you manage.")
     assignments = db.query(IPAdminAssignment).filter(IPAdminAssignment.ip_id == ip_id).all()
     admin_ids = [a.admin_id for a in assignments]
 
@@ -605,7 +651,7 @@ def get_all_attendance(
     # the last 30 days; date_from/date_to override) so they never scan all history.
     window_start = date_from or (now_ist().date() - timedelta(days=DEFAULT_ATTENDANCE_WINDOW_DAYS))
     attendance_rows = query.filter(
-        DailyAttendance.recorded_at >= datetime.combine(window_start, time.min),
+        DailyAttendance.recorded_at >= ist_midnight(window_start),
         DailyAttendance.attendance_type.in_(("check_in", "check_out")),
     ).with_entities(
         DailyAttendance.ip_user_id,
@@ -859,15 +905,16 @@ async def mark_admin_attendance(
     # No job_id is supplied, so the fix is matched against the nearest active site.
     # ponytail: python-side scan over active pinned jobs — a small set. Move to
     # PostGIS/earthdistance if that list ever reaches the thousands.
-    candidate_jobs = (
-        db.query(Job.id, Job.latitude, Job.longitude, Job.geofence_radius)
-        .filter(
-            Job.latitude.isnot(None),
-            Job.longitude.isnot(None),
-            Job.status != "completed",
-        )
-        .all()
+    candidate_query = db.query(Job.id, Job.latitude, Job.longitude, Job.geofence_radius).filter(
+        Job.latitude.isnot(None),
+        Job.longitude.isnot(None),
+        Job.status.in_(("created", "in_progress", "paused")),
     )
+    scope = supervisor_ids(db, current_user)
+    if scope is not None:
+        # Only the actor's own jobs: another team's site must never match (or leak its name).
+        candidate_query = candidate_query.filter(Job.admin_assigned.in_(scope))
+    candidate_jobs = candidate_query.all()
     matched_job_id, fence_distance, fence_within = nearest_job_status(
         candidate_jobs, latitude, longitude
     )
@@ -932,8 +979,14 @@ def mark_attendance_for_someone(
     if job is None:
         raise HTTPException(status_code=404, detail="We could not find that site.")
     business_date = attendance_business_date()
-    if body.attendance_type == "check_in" and job_paused_for_check_in(job, business_date):
-        raise HTTPException(status_code=409, detail="This job is paused. Resume it before marking a check-in.")
+    block = check_in_block_reason(job, business_date) if body.attendance_type == "check_in" else None
+    if block in CHECK_IN_BLOCK_MESSAGES:
+        raise HTTPException(
+            status_code=409,
+            detail="This job has not been started today. Start it before marking a check-in."
+            if block == "not_started_today"
+            else CHECK_IN_BLOCK_MESSAGES[block].replace("before you check in", "before marking a check-in"),
+        )
 
     if body.admin_id is not None:
         if body.attendance_type != "check_in":
@@ -1088,10 +1141,9 @@ def get_all_admin_attendance(
     if admin_id is not None:
         query = query.filter(AdminAttendance.admin_id == admin_id)
     if date_from:
-        query = query.filter(AdminAttendance.marked_at >= datetime.combine(date_from, datetime.min.time()))
+        query = query.filter(AdminAttendance.marked_at >= ist_midnight(date_from))
     if date_to:
-        from datetime import time as dtime
-        query = query.filter(AdminAttendance.marked_at <= datetime.combine(date_to, dtime(23, 59, 59)))
+        query = query.filter(AdminAttendance.marked_at < ist_midnight(date_to + timedelta(days=1)))
 
     admin_query = db.query(User).filter(User.is_superadmin.is_(False))
     if ids is not None:

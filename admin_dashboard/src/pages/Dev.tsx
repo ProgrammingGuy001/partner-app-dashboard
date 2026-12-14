@@ -41,6 +41,14 @@ const DEV_AUDIT_KEY = ['dev', 'audit-log'];
 
 const errorMessage = getApiErrorMessage;
 
+// Shown instead of a table when a list could not load: says what failed and offers Try again.
+const LoadFailed: React.FC<{ what: string; onRetry: () => void; busy: boolean }> = ({ what, onRetry, busy }) => (
+  <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+    <p className="text-destructive">{what} could not be loaded. Check your internet connection, then try again.</p>
+    <Button size="sm" variant="outline" disabled={busy} onClick={onRetry}>Try again</Button>
+  </div>
+);
+
 const ipLabel = (user: DevIPUser) =>
   [[user.first_name, user.last_name].filter(Boolean).join(' '), user.phone_number]
     .filter(Boolean).join(' · ');
@@ -177,7 +185,7 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
   const [resetTarget, setResetTarget] = useState<DevUser | null>(null);
   const [editTarget, setEditTarget] = useState<DevUser | null>(null);
 
-  const { data: users, isLoading } = useQuery({
+  const { data: users, isLoading, isError: usersError, isFetching: usersFetching, refetch: refetchUsers } = useQuery({
     queryKey: DEV_USERS_KEY,
     queryFn: () => devAPI.listUsers(),
   });
@@ -209,13 +217,17 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
     <Card>
       <CardHeader>
         <CardTitle className="text-xl">Accounts</CardTitle>
-        <CardDescription>Every admin account, including inactive and unapproved ones.</CardDescription>
+        <CardDescription>Every account, including inactive and unapproved ones.</CardDescription>
       </CardHeader>
       <CardContent>
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading...
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading…
           </div>
+        ) : usersError && !users ? (
+          <LoadFailed what="The accounts" busy={usersFetching} onRetry={() => void refetchUsers()} />
+        ) : !users?.length ? (
+          <p className="text-sm text-muted-foreground">No accounts yet.</p>
         ) : (
           <div className="overflow-x-auto">
             <Table>
@@ -240,7 +252,7 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                         <div className="flex flex-wrap gap-1">
                           {user.is_dev && <Badge>Dev</Badge>}
                           <Badge variant={user.is_superadmin ? 'default' : 'secondary'}>
-                            {user.is_city_ops ? 'City Ops' : user.is_superadmin ? 'Superadmin' : 'Supervisor'}
+                            {user.is_city_ops ? 'City ops' : user.is_superadmin ? 'Superadmin' : 'Supervisor'}
                           </Badge>
                         </div>
                       </TableCell>
@@ -255,12 +267,12 @@ const AccountsCard: React.FC<{ currentUserId: number }> = ({ currentUserId }) =>
                       <TableCell>
                         <div className="flex flex-wrap justify-end gap-2">
                           {!user.is_dev && <RemoveAccount type="admin" id={user.id} label={user.email || ""} />}
-                          {user.sso_linked && <span className="self-center text-xs text-muted-foreground">Role set in centralauth</span>}
+                          {user.sso_linked && <span className="self-center text-xs text-muted-foreground">Role is set in your Google account settings</span>}
                           {!user.is_dev && !user.sso_linked && <Button size="sm" variant="outline" disabled={busy}
                             onClick={() => user.is_city_ops
-                              ? askRole(user, { is_superadmin: false, is_city_ops: false }, 'Make this person a supervisor?', 'they will lose City Ops access and only see their own jobs.', 'Make supervisor')
-                              : askRole(user, { is_superadmin: false, is_city_ops: true }, 'Make this person City Ops?', 'they will be able to approve jobs and payouts for their cities.', 'Make City Ops')}>
-                            {user.is_city_ops ? 'Make supervisor' : 'Make City Ops'}
+                              ? askRole(user, { is_superadmin: false, is_city_ops: false }, 'Make this person a supervisor?', 'they will lose City ops access and only see their own jobs.', 'Make supervisor')
+                              : askRole(user, { is_superadmin: false, is_city_ops: true }, 'Make this person City ops?', 'they will be able to approve jobs and payouts for their cities.', 'Make City ops')}>
+                            {user.is_city_ops ? 'Make supervisor' : 'Make City ops'}
                           </Button>}
                           {user.is_city_ops && <CityOpsMapping user={user} users={users ?? []} />}
                           <Button size="sm" variant="outline" onClick={() => setEditTarget(user)}>
@@ -365,7 +377,7 @@ const EditAccountDialog: React.FC<{
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Edit {target?.email}</DialogTitle>
-          <DialogDescription>Change this admin&apos;s details and access.</DialogDescription>
+          <DialogDescription>Change this person&apos;s details and access.</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
@@ -424,7 +436,7 @@ const ResetPasswordDialog: React.FC<{
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Reset password for {target?.email}</DialogTitle>
-          <DialogDescription>Set a new password for this admin account.</DialogDescription>
+          <DialogDescription>Set a new password for this account.</DialogDescription>
         </DialogHeader>
         <div className="space-y-2">
           <Label htmlFor="dev-reset-password">New password</Label>
@@ -454,7 +466,7 @@ const IPProfilesCard: React.FC = () => {
   const queryClient = useQueryClient();
   const [editTarget, setEditTarget] = useState<DevIPUser | null>(null);
 
-  const { data: ipUsers, isLoading } = useQuery({
+  const { data: ipUsers, isLoading, isError: ipsError, isFetching: ipsFetching, refetch: refetchIps } = useQuery({
     queryKey: DEV_IPS_KEY,
     queryFn: () => devAPI.listIPUsers(),
   });
@@ -472,8 +484,10 @@ const IPProfilesCard: React.FC = () => {
       <CardContent>
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading...
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading…
           </div>
+        ) : ipsError && !ipUsers ? (
+          <LoadFailed what="The installer profiles" busy={ipsFetching} onRetry={() => void refetchIps()} />
         ) : ipUsers?.length ? (
           <div className="overflow-x-auto">
             <Table>
@@ -877,7 +891,7 @@ const BackfillAttendanceCard: React.FC = () => {
 };
 
 const AuditLogCard: React.FC = () => {
-  const { data: entries, isLoading } = useQuery({
+  const { data: entries, isLoading, isError: auditError, isFetching: auditFetching, refetch: refetchAudit } = useQuery({
     queryKey: DEV_AUDIT_KEY,
     queryFn: () => devAPI.getAuditLog(),
   });
@@ -891,8 +905,10 @@ const AuditLogCard: React.FC = () => {
       <CardContent>
         {isLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading...
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading…
           </div>
+        ) : auditError && !entries ? (
+          <LoadFailed what="The audit log" busy={auditFetching} onRetry={() => void refetchAudit()} />
         ) : entries?.length ? (
           <div className="overflow-x-auto">
             <Table>

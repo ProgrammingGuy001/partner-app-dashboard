@@ -39,8 +39,8 @@ def _seed():
     worker = ip(phone_number="9000000001", first_name="Asha", is_id_verified=True)
     db.add_all([boss, sup, customer, worker])
     db.flush()
-    job = Job(customer_id=customer.id, admin_assigned=sup.id, status="created",
-              assigned_ip_id=worker.id, job_type="measurement", latitude=12.9, longitude=77.6)
+    job = Job(customer_id=customer.id, admin_assigned=sup.id, status="in_progress",
+              started_on=TODAY, assigned_ip_id=worker.id, job_type="measurement", latitude=12.9, longitude=77.6)
     db.add(job)
     db.flush()
     entry = JobRosterEntry(job_id=job.id, ip_user_id=worker.id, work_date=TODAY, slot_number=1,
@@ -72,7 +72,7 @@ def test_superadmin_checks_an_installer_in_and_out_at_the_site_pin():
     assert (rows[0].latitude, rows[0].longitude, rows[0].notes) == (12.9, 77.6, "Phone was dead")
     assert rows[1].checkout_source == "manual"
     db.refresh(job)
-    assert job.status == "created"
+    assert job.status == "in_progress"
 
 
 def test_check_out_needs_a_check_in_first():

@@ -63,6 +63,8 @@ class ip(Base):
     is_phone_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     is_id_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     is_internal: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # Why a supervisor sent the ID back; cleared when the installer uploads a new one.
+    id_rejection_reason: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     # Optional legacy column present in DB.
@@ -133,6 +135,14 @@ class ip(Base):
     @account_holder_name.setter
     def account_holder_name(self, value: Optional[str]) -> None:
         self._ensure_financial().account_holder_name = value
+
+    @property
+    def supervisor_phone(self) -> Optional[str]:
+        """The phone of the first mapped supervisor who has one, for the installer to call."""
+        for assignment in sorted(self.admin_assignments, key=lambda a: a.id or 0):
+            if assignment.admin and assignment.admin.phone_number:
+                return assignment.admin.phone_number
+        return None
 
     @property
     def registered_at(self) -> datetime:

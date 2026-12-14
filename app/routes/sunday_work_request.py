@@ -25,25 +25,28 @@ ip_router = APIRouter(prefix="/api/v1/dashboard/sunday-requests", tags=["Sunday 
 
 def _require_admin(current_user=Depends(get_current_user)) -> User:
     if not isinstance(current_user, User):
-        raise HTTPException(status_code=403, detail="Admin access required")
+        raise HTTPException(status_code=403, detail="Only admins can do this.")
     return current_user
 
 
 def _require_superadmin(current_user: User = Depends(_require_admin)) -> User:
     if not is_manager(current_user):
-        raise HTTPException(status_code=403, detail="Only superadmins can review Sunday work requests")
+        raise HTTPException(status_code=403, detail="Only a superadmin can review Sunday work requests.")
     return current_user
 
 
-def _load(db: Session, request_id: int) -> SundayWorkRequest:
-    request = (
+def _load(db: Session, request_id: int, lock: bool = False) -> SundayWorkRequest:
+    """lock=True holds the row until commit, so two reviewers cannot both act on it."""
+    query = (
         db.query(SundayWorkRequest)
         .options(selectinload(SundayWorkRequest.ip_user), selectinload(SundayWorkRequest.admin))
         .filter(SundayWorkRequest.id == request_id)
-        .first()
     )
+    if lock:
+        query = query.with_for_update().populate_existing()
+    request = query.first()
     if not request:
-        raise HTTPException(status_code=404, detail="Sunday work request not found")
+        raise HTTPException(status_code=404, detail="We could not find that Sunday work request.")
     return request
 
 
@@ -75,7 +78,7 @@ def create_sunday_work_request(
     current_user=Depends(get_fully_verified_user),
 ):
     if data.request_date.weekday() != 6:
-        raise HTTPException(status_code=400, detail="request_date must be a Sunday")
+        raise HTTPException(status_code=400, detail="Pick a Sunday.")
 
     existing = db.query(SundayWorkRequest).filter(
         SundayWorkRequest.ip_user_id == current_user.id,
@@ -119,7 +122,7 @@ def create_supervisor_sunday_work_request(
     if current_user.is_superadmin:
         raise HTTPException(status_code=403, detail="Superadmins do not file Sunday work requests")
     if data.request_date.weekday() != 6:
-        raise HTTPException(status_code=400, detail="request_date must be a Sunday")
+        raise HTTPException(status_code=400, detail="Pick a Sunday.")
 
     existing = db.query(SundayWorkRequest).filter(
         SundayWorkRequest.admin_id == current_user.id,
@@ -168,10 +171,10 @@ def approve_sunday_work_request(
     current_user: User = Depends(_require_superadmin),
 ):
     if not _scope_requests(db, current_user, db.query(SundayWorkRequest)).filter(SundayWorkRequest.id == request_id).first():
-        raise HTTPException(status_code=404, detail="Sunday request not found in your scope")
-    request = _load(db, request_id)
+        raise HTTPException(status_code=404, detail="We could not find that Sunday work request on your list.")
+    request = _load(db, request_id, lock=True)
     if request.status != "pending":
-        raise HTTPException(status_code=400, detail=f"Request is already {request.status}")
+        raise HTTPException(status_code=400, detail=f"This request was already {request.status}.")
     request.status = "approved"
     request.reviewed_by_admin_id = current_user.id
     request.reviewed_at = datetime.utcnow()
@@ -192,10 +195,10 @@ def reject_sunday_work_request(
     current_user: User = Depends(_require_superadmin),
 ):
     if not _scope_requests(db, current_user, db.query(SundayWorkRequest)).filter(SundayWorkRequest.id == request_id).first():
-        raise HTTPException(status_code=404, detail="Sunday request not found in your scope")
-    request = _load(db, request_id)
+        raise HTTPException(status_code=404, detail="We could not find that Sunday work request on your list.")
+    request = _load(db, request_id, lock=True)
     if request.status != "pending":
-        raise HTTPException(status_code=400, detail=f"Request is already {request.status}")
+        raise HTTPException(status_code=400, detail=f"This request was already {request.status}.")
     request.status = "rejected"
     request.reviewed_by_admin_id = current_user.id
     request.reviewed_at = datetime.utcnow()

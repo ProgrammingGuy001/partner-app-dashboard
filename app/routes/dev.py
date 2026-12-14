@@ -5,6 +5,7 @@ enabling/disabling them, changing roles and revoking sessions. It replaces the
 public signup route, which created accounts nobody could approve.
 """
 import json
+import logging
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
@@ -24,6 +25,8 @@ from app.model.user import User, CityOpsSupervisor
 from app.utils.attendance_policy import ATTENDANCE_TIMEZONE, attendance_business_date
 from app.utils.geo import geofence_status, nearest_job_status
 from app.utils.rate_limiter import limiter
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/dev", tags=["Dev"])
 
@@ -642,6 +645,13 @@ def set_city_ops_supervisors(user_id: int, body: CityOpsMapping, db: Session = D
     return {"supervisor_ids": sorted(ids)}
 
 
+def _sheet_client():
+    """The Google Sheets client, or None while sync is switched off."""
+    from app.services.sheets.client import GspreadClient, sheets_enabled
+
+    return GspreadClient() if sheets_enabled() else None
+
+
 class AccountRemoval(BaseModel):
     confirmation: str = Field(min_length=1, max_length=255)
     reason: str = Field(min_length=3, max_length=500)
@@ -661,18 +671,34 @@ def remove_account(subject_type: Literal["admin", "ip"], subject_id: int, body: 
     from app.model.otp_session import OTPSession
     from app.model.user import CityOpsSupervisor
     from sqlalchemy.exc import IntegrityError
+    from app.services.sheets.sync import retire_admin_sheet
 
     model = User if subject_type == "admin" else ip
     target = db.query(model).filter(model.id == subject_id).with_for_update().first()
     if not target:
-        raise HTTPException(status_code=404, detail="Account not found")
+        raise HTTPException(status_code=404, detail="We could not find that account.")
     label = target.email if subject_type == "admin" else target.phone_number
     if body.confirmation != label:
-        raise HTTPException(status_code=422, detail="Type the account's email or phone exactly to confirm")
+        raise HTTPException(status_code=422, detail="Type the account's email or phone number exactly to confirm.")
     if not body.reason.strip():
-        raise HTTPException(status_code=422, detail="A removal reason is required")
+        raise HTTPException(status_code=422, detail="Say why you are removing this account.")
     if subject_type == "admin" and (target.id == current_user.id or target.is_dev):
-        raise HTTPException(status_code=409, detail="Dev accounts cannot be removed")
+        raise HTTPException(status_code=409, detail="Developer accounts cannot be removed.")
+    if subject_type == "admin":
+        # Their sheet holds customer and installer phones and is shared with them: retire it
+        # first, because deleting the account would also delete the row that tracks it.
+        client = _sheet_client()
+        if client is not None:
+            try:
+                retire_admin_sheet(db, subject_id, client)
+            except Exception as exc:
+                db.rollback()
+                logger.exception("Could not retire the Google Sheet of admin %s", subject_id)
+                raise HTTPException(
+                    status_code=502,
+                    detail="We could not remove their Google Sheet, so the account was kept. Try again.",
+                ) from exc
+            target = db.query(model).filter(model.id == subject_id).with_for_update().first()
     try:
         if subject_type == "ip":
             # Clear attendance before roster rows, since attendance references its visit.
@@ -703,5 +729,5 @@ def remove_account(subject_type: Literal["admin", "ip"], subject_id: int, body: 
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Account still has linked records that must be reassigned before removal") from exc
+        raise HTTPException(status_code=409, detail="This account still has work linked to it. Give that work to someone else first.") from exc
     return {"message": "Account removed"}

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatDate } from '@/lib/jobStatus';
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Package, Plus, Search, AlertTriangle, CheckCircle2,
@@ -110,7 +111,7 @@ const GRNRow = ({ grn }: { grn: GRN }) => {
             {' · '}
             {grn.packages.length} package{grn.packages.length !== 1 ? 's' : ''}
             {' · '}
-            {new Date(grn.created_at).toLocaleDateString()}
+            {formatDate(grn.created_at)}
           </p>
         </div>
         {expanded ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}

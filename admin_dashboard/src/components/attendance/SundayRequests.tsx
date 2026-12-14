@@ -57,9 +57,10 @@ export function SundayRequestRow({ req, canReview }: Readonly<{ req: SundayWorkR
     mutationFn: (approve: boolean) => (approve ? sundayWorkRequestAPI.approve(req.id) : sundayWorkRequestAPI.reject(req.id)),
     onSuccess: (_, approve) => {
       qc.invalidateQueries({ queryKey: ['sunday-work-requests'] });
+      qc.invalidateQueries({ queryKey: ['admin', 'waiting-counts'] });
       qc.invalidateQueries({ queryKey: ['admin-attendance'] });
       qc.invalidateQueries({ queryKey: ['ip-attendance'] });
-      toast.success(approve ? `Approved. ${name} can work on ${longDate(req.request_date)}.` : `Rejected. ${name} will see that Sunday work was rejected.`);
+      toast.success(approve ? `Approved. ${name}'s Sunday work on ${longDate(req.request_date)} is approved.` : `Rejected. The Sunday work stays recorded and is marked as not approved.`);
       setConfirmReject(false);
     },
     onError: (err) => toast.error(getApiErrorMessage(err, 'That did not go through. Check your connection and try again.')),
@@ -68,7 +69,7 @@ export function SundayRequestRow({ req, canReview }: Readonly<{ req: SundayWorkR
   return (
     <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
-        <p className="text-sm font-medium">{name} wants to work on {longDate(req.request_date)}</p>
+        <p className="text-sm font-medium">{name} asked about Sunday work on {longDate(req.request_date)}</p>
         {req.reason ? <p className="text-sm text-muted-foreground">Reason: {req.reason}</p> : null}
       </div>
       {req.status === 'pending' && canReview ? (
@@ -77,16 +78,16 @@ export function SundayRequestRow({ req, canReview }: Readonly<{ req: SundayWorkR
           <Button size="sm" variant="outline" disabled={review.isPending} onClick={() => setConfirmReject(true)}>Reject</Button>
         </div>
       ) : req.status === 'pending' ? (
-        <p className="text-sm text-muted-foreground">Waiting for a manager</p>
+        <p className="text-sm text-muted-foreground">Waiting for a manager to review</p>
       ) : (
         <StatusBadge status={meta.tone} className="w-fit">{meta.label}</StatusBadge>
       )}
       <AlertDialog open={confirmReject} onOpenChange={setConfirmReject}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Reject Sunday work?</AlertDialogTitle>
+            <AlertDialogTitle>Reject this Sunday request?</AlertDialogTitle>
             <AlertDialogDescription>
-              {name} will not be able to check in on {longDate(req.request_date)}. They would have to ask again.
+              The work on {longDate(req.request_date)} stays recorded. {name}'s day is marked as not approved for payroll.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -120,7 +121,7 @@ export function RequestSundayDialog({ open, onOpenChange }: Readonly<{ open: boo
     mutationFn: () => sundayWorkRequestAPI.create({ request_date: date, reason: reason.trim() || undefined }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['sunday-work-requests'] });
-      toast.success('Request sent. A manager will approve or reject it.');
+      toast.success('Request sent. A manager will review it.');
       onOpenChange(false);
       setReason('');
     },
@@ -131,8 +132,8 @@ export function RequestSundayDialog({ open, onOpenChange }: Readonly<{ open: boo
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Ask to work on a Sunday</DialogTitle>
-          <DialogDescription>Sunday is a day off. A manager has to approve before you can mark attendance.</DialogDescription>
+          <DialogTitle>Tell us about Sunday work</DialogTitle>
+          <DialogDescription>Sunday work is always recorded. Send this so a manager can review it.</DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">

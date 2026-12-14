@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, GripVertical, Lock, Plus, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -46,7 +46,7 @@ const ROSTER_STATUS_TONE: Record<string, Status> = {
   blocked: "neutral",
   check_in_open: "warning",
   checked_in: "info",
-  report_due: "warning",
+  report_due: "neutral",
   completed: "success",
   missed: "danger",
   auto_closed: "neutral",
@@ -57,7 +57,7 @@ const ROSTER_STATUS_LABEL: Record<string, string> = {
   blocked: "Not started",
   check_in_open: "Check-in open",
   checked_in: "On site",
-  report_due: "Report due",
+  report_due: "No report yet",
   completed: "Done",
   missed: "Missed",
   auto_closed: "Auto closed",
@@ -97,15 +97,38 @@ type Edit = { job: RosterJob; day: string; visit?: Visit; installer?: number };
 type Review = { title: string; changes: VisitChanges };
 const nameFor = (data: AdminRoster, id: number) => data.jobs.find((j) => j.id === id)?.name || "#" + id;
 
+// Hours come from the job, else from the working-hours settings: first slot start to last slot end.
+const hhmm = (value?: string | null) => (value ? value.slice(0, 5) : "");
+const defaultHours = (data: AdminRoster, job: RosterJob) => ({
+  start: hhmm(job.slot_start) || hhmm(data.slots[0]?.start_time),
+  end: hhmm(job.slot_end) || hhmm(data.slots[data.slots.length - 1]?.end_time),
+});
+// "Repeat until the job ends": every day after this one up to the delivery date, not Sundays, at most 60 days.
+const REPEAT_LIMIT = 60;
+const daysUntilEnd = (job: RosterJob, day: string, today: string) => {
+  if (!job.delivery_date) return [];
+  const out: string[] = [];
+  for (let d = addDays(day, 1); d <= job.delivery_date && out.length < REPEAT_LIMIT; d = addDays(d, 1)) {
+    if (fromIso(d).getDay() !== 0 && eligible(job, d, today)) out.push(d);
+  }
+  return out;
+};
+
 function Editor({
   data,
   edit,
   review,
+  saveNow,
+  saving,
+  problem,
   close,
 }: {
   data: AdminRoster;
   edit: Edit;
   review: (r: Review) => void;
+  saveNow: (changes: VisitChanges) => void;
+  saving: boolean;
+  problem: string;
   close: () => void;
 }) {
   const { job, visit, day, installer } = edit;
@@ -115,9 +138,10 @@ function Editor({
       : {
           job_id: job.id,
           work_date: day,
-          slot_start: job.slot_start || "",
-          slot_end: job.slot_end || "",
-          ip_ids: installer ? [installer] : [],
+          slot_start: defaultHours(data, job).start,
+          slot_end: defaultHours(data, job).end,
+          // The job's own installer is ticked unless one was dragged here.
+          ip_ids: installer ? [installer] : job.assigned_ip_id ? [job.assigned_ip_id] : [],
           supervisor_ids: [],
           vendors: [],
         },
@@ -126,6 +150,7 @@ function Editor({
   const [search, setSearch] = useState("");
   const [vendor, setVendor] = useState<Vendor>({ name: "", phone_number: "" });
   const [repeat, setRepeat] = useState(false);
+  const untilEnd = daysUntilEnd(job, day, todayIst());
 
   const [replace, setReplace] = useState(false);
   const overlap = data.visits.filter(
@@ -178,7 +203,9 @@ function Editor({
         changes.add.push({ ...draft, work_date: v.work_date });
       }
     }
-    review({ title: "Review schedule", changes });
+    // One new day and nothing else changes: save it straight away. Anything bigger is reviewed first.
+    if (changes.remove.length === 0 && changes.add.length === 1) saveNow(changes);
+    else review({ title: "Review work plan", changes });
   };
   const picker = (people: CrewMember[], kind: "ip_ids" | "supervisor_ids") => {
     const group = kind === "ip_ids" ? "installers" : "supervisors";
@@ -250,7 +277,7 @@ function Editor({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{visit ? "Edit visit" : "Plan a visit"}</DialogTitle>
+        <DialogTitle>{visit ? "Edit work" : "Plan work"}</DialogTitle>
         <DialogDescription>
           {job.name} · {formatDay(day)}
         </DialogDescription>
@@ -295,6 +322,23 @@ function Editor({
               />
               Repeat on other days
             </label>
+            {job.delivery_date && (
+              <label className="flex min-h-10 items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={dates.length > 1 && untilEnd.every((d) => dates.includes(d))}
+                  disabled={!untilEnd.length}
+                  onChange={(e) => {
+                    setRepeat(true);
+                    setDates(e.target.checked ? [day, ...untilEnd] : [day]);
+                  }}
+                />
+                Repeat until the job ends{untilEnd.length ? ` (${untilEnd.length} more days, not Sundays)` : ""}
+              </label>
+            )}
+            {untilEnd.length >= REPEAT_LIMIT && (
+              <p className="text-xs text-muted-foreground">Only the next {REPEAT_LIMIT} days are added. Repeat again later for the rest.</p>
+            )}
             {repeat && (
               <div className="grid grid-cols-4 gap-1">
                 {week(day).map((d) => (
@@ -346,9 +390,10 @@ function Editor({
           <p role="alert" className="text-sm text-warning">
             {moving.some((v) => v.locked)
               ? "Someone has checked in. Choose another time or person."
-              : "Moving people removes them from their other visits at this time."}
+              : "Moving people removes them from their other work at this time."}
           </p>
         )}
+        {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
         <section className="space-y-2">
           <h3 className="font-semibold">External vendors</h3>
           {draft.vendors.map((v, i) => (
@@ -410,16 +455,16 @@ function Editor({
         {visit && (
           <label className="flex gap-2 text-sm">
             <input type="checkbox" checked={replace} onChange={() => setReplace(!replace)} />
-            Replace this and later matching visits on this site this week
+            Replace this and later matching work on this job this week
           </label>
         )}
         {visit && (
           <Button
             variant="outline"
             className="text-destructive"
-            onClick={() => review({ title: "Remove visit", changes: { remove: [visit.key], add: [] } })}
+            onClick={() => review({ title: "Remove work", changes: { remove: [visit.key], add: [] } })}
           >
-            Remove visit
+            Remove work
           </Button>
         )}
       </div>
@@ -429,10 +474,10 @@ function Editor({
         </Button>
         <Button
           className="h-11"
-          disabled={moving.some((v) => v.locked) || !valid || !!vendor.name || !!vendor.phone_number}
+          disabled={moving.some((v) => v.locked) || !valid || !!vendor.name || !!vendor.phone_number || saving}
           onClick={save}
         >
-          {moving.length ? "Review move" : "Review changes"}
+          {saving ? "Saving…" : moving.length ? "Review move" : !visit && dates.length === 1 ? "Save" : "Review changes"}
         </Button>
       </div>
     </>
@@ -466,15 +511,21 @@ export default function Roster() {
   const { data: user } = useQuery({ queryKey: ["auth", "user"], queryFn: authAPI.getCurrentUser });
   const manager = user?.is_superadmin || user?.is_dev || user?.is_city_ops;
   const range = { admin_id: Number(supervisor) || undefined, date_from: start, date_to: days[6] };
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data: fresh, isLoading, isError, isFetching, refetch } = useQuery({
     queryKey: ["roster", supervisor, start],
     queryFn: () => rosterAPI.get(range),
     staleTime: 0,
     refetchOnWindowFocus: true,
+    // Changing week keeps the old one on screen until the new one arrives.
+    placeholderData: keepPreviousData,
   });
+  // A failed refetch keeps the last plan that did load, with a warning above it.
+  const [lastGood, setLastGood] = useState<AdminRoster>();
+  if (fresh?.visits && fresh !== lastGood) setLastGood(fresh);
+  const data = fresh?.visits ? fresh : lastGood;
   const download = useMutation({
     mutationFn: () => rosterAPI.exportXlsx({ ...range, job_id: jobFilter }),
-    onError: (e) => toast.error(getApiErrorMessage(e, "Could not download the schedule.")),
+    onError: (e) => toast.error(getApiErrorMessage(e, "Could not download the work plan.")),
   });
   const copy = useMutation({
     mutationFn: async (period: 1 | 7) => {
@@ -495,10 +546,10 @@ export default function Roster() {
       return [...plans.values()];
     },
     onSuccess: (add) => {
-      if (!add.length) return toast.info("No visits to copy.");
-      setReview({ title: "Copy visits", changes: { remove: [], add } });
+      if (!add.length) return toast.info("No work to copy.");
+      setReview({ title: "Copy work", changes: { remove: [], add } });
     },
-    onError: (e) => toast.error(getApiErrorMessage(e, "Could not load the earlier schedule.")),
+    onError: (e) => toast.error(getApiErrorMessage(e, "Could not load the earlier work plan.")),
   });
   const preview = useQuery({
     queryKey: ["visit-preview", review?.changes],
@@ -520,7 +571,7 @@ export default function Roster() {
       setReview(undefined);
       setProblem("");
       setExtras(false);
-      toast.success("Schedule updated");
+      toast.success("Work plan updated");
       await Promise.all(
         ["roster", "jobs", "ip-attendance", "admin-attendance", "supervisor-roster"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
@@ -544,11 +595,11 @@ export default function Roster() {
   };
   const q = search.trim().toLowerCase();
   const find = (...values: (string | null | undefined)[]) => values.some((v) => v?.toLowerCase().includes(q));
-  if (isLoading) return <p role="status">Loading the schedule…</p>;
-  if (!data?.visits || isError)
+  if (isLoading && !data) return <p role="status">Loading the work plan…</p>;
+  if (!data?.visits)
     return (
       <div role="alert" className="space-y-3">
-        <p>Could not load the schedule.</p>
+        <p>Could not load the work plan.</p>
         <Button onClick={() => refetch()}>Try again</Button>
       </div>
     );
@@ -665,10 +716,11 @@ export default function Roster() {
           <button
             type="button"
             className="flex min-h-11 w-full items-center justify-center gap-1 rounded-lg border border-dashed text-sm font-medium text-primary hover:bg-muted"
+            aria-label={`Add work for ${j.name} on ${formatDay(d)}`}
             onClick={() => setEdit({ job: j, day: d })}
           >
             <Plus className="size-4" />
-            Add visit
+            Add work
           </button>
         ) : (
           !items.length && <span className="text-sm text-muted-foreground">—</span>
@@ -689,18 +741,18 @@ export default function Roster() {
           personRows(p.id, d).length ? (
             personRows(p.id, d).map((v) => visitCard(v, p.id))
           ) : (
-            <span className="text-sm text-muted-foreground">No visits</span>
+            <span className="text-sm text-muted-foreground">No work planned</span>
           ),
       }))
     : shown.map((j) => ({ id: j.id, title: site(j), cells: (d: string) => cell(j, d) }));
   const tabs = byPerson
     ? [
         ["All installers", people.length],
-        ["No visits", free.length],
+        ["No work planned", free.length],
         ["Scheduled", people.length - free.length],
       ]
     : [
-        ["All sites", rows.length],
+        ["All jobs", rows.length],
         ["Needs planning", pending.length],
         ["Scheduled", rows.length - pending.length],
       ];
@@ -708,7 +760,7 @@ export default function Roster() {
     <div className="min-w-0 space-y-2 sm:space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight sm:text-3xl">Work schedule</h1>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-3xl">Work plan</h1>
           <p className="text-sm text-muted-foreground">
             {formatDay(start)} – {formatDay(days[6])} · IST
           </p>
@@ -729,6 +781,15 @@ export default function Roster() {
           </Button>
         </div>
       </header>
+      {isError && (
+        <p role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
+          This week could not be refreshed. You are looking at the last work plan that loaded, which may be out of date.
+          <Button size="sm" variant="outline" disabled={isFetching} onClick={() => refetch()}>Try again</Button>
+        </p>
+      )}
+      {!isError && isFetching && fresh !== data && (
+        <p role="status" className="text-sm text-muted-foreground">Loading this week…</p>
+      )}
       {extras && (
         <section className="space-y-3 rounded-xl border bg-card p-4">
           <div className="flex flex-wrap gap-2">
@@ -754,7 +815,7 @@ export default function Roster() {
                 disabled={!removable.length}
                 onClick={() =>
                   setReview({
-                    title: "Clear scheduled visits",
+                    title: "Clear planned work",
                     changes: { remove: removable.map((v) => v.key), add: [] },
                   })
                 }
@@ -764,10 +825,10 @@ export default function Roster() {
             )}
           </div>
           <p className="text-sm text-muted-foreground">
-            Copy and export use the selected supervisor and site, regardless of search. Custom visits are managed
+            Copy and export use the selected supervisor and job, regardless of search. Extra work is managed
             here, outside Google Sheets.
           </p>
-          <SheetSyncCard refreshKeys={["roster", "jobs"]} />
+          {(user?.is_superadmin || user?.is_dev) && <SheetSyncCard refreshKeys={["roster", "jobs"]} />}
         </section>
       )}
       <div className="sticky top-14 z-[5] space-y-2 border-b bg-background pb-3 pt-1">
@@ -828,7 +889,7 @@ export default function Roster() {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <select
-          aria-label="View schedule"
+          aria-label="View work plan"
           className={selectStyle}
           value={byPerson ? "person" : "site"}
           onChange={(e) => {
@@ -836,7 +897,7 @@ export default function Roster() {
             setFilter("all");
           }}
         >
-          <option value="site">By site</option>
+          <option value="site">By job</option>
           <option value="person">By installer</option>
         </select>
         {manager && (
@@ -868,8 +929,8 @@ export default function Roster() {
           <Input
             type="search"
             className="h-11 pl-10"
-            aria-label="Search schedule"
-            placeholder="Site, person or phone"
+            aria-label="Search work plan"
+            placeholder="Job, person or phone"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -941,10 +1002,10 @@ export default function Roster() {
       ) : (
         <div className="max-h-[65dvh] overflow-auto rounded-xl border">
           <table className="w-full min-w-[64rem] table-fixed border-separate border-spacing-0 text-sm">
-            <caption className="sr-only">Weekly work schedule</caption>
+            <caption className="sr-only">Weekly work plan</caption>
             <thead className="sticky top-0 z-[3] bg-muted">
               <tr>
-                <th className="sticky left-0 w-44 bg-muted p-3 text-left">{byPerson ? "Installer" : "Site"}</th>
+                <th className="sticky left-0 w-44 bg-muted p-3 text-left">{byPerson ? "Installer" : "Job"}</th>
                 {days.map((d) => (
                   <th
                     key={d}
@@ -990,7 +1051,7 @@ export default function Roster() {
           className="flex max-h-[92dvh] flex-col overflow-hidden sm:max-w-xl"
           onPointerDownOutside={(e) => e.preventDefault()}
         >
-          {edit && <Editor data={data} edit={edit} review={setReview} close={close} />}
+          {edit && <Editor data={data} edit={edit} review={setReview} saveNow={(changes) => save.mutate(changes)} saving={save.isPending} problem={problem} close={close} />}
         </DialogContent>
       </Dialog>
       <Dialog
@@ -1008,7 +1069,7 @@ export default function Roster() {
               <DialogHeader>
                 <DialogTitle>{review.title}</DialogTitle>
                 <DialogDescription>
-                  Only the visits listed below will change. Other bookings stay in place.
+                  Only the work listed below will change. Other planned work stays in place.
                 </DialogDescription>
               </DialogHeader>
               <div className="min-h-0 space-y-3 overflow-auto text-sm">
@@ -1032,7 +1093,7 @@ export default function Roster() {
                               </p>
                             </>
                           ) : (
-                            <p>Visit outside this view</p>
+                            <p>Work outside this view</p>
                           )}
                         </div>
                       );
@@ -1058,11 +1119,11 @@ export default function Roster() {
                           <p className="font-medium">
                             {nameFor(data, v.job_id)} · {formatDay(v.work_date)}
                           </p>
-                          {review.title === "Copy visits" && review.changes.add.length > 1 && (
+                          {review.title === "Copy work" && review.changes.add.length > 1 && (
                             <Button
                               className="float-right"
                               variant="ghost"
-                              aria-label="Skip this visit"
+                              aria-label="Skip this work"
                               onClick={() => {
                                 setProblem("");
                                 setReview({
@@ -1105,7 +1166,7 @@ export default function Roster() {
                   disabled={save.isPending || preview.isFetching || !preview.isSuccess}
                   onClick={() => save.mutate(review.changes)}
                 >
-                  {save.isPending ? "Saving..." : review.changes.add.length ? "Save schedule" : "Confirm removal"}
+                  {save.isPending ? "Saving…" : review.changes.add.length ? "Save work plan" : "Confirm removal"}
                 </Button>
               </div>
             </>

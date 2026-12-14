@@ -71,6 +71,8 @@ class UserResponse(BaseModel):
     is_bank_details_verified: bool
     is_id_verified: bool
     is_internal: bool
+    id_rejection_reason: Optional[str] = None
+    supervisor_phone: Optional[str] = None
     registered_at: datetime
 
     class Config:

@@ -70,13 +70,36 @@ def test_edit_cannot_change_status_but_the_same_value_is_ignored():
     assert (job.status, job.sales_order) == ("created", "SO-1")
 
 
-# F5
-def test_supervisor_typed_rate_is_ignored_on_create_manager_keeps_it():
+# F5, C8
+def test_supervisor_must_pick_a_rate_card_on_create_manager_may_type_a_rate():
     db, boss, sup, _w, _job = _seed()
-    mine = create_job(db, _payload(sup, rate=Decimal("99.00")), sup.id, False)
-    assert mine.rate_amount is None and mine.job_type == "repair"
+    with pytest.raises(HTTPException) as exc:
+        create_job(db, _payload(sup, rate=Decimal("99.00")), sup.id, False)
+    assert _code(exc) == 422 and exc.value.detail == "Choose a rate card for this job."
+    card = JobRate(job_type_name="repair", base_rate=Decimal("300.00"), location="Pune")
+    db.add(card)
+    db.commit()
+    mine = create_job(db, _payload(sup, job_rate_id=card.id), sup.id, False)
+    assert mine.rate_amount == Decimal("300.00") and mine.job_type == "repair"
     theirs = create_job(db, _payload(sup, rate=Decimal("99.00")), boss.id, True)
     assert theirs.rate_amount == Decimal("99.00")
+    with pytest.raises(HTTPException) as exc:
+        create_job(db, _payload(sup), boss.id, True)
+    assert _code(exc) == 422 and exc.value.detail == "Choose a rate card or type a rate."
+
+
+def test_supervisor_cannot_post_a_type_without_a_rate_card_on_edit():
+    db, _boss, sup, _w, job = _seed()
+    with pytest.raises(HTTPException) as exc:
+        update_job(db, job.id, JobUpdate(type="measurement"), sup.id, False)
+    assert _code(exc) == 403
+
+
+def test_a_closed_job_cannot_be_edited():
+    db, boss, _sup, _w, job = _seed("completed")
+    with pytest.raises(HTTPException) as exc:
+        update_job(db, job.id, JobUpdate(sales_order="X"), boss.id, True)
+    assert _code(exc) == 409 and exc.value.detail == "This job is closed."
 
 
 def test_supervisor_cannot_type_a_rate_on_edit_but_can_pick_a_card():
@@ -151,3 +174,24 @@ def test_delete_refuses_a_job_with_work_and_allows_an_untouched_one():
     db.commit()
     delete_job(db, job.id, boss.id, True)
     assert db.get(Job, job.id) is None
+
+
+def test_supervisor_editing_a_rejected_job_sends_it_again_manager_edit_does_not():
+    from app.crud.job import attach_rejection_reasons
+    from app.model.job_status_log import JobStatusLog
+
+    db, boss, sup, _w, job = _seed("creation_rejected")
+    db.add(JobStatusLog(job_id=job.id, status="creation_rejected", notes="Wrong address"))
+    db.commit()
+    attach_rejection_reasons(db, [job])
+    assert job.rejection_reason == "Wrong address"
+    update_job(db, job.id, JobUpdate(sales_order="SO-9"), boss.id, True)
+    db.refresh(job)
+    assert job.status == "creation_rejected"
+    update_job(db, job.id, JobUpdate(sales_order="SO-10"), sup.id, False)
+    db.refresh(job)
+    assert job.status == "pending_approval"
+    note = db.query(JobStatusLog).filter_by(job_id=job.id).order_by(JobStatusLog.id.desc()).first()
+    assert (note.status, note.notes) == ("pending_approval", "Sent again for approval")
+    attach_rejection_reasons(db, [job])
+    assert job.rejection_reason is None

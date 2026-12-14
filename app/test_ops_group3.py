@@ -119,7 +119,7 @@ def test_f32_grn_job_needs_a_grn_not_documents():
 
 def test_f37_approve_requires_supervisor_when_owner_is_manager():
     db, boss, sup, ops, customer, _worker = _db()
-    job = _job(db, customer, boss, status="pending_approval", job_type="installation")
+    job = _job(db, customer, boss, status="pending_approval", job_type="installation", rate_amount=10)
     db.commit()
     with pytest.raises(HTTPException) as exc:
         approve_job_creation(db, job.id, boss.id)
@@ -131,9 +131,18 @@ def test_f37_approve_requires_supervisor_when_owner_is_manager():
     assert approved.status == "created" and approved.admin_assigned == sup.id
 
 
-def test_f37_supervisor_owned_job_approves_without_choice():
+def test_approving_a_job_without_a_rate_is_refused():
     db, boss, sup, _ops, customer, _worker = _db()
     job = _job(db, customer, sup, status="pending_approval", job_type="installation")
+    db.commit()
+    with pytest.raises(HTTPException) as exc:
+        approve_job_creation(db, job.id, boss.id)
+    assert exc.value.status_code == 422 and exc.value.detail == "Add a rate before approving this job."
+
+
+def test_f37_supervisor_owned_job_approves_without_choice():
+    db, boss, sup, _ops, customer, _worker = _db()
+    job = _job(db, customer, sup, status="pending_approval", job_type="installation", rate_amount=10)
     db.commit()
     assert approve_job_creation(db, job.id, boss.id).admin_assigned == sup.id
 

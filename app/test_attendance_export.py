@@ -20,7 +20,7 @@ def compile_array_for_sqlite(_type, _compiler, **_kwargs):
     return "JSON"
 
 
-def test_export_lists_only_rostered_sites():
+def test_export_lists_rostered_sites_and_unscheduled_check_ins():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     day = date(2026, 12, 9)
@@ -47,4 +47,8 @@ def test_export_lists_only_rostered_sites():
         rows = deployment_rows(db, date_from=day, date_to=day, ip_ids=None,
                                include_supervisors=False, supervisor_scope=None, today=day)
 
-    assert [(r[4], r[7], r[13]) for r in rows] == [("Rostered", "At another site", "Other")]
+    # Every recorded check-in appears, planned or not; a day nobody started the job is labelled.
+    assert [(r[4], r[7], r[13]) for r in rows] == [
+        ("Other", "Checked in without schedule (job not started that day)", ""),
+        ("Rostered", "At another site", "Other"),
+    ]

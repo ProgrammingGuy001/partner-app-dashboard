@@ -17,7 +17,7 @@ const result = await build({
       import Dashboard from './src/pages/Dashboard';
       import { getApiErrorMessage } from './src/lib/apiError';
 
-      function render(failures = [], superadmin = false, reports = []) {
+      function render(failures = [], superadmin = false, reports = [], rejected = []) {
         const client = new QueryClient({defaultOptions: {queries: {retry: false, retryOnMount: false, refetchOnMount: false, staleTime: Infinity}}});
         client.setQueryData(['auth', 'user'], {id: 1, is_superadmin: superadmin});
         client.setQueryData(['jobs', undefined], []);
@@ -25,6 +25,9 @@ const result = await build({
         const day = offset => new Date(Date.now() + offset * 86400000).toLocaleDateString('en-CA', {timeZone:'Asia/Kolkata'});
         client.setQueryData(['ip-attendance', {date_from:day(-6), date_to:day(0), limit:1}], {missing_reports: reports});
         client.setQueryData(['jobs', 'pending-approval'], []);
+        client.setQueryData(['jobs', 'own', 'pending_approval'], []);
+        client.setQueryData(['jobs', 'own', 'creation_rejected'], rejected);
+        client.setQueryData(['jobs', 'summary-counts'], {not_started: 0, working: 0, paused: 0, done: 0, waiting_approval: 0, total: 0});
         client.setQueryData(['admin', 'waiting-counts'], {purchase_orders: 1, vendor_bills: 2});
         client.setQueryData(['analytics', 'payout', {period: 'month'}], {total_jobs: 7, total_payout: 7000});
         client.setQueryData(['analytics', 'ip-performance'], [{ip_id: 1, ip_name: 'Test Partner', job_count: 3}]);
@@ -53,8 +56,11 @@ const result = await build({
       assert.match(partial, /purchase-orders#bills/);
       assert.match(partial, /purchase-orders#orders/);
       assert.doesNotMatch(empty, /purchase-orders#bills/);
-      const attention = render([], false, [{phone: '123'}]);
-      assert.match(attention, /attendance[?]filter=report_missing/);
+      // Missing reports are information only (SPEC 7.7, A14); a rejected own job needs attention.
+      const reportsOnly = render([], false, [{phone: '123'}]);
+      assert.doesNotMatch(reportsOnly, /filter=report_missing/);
+      const attention = render([], false, [], [{id: 9, name: 'Rejected job', status: 'creation_rejected', rejection_reason: 'No rate'}]);
+      assert.match(attention, /Your rejected jobs to fix/);
       assert.doesNotMatch(attention, /Nothing needs your attention/);
       const message = detail => getApiErrorMessage({response: {status: 422, data: {detail}}}, 'Try again');
       assert.equal(message('Upload the handover document first'), 'Upload the handover document first');

@@ -1,10 +1,12 @@
 import io
 import logging
 from copy import copy
-from datetime import datetime
+import json
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -14,8 +16,28 @@ from app.model.site_requisite import SiteRequisite
 from app.model.so_detail import SODetail
 from app.schemas.requisite_schema import SiteRequisiteSubmit
 from app.utils.error_text import sync_error_summary
+from app.utils.spreadsheet import safe_cell
 
 logger = logging.getLogger(__name__)
+
+REPEAT_WINDOW_MINUTES = 5
+
+
+def _derived_request_ids(data, user_id: int | None, admin_id: int | None) -> list[UUID]:
+    """Stable ids for the current and previous 5-minute bucket of an identical submit."""
+    items = sorted(
+        (
+            str(getattr(item, "product_name", "")),
+            str(getattr(item, "quantity", "")),
+            str(getattr(item, "issue_description", None) or ""),
+            str(getattr(item, "responsible_department", None) or ""),
+            str(getattr(item, "component_status", None) or ""),
+        )
+        for item in (getattr(data, "items", None) or [])
+    )
+    base = json.dumps([user_id, admin_id, str(data.sales_order).strip(), items])
+    bucket = int(time.time() // (REPEAT_WINDOW_MINUTES * 60))
+    return [uuid5(NAMESPACE_URL, f"{base}|{b}") for b in (bucket, bucket - 1)]
 
 
 class RequisiteService:
@@ -100,25 +122,30 @@ class RequisiteService:
         data: SiteRequisiteSubmit,
         user_id: int | None = None,
         admin_ids: list[int] | None = None,
+        admin_id: int | None = None,
     ):
         """Submit site requisite with all bucket items."""
         from app.services.odoo_service import OdooService
 
         # The client key doubles as odoo_sync_key (unique, also sent to Odoo), so no new column.
-        sync_key = (
-            f"site-requisite-{data.client_request_id.hex}"
-            if data.client_request_id
-            else f"site-requisite-{uuid4().hex}"
+        # A sender without a key (the installer app's offline queue) gets one derived from
+        # who, which order and what items, per 5-minute bucket: an identical resend within
+        # 5 minutes lands on the first request. The previous bucket is checked too, so a
+        # resend straddling a bucket edge is still caught.
+        derived = not data.client_request_id
+        keys = [data.client_request_id] if data.client_request_id else _derived_request_ids(
+            data, user_id, admin_id
         )
+        sync_key = f"site-requisite-{keys[0].hex}"
 
-        def _existing():
+        def _existing(key: str, newer_than: datetime | None = None):
             found = (
                 db.query(SODetail)
                 .options(selectinload(SODetail.site_requisites))
-                .filter(SODetail.odoo_sync_key == sync_key)
+                .filter(SODetail.odoo_sync_key == key)
                 .first()
             )
-            if found is None:
+            if found is None or (newer_than and (found.created_date or datetime.min) < newer_than):
                 return None
             if found.ip_user_id != user_id:
                 raise HTTPException(status_code=409, detail="This request id was already used.")
@@ -127,7 +154,18 @@ class RequisiteService:
                 return found
             return RequisiteService._sync_to_odoo(db, found)
 
-        if data.client_request_id and (found := _existing()):
+        def _repeat():
+            if not derived:
+                return _existing(sync_key)
+            found = _existing(sync_key)
+            if found is None and len(keys) > 1:
+                found = _existing(
+                    f"site-requisite-{keys[1].hex}",
+                    newer_than=datetime.utcnow() - timedelta(minutes=REPEAT_WINDOW_MINUTES),
+                )
+            return found
+
+        if found := _repeat():
             return found
 
         odoo = OdooService.get_sales_order_details(data.sales_order)
@@ -177,7 +215,7 @@ class RequisiteService:
             db.commit()
         except IntegrityError:
             db.rollback()
-            if data.client_request_id and (found := _existing()):
+            if found := _repeat():
                 return found
             raise
         so_detail = (
@@ -384,7 +422,7 @@ class RequisiteService:
                 else:
                     value = ""
 
-                cell = sheet.cell(row=row_index, column=column_index, value=value)
+                cell = sheet.cell(row=row_index, column=column_index, value=safe_cell(value))
                 cell._style = copy(template_styles[column_index])
 
             if template_height is not None:

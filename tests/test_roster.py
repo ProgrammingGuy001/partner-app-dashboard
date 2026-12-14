@@ -311,7 +311,7 @@ def test_superadmin_roster_is_scoped_by_the_selected_supervisor_mapping():
         assert (
             db.query(IPAdminAssignment).filter_by(admin_id=second_admin.id).count() == 1
         )
-        with pytest.raises(HTTPException, match="Reassign Job"):
+        with pytest.raises(HTTPException, match="Give job #"):
             assign_ips_to_admin(
                 first_admin.id,
                 AdminIPAssignmentUpdate(ip_ids=[]),

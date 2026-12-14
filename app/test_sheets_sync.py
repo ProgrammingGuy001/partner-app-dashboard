@@ -12,7 +12,7 @@ from app.database import Base
 from app.model.admin_sheet import AdminSheet
 from app.model.attendance import DailyAttendance
 from app.model.ip import IPAdminAssignment, ip
-from app.model.job import Customer, Job
+from app.model.job import Customer, Job, JobRate
 from app.model.roster import JobRosterEntry, RosterSlotSetting
 from app.model.user import User
 from app.services.sheets.rows import JOB_EDITABLE, JOB_HEADERS, ROSTER_HEADERS, row_hash
@@ -92,6 +92,7 @@ def env():
                     RosterSlotSetting(slot_number=1, start_time=time(10), end_time=time(14)),
                     RosterSlotSetting(slot_number=2, start_time=time(15), end_time=time(18))])
         db.flush()
+        db.add_all([JobRate(job_type_name=name, base_rate=100, location="") for name in ("installation", "measurement")])
         db.add_all([IPAdminAssignment(admin_id=sup.id, ip_id=w1.id),
                     IPAdminAssignment(admin_id=sup.id, ip_id=w2.id)])
         db.commit()
