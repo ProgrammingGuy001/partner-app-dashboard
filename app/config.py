@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     OTP_MAX_ATTEMPTS: int = 5
     OTP_DEBUG_LOG_ENABLED: bool = False
     SMS_SEND_ENABLED: Optional[bool] = None
+    # Partner app number that signs in without an OTP. Ignored unless ENVIRONMENT=test.
+    TEST_LOGIN_PHONE: Optional[str] = None
 
     # CORS allowed origins (comma-separated in .env)
     CORS_ORIGINS: str = "http://localhost,http://localhost:3000,http://localhost:5174,http://localhost:5173,https://partner.modula.in,https://partner-app-dashboard-navy.vercel.app,https://modula-admin.vercel.app"
@@ -217,6 +219,14 @@ class Settings(BaseSettings):
         convenience that production cannot switch back on by accident.
         """
         return self.OTP_DEBUG_LOG_ENABLED and not self.is_secure_cookie_environment
+
+    def is_test_login_phone(self, phone_number: str) -> bool:
+        """True only in the test environment, which refuses to start on a remote database."""
+        return (
+            self.normalized_environment == "test"
+            and bool(self.TEST_LOGIN_PHONE)
+            and phone_number == self.TEST_LOGIN_PHONE
+        )
 
     def check_environment_matches_database(self) -> None:
         """Refuse to run in test mode against a remote database.

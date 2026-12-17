@@ -1,13 +1,12 @@
-from app.schemas.ip import UserResponse as IPUserResponse
-from app.schemas.user import UserResponse as AdminUserResponse
+from datetime import UTC, datetime
 from typing import Union
-from app.model.user import User
-from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
-from datetime import datetime, timezone
-from app.database import get_db
+
+from app.api.cookie_security import cookie_bearer
+from app.api.deps import get_current_user
 from app.config import settings
-from app.model.ip import ip
 from app.core.security import (
     clear_cookie,
     consume_refresh_token,
@@ -18,23 +17,25 @@ from app.core.security import (
     revoke_refresh_token,
     set_bearer_cookie,
     store_refresh_token,
-    token_kind,
     strip_bearer_prefix,
+    token_kind,
 )
-
+from app.database import get_db
+from app.model.ip import ip
+from app.model.user import User
 from app.schemas.ip import (
-    UserRegistration,
     LoginRequest,
+    MobileAuthResponse,
     OTPVerification,
     RefreshTokenRequest,
-    UserResponse,
-    MobileAuthResponse,
     RefreshTokenResponse,
+    UserRegistration,
+    UserResponse,
 )
+from app.schemas.ip import UserResponse as IPUserResponse
+from app.schemas.user import UserResponse as AdminUserResponse
 from app.services.otp_service import OTPRateLimited, OTPService
 from app.utils.rate_limiter import limiter
-from app.api.deps import get_current_user
-from app.api.cookie_security import cookie_bearer
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -42,29 +43,86 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 def _check_send_limit(request: Request, phone_number: str) -> None:
     """Same answer for every number: known or not, the 4th request is refused."""
     try:
-        OTPService.check_send_allowed(request.client.host if request.client else "unknown", phone_number)
+        OTPService.check_send_allowed(
+            request.client.host if request.client else "unknown", phone_number
+        )
     except OTPRateLimited as exc:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
 
 
 def _send_login_otp(db: Session, phone_number: str, first_name: str) -> dict:
     try:
         return OTPService.send_otp(db, phone_number, first_name)
     except OTPRateLimited as exc:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
 
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def _sign_in(db: Session, response: Response, user: ip) -> dict:
+    # Update user verification status
+    user.is_verified = True
+    # Naive UTC, like created_at: an aware value is shifted to IST by the DB session.
+    user.verified_at = datetime.now(UTC).replace(tzinfo=None)
+    db.commit()
+    db.refresh(user)
+
+    # Generate access token
+    access_token = create_access_token(data={"sub": str(user.id), "kind": "ip"})
+    refresh_token = create_refresh_token(data={"sub": str(user.id), "kind": "ip"})
+    store_refresh_token(db, str(user.id), refresh_token)
+    set_bearer_cookie(response, key=settings.IP_AUTH_COOKIE_NAME, token=access_token)
+    set_bearer_cookie(
+        response,
+        key=settings.IP_REFRESH_COOKIE_NAME,
+        token=refresh_token,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+    )
+
+    # Return user with tokens for mobile app (cookies don't work well on mobile)
+    return {
+        **UserResponse.model_validate(user).model_dump(),
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+    }
+
+
+def _get_or_create_test_user(db: Session, phone_number: str) -> ip:
+    """Approved partner for the test login, so the dashboard opens without KYC."""
+    user = db.query(ip).filter(ip.phone_number == phone_number).first()
+    if not user:
+        user = ip(
+            phone_number=phone_number,
+            first_name="Test",
+            last_name="Partner",
+            city="Bengaluru",
+            pincode=560001,
+            is_id_verified=True,
+            is_internal=False,
+        )
+        db.add(user)
+    return user
+
+
+@router.post(
+    "/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED
+)
 @limiter.limit("5/minute")
-def register_user(request: Request, user_data: UserRegistration, db: Session = Depends(get_db)):
+def register_user(
+    request: Request, user_data: UserRegistration, db: Session = Depends(get_db)
+):
     """Register a new user"""
 
     # Check if user already exists
-    existing_user = db.query(ip).filter(ip.phone_number == user_data.phone_number).first()
+    existing_user = (
+        db.query(ip).filter(ip.phone_number == user_data.phone_number).first()
+    )
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="We could not create an account with these details. If you already registered, go back and log in."
+            detail="We could not create an account with these details. If you already registered, go back and log in.",
         )
 
     # Create new ip
@@ -87,13 +145,21 @@ def register_user(request: Request, user_data: UserRegistration, db: Session = D
 
 @router.post("/login")
 @limiter.limit("5/minute")  # Max 5 login attempts per minute per IP
-def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_db)):
+def login(
+    request: Request,
+    login_data: LoginRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     """Login user and send OTP"""
 
     # Normalize phone_number number
     phone_number = login_data.phone_number
-    if not phone_number.startswith('91') and len(phone_number) == 10:
-        phone_number = '91' + phone_number
+    if not phone_number.startswith("91") and len(phone_number) == 10:
+        phone_number = "91" + phone_number
+
+    if settings.is_test_login_phone(phone_number):
+        return _sign_in(db, response, _get_or_create_test_user(db, phone_number))
 
     # Uniform response whether or not the phone is registered — prevents
     # attackers probing which numbers have accounts (no SMS sent for unknown numbers).
@@ -105,24 +171,29 @@ def login(request: Request, login_data: LoginRequest, db: Session = Depends(get_
         if not otp_result["success"]:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="We could not send the code. Wait a moment and tap 'Send code again'."
+                detail="We could not send the code. Wait a moment and tap 'Send code again'.",
             )
 
     return {
         "message": "If this number is registered, an OTP has been sent.",
-        "phone_number": phone_number
+        "phone_number": phone_number,
     }
 
 
 @router.post("/verify-otp", response_model=MobileAuthResponse)
 @limiter.limit("10/minute")  # Max 10 OTP verification attempts per minute per IP
-def verify_otp(request: Request, otp_data: OTPVerification, response: Response, db: Session = Depends(get_db)):
+def verify_otp(
+    request: Request,
+    otp_data: OTPVerification,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     """Verify OTP and authenticate user"""
 
     # Normalize phone_number number
     phone_number = otp_data.phone_number
-    if not phone_number.startswith('91') and len(phone_number) == 10:
-        phone_number = '91' + phone_number
+    if not phone_number.startswith("91") and len(phone_number) == 10:
+        phone_number = "91" + phone_number
 
     # Same error for unknown phone and wrong OTP — prevents phone enumeration.
     user = db.query(ip).filter(ip.phone_number == phone_number).first()
@@ -135,45 +206,25 @@ def verify_otp(request: Request, otp_data: OTPVerification, response: Response, 
     if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="That code is wrong or has expired. Check the SMS and type it again, or tap 'Send code again'."
+            detail="That code is wrong or has expired. Check the SMS and type it again, or tap 'Send code again'.",
         )
 
-    # Update user verification status
-    user.is_verified = True
-    # Naive UTC, like created_at: an aware value is shifted to IST by the DB session.
-    user.verified_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    db.commit()
-    db.refresh(user)
-
-    # Generate access token
-    access_token = create_access_token(data={"sub": str(user.id), "kind": "ip"})
-    refresh_token = create_refresh_token(data={"sub": str(user.id), "kind": "ip"})
-    store_refresh_token(db, str(user.id), refresh_token)
-    set_bearer_cookie(response, key=settings.IP_AUTH_COOKIE_NAME, token=access_token)
-    set_bearer_cookie(
-        response,
-        key=settings.IP_REFRESH_COOKIE_NAME,
-        token=refresh_token,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-    )
-
-    # Return user with tokens for mobile app (cookies don't work well on mobile)
-    return {
-        **UserResponse.model_validate(user).model_dump(),
-        "access_token": access_token,
-        "refresh_token": refresh_token
-    }
+    return _sign_in(db, response, user)
 
 
 @router.post("/resend-otp")
-@limiter.limit("3/minute")  # Max 3 resend attempts per minute per IP (stricter to prevent SMS bombing)
-def resend_otp(request: Request, login_data: LoginRequest, db: Session = Depends(get_db)):
+@limiter.limit(
+    "3/minute"
+)  # Max 3 resend attempts per minute per IP (stricter to prevent SMS bombing)
+def resend_otp(
+    request: Request, login_data: LoginRequest, db: Session = Depends(get_db)
+):
     """Resend OTP to user"""
 
     # Normalize phone_number number
     phone_number = login_data.phone_number
-    if not phone_number.startswith('91') and len(phone_number) == 10:
-        phone_number = '91' + phone_number
+    if not phone_number.startswith("91") and len(phone_number) == 10:
+        phone_number = "91" + phone_number
 
     # Uniform response — see login().
     _check_send_limit(request, phone_number)
@@ -184,12 +235,12 @@ def resend_otp(request: Request, login_data: LoginRequest, db: Session = Depends
         if not otp_result["success"]:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="We could not send the code. Wait a moment and tap 'Send code again'."
+                detail="We could not send the code. Wait a moment and tap 'Send code again'.",
             )
 
     return {
         "message": "If this number is registered, an OTP has been sent.",
-        "phone_number": phone_number
+        "phone_number": phone_number,
     }
 
 
@@ -251,7 +302,7 @@ def refresh_token(
 
 
 @router.get("/me", response_model=Union[IPUserResponse, AdminUserResponse])
-def read_users_me(current_user: Union[ip, User] = Depends(get_current_user)):
+def read_users_me(current_user: ip | User = Depends(get_current_user)):
     """Get current user"""
     return current_user
 
