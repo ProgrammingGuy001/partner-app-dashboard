@@ -12,7 +12,6 @@ import {
 } from '@/api/services';
 import { useAttendance, useWeeklyReports } from '@/hooks/useAttendance';
 import { PageHeader } from '@/components/PageHeader';
-import { StatusBadge, type Status } from '@/components/StatusBadge';
 import { AttendanceDetails } from '@/components/attendance/AttendanceDetails';
 import { fromAdmin, fromIp, timeOf, type Entry } from '@/components/attendance/entries';
 import MarkAttendanceDialog from '@/components/attendance/MarkAttendanceDialog';
@@ -63,8 +62,6 @@ type Person = {
   role: string;
   phone?: string;
   entries: Entry[];
-  tone: Status;
-  label: string;
   sub: string;
   rank: number;
   flag: Flag;
@@ -93,29 +90,18 @@ function ipPeople(
     if (!recs.length) {
       if (!rostered) return [];
       const expected = rosterJobs.get(phone);
-      if (!expected) return [{ ...base, tone: 'neutral', label: 'Not planned', sub: 'No job today', rank: 5, flag: null, notRostered: true }];
+      if (!expected) return [{ ...base, sub: 'No job today', rank: 5, flag: null, notRostered: true }];
       return expectAbsent
-        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: `Planned for ${[...new Set(expected)].join(', ')}`, rank: 0, flag: 'absent' }]
+        ? [{ ...base, sub: `Planned for ${[...new Set(expected)].join(', ')}`, rank: 0, flag: 'absent' }]
         : [];
     }
     const jobs = [...new Set(recs.map((r) => r.job_name).filter(Boolean))].join(', ');
     const first = timeOf(recs[0].recorded_at);
     const out = recs.filter((r) => r.attendance_type === 'check_out').at(-1);
-    let state: Pick<Person, 'tone' | 'label' | 'rank' | 'flag'>;
-    if (!out) {
-      state = { tone: 'success', label: 'Checked in', rank: 3, flag: null };
-    } else if (out.checkout_source === 'auto') {
-      state = { tone: 'warning', label: 'Did not check out', rank: 2, flag: null };
-    } else {
-      state = { tone: 'success', label: 'Checked out', rank: 4, flag: null };
-    }
-    if (missing.has(phone)) {
-      // Reports are optional: a day without one is information, not a warning.
-      state = out?.checkout_source === 'auto'
-        ? { tone: 'warning', label: 'Did not check out', rank: 2, flag: 'report' }
-        : { tone: 'neutral', label: 'No report', rank: 2, flag: 'report' };
-    }
-    return [{ ...base, ...state, sub: [recs.find((r) => r.sunday_label)?.sunday_label, `In at ${first}`, out && out.checkout_source !== 'auto' && `out at ${timeOf(out.recorded_at)}`, jobs].filter(Boolean).join(', ') }];
+    const autoOut = out?.checkout_source === 'auto';
+    const noReport = missing.has(phone);
+    const rank = autoOut || noReport ? 2 : out ? 4 : 3;
+    return [{ ...base, rank, flag: noReport ? 'report' : null, sub: [recs.find((r) => r.sunday_label)?.sunday_label, `In at ${first}`, out && (autoOut ? 'did not check out' : `out at ${timeOf(out.recorded_at)}`), jobs].filter(Boolean).join(', ') }];
   });
 }
 
@@ -140,10 +126,10 @@ function adminPeople(
       const jobs = [...new Set((rostered ?? []).filter((r) => r.admin_id === id).map((r) => r.job_name ?? 'a job'))];
       if (!only && !jobs.length) return [];
       return expectAbsent
-        ? [{ ...base, tone: 'danger', label: 'Not checked in', sub: jobs.length ? `Planned for ${jobs.join(', ')}` : 'No check-in yet', rank: 0, flag: 'absent' }]
+        ? [{ ...base, sub: jobs.length ? `Planned for ${jobs.join(', ')}` : 'No check-in yet', rank: 0, flag: 'absent' }]
         : [];
     }
-    return [{ ...base, tone: 'success', label: 'Marked present', sub: `At ${timeOf(recs[0].marked_at)}`, rank: 4, flag: null }];
+    return [{ ...base, sub: `At ${timeOf(recs[0].marked_at)}`, rank: 4, flag: null }];
   });
 }
 
@@ -155,7 +141,6 @@ function PersonRow({ person, onOpen }: Readonly<{ person: Person; onOpen: () => 
         <p className="text-sm text-muted-foreground">{person.sub}</p>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <StatusBadge status={person.tone}>{person.label}</StatusBadge>
         {person.entries.length ? (
           <Button variant="outline" size="sm" onClick={onOpen}>View details</Button>
         ) : person.phone ? (
