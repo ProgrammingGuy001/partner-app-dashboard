@@ -116,8 +116,34 @@ class Settings(BaseSettings):
     OTP_MAX_ATTEMPTS: int = 5
     OTP_DEBUG_LOG_ENABLED: bool = False
     SMS_SEND_ENABLED: Optional[bool] = None
-    # Partner app number that signs in without an OTP. Ignored unless ENVIRONMENT=test.
+    # Partner app test number. With ENVIRONMENT=test it signs in without an OTP. Elsewhere it
+    # does nothing unless TEST_LOGIN_CODE is also set: then no SMS goes out and that code is the OTP.
     TEST_LOGIN_PHONE: Optional[str] = None
+    TEST_LOGIN_CODE: Optional[str] = None
+
+    @field_validator("TEST_LOGIN_PHONE")
+    @classmethod
+    def validate_test_login_phone(cls, v: Optional[str]) -> Optional[str]:
+        digits = (v or "").strip().removeprefix("+")
+        if not digits:
+            return None
+        if len(digits) == 10:
+            digits = "91" + digits
+        if not (digits.isascii() and digits.isdigit() and len(digits) == 12 and digits.startswith("91")):
+            raise ValueError("TEST_LOGIN_PHONE must be a 10-digit mobile number, with or without 91")
+        return digits
+
+    @field_validator("TEST_LOGIN_CODE")
+    @classmethod
+    def validate_test_login_code(cls, v: Optional[str]) -> Optional[str]:
+        code = (v or "").strip()
+        if not code:
+            return None
+        if not (code.isascii() and code.isdigit() and len(code) == 6):
+            raise ValueError("TEST_LOGIN_CODE must be exactly 6 digits")
+        if len(set(code)) == 1 or code in "01234567890" or code in "09876543210":
+            raise ValueError("TEST_LOGIN_CODE is too easy to guess")
+        return code
 
     # CORS allowed origins (comma-separated in .env)
     CORS_ORIGINS: str = "http://localhost,http://localhost:3000,http://localhost:5174,http://localhost:5173,https://partner.modula.in,https://partner-app-dashboard-navy.vercel.app,https://modula-admin.vercel.app"
@@ -227,6 +253,12 @@ class Settings(BaseSettings):
             and bool(self.TEST_LOGIN_PHONE)
             and phone_number == self.TEST_LOGIN_PHONE
         )
+
+    def fixed_login_code(self, phone_number: str) -> Optional[str]:
+        """The code that replaces the SMS one for the test number, or None for everyone else."""
+        if self.TEST_LOGIN_PHONE and phone_number == self.TEST_LOGIN_PHONE:
+            return self.TEST_LOGIN_CODE
+        return None
 
     def check_environment_matches_database(self) -> None:
         """Refuse to run in test mode against a remote database.

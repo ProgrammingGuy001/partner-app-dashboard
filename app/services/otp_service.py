@@ -68,7 +68,7 @@ class OTPService:
     @staticmethod
     def generate_and_store_otp(db: Session, phone_number: str) -> str:
         """Generate OTP and persist in otp_sessions."""
-        otp = generate_otp(settings.OTP_LENGTH)
+        otp = settings.fixed_login_code(phone_number) or generate_otp(settings.OTP_LENGTH)
         expiry_time = datetime.now(timezone.utc) + timedelta(
             minutes=settings.OTP_EXPIRY_MINUTES
         )
@@ -237,7 +237,10 @@ class OTPService:
     @staticmethod
     def send_otp(db: Session, phone_number: str, user_name: str = "ip") -> dict:
         otp = OTPService.generate_and_store_otp(db, phone_number)
-        sms_sent = OTPService.send_sms(phone_number, user_name, otp)
+        # The test number's code is fixed, so it never goes out by SMS.
+        sms_sent = bool(settings.fixed_login_code(phone_number)) or OTPService.send_sms(
+            phone_number, user_name, otp
+        )
         return {
             "success": sms_sent,
             "message": "OTP sent successfully" if sms_sent else "Failed to send OTP",
