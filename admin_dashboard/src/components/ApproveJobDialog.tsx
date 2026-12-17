@@ -19,7 +19,7 @@ export default function ApproveJobDialog({ job, onClose }: { job: Job; onClose: 
   const owner = (admins.data ?? []).find((a) => a.id === job.user_id);
   const needsSupervisor = admins.isSuccess && (!owner || owner.is_superadmin || owner.is_city_ops || owner.is_dev);
   const noRate = job.rate == null && !job.job_rate_id;
-  const blocked = noRate || admins.isLoading || admins.isError || (needsSupervisor && !supervisor);
+  const blocked = admins.isLoading || admins.isError || (needsSupervisor && !supervisor);
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -30,11 +30,10 @@ export default function ApproveJobDialog({ job, onClose }: { job: Job; onClose: 
         </DialogHeader>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
           <dt className="text-muted-foreground">Job</dt><dd className="font-medium">{job.name || job.customer_name || `Job #${job.id}`}</dd>
-          <dt className="text-muted-foreground">Rate</dt><dd className={noRate ? 'font-medium text-destructive' : 'font-medium'}>{noRate ? 'Missing' : `₹${Number(job.rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}</dd>
+          <dt className="text-muted-foreground">Rate</dt><dd className="font-medium">{noRate ? 'Not set' : `₹${Number(job.rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}</dd>
           <dt className="text-muted-foreground">Start</dt><dd className="font-medium">{formatDate(job.start_date)}</dd>
           <dt className="text-muted-foreground">Installer</dt><dd className="font-medium">{installerLabel(job)}</dd>
         </dl>
-        {noRate && <p role="alert" className="text-sm text-destructive">Add a rate before approving this job. Close this and press Edit on the job.</p>}
         {admins.isError && (
           <p className="text-sm text-destructive">
             The supervisor list did not load.{' '}

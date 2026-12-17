@@ -131,13 +131,11 @@ def test_f37_approve_requires_supervisor_when_owner_is_manager():
     assert approved.status == "created" and approved.admin_assigned == sup.id
 
 
-def test_approving_a_job_without_a_rate_is_refused():
+def test_a_job_without_a_rate_can_be_approved():
     db, boss, sup, _ops, customer, _worker = _db()
     job = _job(db, customer, sup, status="pending_approval", job_type="installation")
     db.commit()
-    with pytest.raises(HTTPException) as exc:
-        approve_job_creation(db, job.id, boss.id)
-    assert exc.value.status_code == 422 and exc.value.detail == "Add a rate before approving this job."
+    assert approve_job_creation(db, job.id, boss.id).status == "created"
 
 
 def test_f37_supervisor_owned_job_approves_without_choice():

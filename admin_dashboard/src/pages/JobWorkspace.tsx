@@ -98,7 +98,6 @@ export default function JobWorkspace() {
   const startRequirements = [
     { label: "A supervisor is assigned", met: Boolean(job.user_id || job.admin_assigned) },
     { label: "An installer is assigned", met: Boolean(job.assigned_ip_id || job.installer_rostered || job.supervisor_rostered) },
-    { label: "A rate is set", met: job.rate != null || Boolean(job.job_rate_id) },
     { label: "A checklist is attached", met: checklists.length > 0 },
   ];
   const canOpenStart = ["created", "paused"].includes(job.status);

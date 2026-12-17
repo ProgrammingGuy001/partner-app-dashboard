@@ -493,7 +493,6 @@ const PendingApprovalSection: React.FC<{
           {jobs.map((job) => {
             const workerName = getWorkerName(job.assigned_ip_id);
             const worker = workers.find(w => w.id === job.assigned_ip_id);
-            const noRate = job.rate == null && !job.job_rate_id;
             const noInstaller = !job.assigned_ip_id && !job.assigned_ip;
             const field = (label: string, value: string | null, missing: boolean) => (
               <div>
@@ -517,7 +516,7 @@ const PendingApprovalSection: React.FC<{
 
                 <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                   {field('Type', jobTypeLabel(job.type), false)}
-                  {field('Rate', formatRate(job.rate), noRate)}
+                  {field('Rate', formatRate(job.rate), false)}
                   {field('Start', formatDate(job.start_date), !job.start_date)}
                   {field('Delivery', formatDate(job.delivery_date), !job.delivery_date)}
                 </div>
@@ -557,8 +556,7 @@ const PendingApprovalSection: React.FC<{
                     <Button
                       size="sm"
                       onClick={() => job.id && onApprove(job.id)}
-                      disabled={isMutating || !job.id || noRate}
-                      aria-describedby={noRate ? `no-rate-${job.id}` : undefined}
+                      disabled={isMutating || !job.id}
                     >
                       <CheckCircle2 className="mr-2 h-4 w-4" />
                       Approve
@@ -574,12 +572,6 @@ const PendingApprovalSection: React.FC<{
                     </Button>
                   </div>
                 </div>
-                {noRate && (
-                  <p id={`no-rate-${job.id}`} className="mt-3 text-xs text-destructive">
-                    Add a rate before approving this job.{' '}
-                    <button type="button" className="font-medium underline" onClick={() => onEdit(job)}>Edit</button>
-                  </p>
-                )}
               </CardContent></Card>
             );
           })}

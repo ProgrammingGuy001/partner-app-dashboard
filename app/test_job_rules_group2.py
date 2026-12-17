@@ -71,11 +71,9 @@ def test_edit_cannot_change_status_but_the_same_value_is_ignored():
 
 
 # F5, C8
-def test_supervisor_must_pick_a_rate_card_on_create_manager_may_type_a_rate():
+def test_rate_is_optional_on_create_but_only_a_manager_may_type_one():
     db, boss, sup, _w, _job = _seed()
-    with pytest.raises(HTTPException) as exc:
-        create_job(db, _payload(sup, rate=Decimal("99.00")), sup.id, False)
-    assert _code(exc) == 422 and exc.value.detail == "Choose a rate card for this job."
+    assert create_job(db, _payload(sup, rate=Decimal("99.00")), sup.id, False).rate_amount is None
     card = JobRate(job_type_name="repair", base_rate=Decimal("300.00"), location="Pune")
     db.add(card)
     db.commit()
@@ -83,15 +81,25 @@ def test_supervisor_must_pick_a_rate_card_on_create_manager_may_type_a_rate():
     assert mine.rate_amount == Decimal("300.00") and mine.job_type == "repair"
     theirs = create_job(db, _payload(sup, rate=Decimal("99.00")), boss.id, True)
     assert theirs.rate_amount == Decimal("99.00")
-    with pytest.raises(HTTPException) as exc:
-        create_job(db, _payload(sup), boss.id, True)
-    assert _code(exc) == 422 and exc.value.detail == "Choose a rate card or type a rate."
+    assert create_job(db, _payload(sup), boss.id, True).rate_amount is None
 
 
-def test_supervisor_cannot_post_a_type_without_a_rate_card_on_edit():
+def test_supervisor_can_edit_a_job_without_a_rate():
+    db, _boss, sup, _w, _job = _seed()
+    mine = create_job(db, _payload(sup), sup.id, False)
+    # The form always posts the type, so the same type must be accepted.
+    update_job(db, mine.id, JobUpdate(type=mine.job_type, sales_order="SO-9"), sup.id, False)
+    update_job(db, mine.id, JobUpdate(type="measurement"), sup.id, False)
+    db.refresh(mine)
+    assert (mine.sales_order, mine.job_type, mine.rate_amount) == ("SO-9", "measurement", None)
+
+
+def test_supervisor_cannot_change_the_type_of_a_priced_job_without_a_rate_card():
     db, _boss, sup, _w, job = _seed()
+    job.rate_amount = Decimal("10")
+    db.commit()
     with pytest.raises(HTTPException) as exc:
-        update_job(db, job.id, JobUpdate(type="measurement"), sup.id, False)
+        update_job(db, job.id, JobUpdate(type="site_readiness"), sup.id, False)
     assert _code(exc) == 403
 
 

@@ -522,16 +522,8 @@ def create_job(db: Session, job: JobCreate, user_id: int, is_superadmin: bool = 
         job_type = job_data.pop("type", None)
         job_rate_val = job_data.pop("rate", None)
         if not is_superadmin:
-            # Supervisors get rates from a rate card only; the manager sees it at approval.
-            if job_rate_id is None:
-                raise HTTPException(
-                    status_code=422, detail="Choose a rate card for this job."
-                )
+            # The rate is optional. Supervisors can set one from a rate card only.
             job_rate_val = None
-        elif job_rate_id is None and job_rate_val is None:
-            raise HTTPException(
-                status_code=422, detail="Choose a rate card or type a rate."
-            )
         job_data.pop("status", None)
 
         if job_rate_id is not None:
@@ -739,9 +731,10 @@ def update_job(
         previous_job_type = db_job.job_type
         job_rate_id = update_data.pop("job_rate_id", None)
         if job_rate_id is None and not is_superadmin and (
-            update_data.get("rate") is not None or update_data.get("type") is not None
+            update_data.get("rate") is not None
+            or (db_job.rate is not None and update_data.get("type", db_job.job_type) != db_job.job_type)
         ):
-            # A typed type or rate would bypass the rate card, so only managers may.
+            # A typed rate, or a new type on a priced job, would bypass the rate card.
             raise HTTPException(
                 status_code=403,
                 detail="Only a manager can set a custom rate. Pick a rate card.",
@@ -1442,10 +1435,6 @@ def approve_job_creation(
             raise HTTPException(
                 status_code=400,
                 detail=f"This job is not waiting for approval. It is {_status_word(db_job.status)}.",
-            )
-        if db_job.rate is None:
-            raise HTTPException(
-                status_code=422, detail="Add a rate before approving this job."
             )
         owner = db.get(User, db_job.admin_assigned) if db_job.admin_assigned else None
         if supervisor_id is None and (owner is None or is_manager(owner)):

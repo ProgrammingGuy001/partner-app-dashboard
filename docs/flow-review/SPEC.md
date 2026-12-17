@@ -120,9 +120,9 @@ Schedules are no longer filled automatically (A8).
 - The **Odoo CRM webhook** creates it as `pending_approval`, parked on a superadmin.
 
 ### 6.2 Rate
-- Supervisors must pick a **rate card**. They cannot type a rate or a type without one, on create or on edit (**F5**).
-- Managers (city ops included) must pick a rate card or type a custom rate.
-- A job without a rate cannot be approved.
+- The rate is optional. A job can be created, approved and started without one, and counts as ₹0 in payouts until it is set (owner, 2026-12-17).
+- Supervisors set a rate by picking a **rate card**. They cannot type a rate, or change the type of a priced job without a card (**F5**).
+- Managers (city ops included) can pick a rate card or type a custom rate.
 - Incentive is set by managers (A13).
 
 ### 6.3 Status machine

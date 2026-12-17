@@ -268,8 +268,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     setValue,
     getValues,
     trigger,
-    setError,
-    clearErrors,
     formState: { errors, isDirty },
     reset,
     watch,
@@ -308,10 +306,9 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   useEffect(() => {
     const sub = watch((_, { name }) => {
       if (name && errors[name]) void trigger(name);
-      if (name === "job_rate_id" || name === "rate") clearErrors("job_rate_id");
     });
     return () => sub.unsubscribe();
-  }, [watch, trigger, errors, clearErrors]);
+  }, [watch, trigger, errors]);
 
   const assignee = watch("assignee");
   const ipAssignee = watch("ip_assignee");
@@ -587,24 +584,8 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
     }
   };
 
-  // A new job needs a price: supervisors pick a rate card, managers a card or a typed rate.
-  const rateProblem = (values: { job_rate_id?: string; rate?: string }) => {
-    if (job || values.job_rate_id) return null;
-    if (!isSuperadmin) return "Choose a rate card for this job.";
-    return values.rate ? null : "Choose a rate card or enter a rate.";
-  };
-  const flagRate = (values: { job_rate_id?: string; rate?: string }) => {
-    const message = rateProblem(values);
-    if (message) setError("job_rate_id", { type: "required", message });
-    return message;
-  };
-
   const onSubmit = async (data: JobFormValues) => {
     setSubmitError("");
-    if (flagRate(data)) {
-      setStepIndex(1);
-      return;
-    }
     if (isSuperadmin && !data.assignee) {
       setStepIndex(2);
       setSubmitError(`Choose ${isSuperadmin ? "a supervisor" : "an installer"} before saving`);
@@ -688,17 +669,13 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
   };
 
   const onInvalid = (errs: typeof errors) => {
-    const bad = STEPS.findIndex((s) => s.fields.some((f) => errs[f]) || (s.id === "work" && errs.job_rate_id));
+    const bad = STEPS.findIndex((s) => s.fields.some((f) => errs[f]));
     if (bad >= 0) setStepIndex(bad);
   };
 
   // Check this step's fields before moving on; an existing job may jump anywhere.
   const goTo = async (index: number) => {
-    if (!job && index > stepIndex) {
-      const valid = await trigger(STEPS[stepIndex].fields);
-      if (STEPS[stepIndex].id === "work" && flagRate(getValues())) return;
-      if (!valid) return;
-    }
+    if (!job && index > stepIndex && !(await trigger(STEPS[stepIndex].fields))) return;
     setStepIndex(index);
   };
   const step = STEPS[stepIndex].id;
@@ -1407,11 +1384,11 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
 
             <section hidden={step !== "work"} className="space-y-2">
             <h3 className="text-base font-semibold">Price</h3>
-              {/* The card writes both type and rate. Supervisors must pick one; managers may type a rate instead. */}
+              {/* The card writes both type and rate. Both are optional; only managers may type a rate instead. */}
               {(
               <div className="space-y-2 md:col-span-2">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="job_rate_id" className={job ? undefined : REQUIRED_LABEL}>Rate card</Label>
+                  <Label htmlFor="job_rate_id">Rate card (optional)</Label>
                   {isRateAdmin && (
                     <Button
                       type="button"
@@ -1424,20 +1401,16 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                   )}
                 </div>
                 <Select
-                  value={jobRateId || (isSuperadmin ? "__none__" : "")}
+                  value={jobRateId || "__none__"}
                   onValueChange={(value) =>
                     setValue("job_rate_id", value === "__none__" ? "" : value, { shouldDirty: true })
                   }
                 >
                   <SelectTrigger id="job_rate_id">
-                    <SelectValue placeholder={isSuperadmin ? "Pick a rate card, or enter the rate yourself" : "Choose a rate card"} />
+                    <SelectValue placeholder="Choose a rate card" />
                   </SelectTrigger>
                   <SelectContent>
-                    {isSuperadmin && (
-                      <SelectItem value="__none__">
-                        Enter the rate myself
-                      </SelectItem>
-                    )}
+                    <SelectItem value="__none__">No rate card</SelectItem>
                     {jobRates.map((card) => (
                       <SelectItem key={card.id} value={card.id.toString()}>
                         {card.job_type_name}
@@ -1447,9 +1420,6 @@ const JobFormModal: React.FC<JobFormModalProps> = ({
                     ))}
                   </SelectContent>
                 </Select>
-                {errors.job_rate_id && (
-                  <p role="alert" className="text-xs text-destructive">{errors.job_rate_id.message}</p>
-                )}
                 {selectedRateCard?.description && (
                   <p className="text-xs text-muted-foreground">
                     {selectedRateCard.description}
